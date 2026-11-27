@@ -1,0 +1,135 @@
+import { app, BrowserWindow, nativeTheme, session, shell } from 'electron'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { IPC } from '../shared/ipc.js'
+import { registerIpc } from './ipc.js'
+import { startApiServer, stopApiServer } from './api-server.js'
+import { startWatcher, stopWatcher } from './watcher.js'
+import { logError, logInfo } from './logger.js'
+
+let mainWindow: BrowserWindow | undefined
+
+process.env.SKILLDECK_VERSION = app.getVersion()
+
+function preloadPath(): string {
+  const mjs = fileURLToPath(new URL('../preload/index.mjs', import.meta.url))
+  if (existsSync(mjs)) return mjs
+  return fileURLToPath(new URL('../preload/index.js', import.meta.url))
+}
+
+function iconPath(): string | undefined {
+  const packaged = path.join(process.resourcesPath, 'icon.png')
+  if (existsSync(packaged)) return packaged
+  const dev = path.join(process.cwd(), 'build', 'icon.png')
+  return existsSync(dev) ? dev : undefined
+}
+
+function broadcast(channel: string): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(channel)
+  }
+}
+
+function createWindow(): BrowserWindow {
+  const window = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 700,
+    show: false,
+    backgroundColor: '#0a0c10',
+    autoHideMenuBar: true,
+    title: 'SkillDeck',
+    icon: iconPath(),
+    webPreferences: {
+      preload: preloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false
+    }
+  })
+
+  window.once('ready-to-show', () => window.show())
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = undefined
+  })
+
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  window.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env.ELECTRON_RENDERER_URL
+    if (devUrl && url.startsWith(devUrl)) return
+    event.preventDefault()
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+  })
+
+  window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    logError('页面加载失败', { errorCode, errorDescription, validatedURL })
+  })
+
+  const devUrl = process.env.ELECTRON_RENDERER_URL
+  if (devUrl) {
+    void window.loadURL(devUrl)
+  } else {
+    void window.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)))
+  }
+  return window
+}
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  })
+
+  app.whenReady().then(async () => {
+    nativeTheme.themeSource = 'dark'
+    app.setAppUserModelId('com.skilldeck.app')
+    session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
+
+    registerIpc()
+    mainWindow = createWindow()
+
+    try {
+      const api = await startApiServer()
+      logInfo('本地 API 状态', api ?? '未启用')
+    } catch (error) {
+      logError('本地 API 启动失败', error)
+    }
+
+    try {
+      await startWatcher(() => {
+        broadcast(IPC.eventSkillsChanged)
+        broadcast(IPC.eventProjectsChanged)
+      })
+    } catch (error) {
+      logError('文件监听启动失败', error)
+    }
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    app.quit()
+  })
+
+  app.on('before-quit', () => {
+    void stopWatcher()
+    void stopApiServer()
+  })
+}
+
+process.on('uncaughtException', (error) => logError('uncaughtException', error))
+process.on('unhandledRejection', (error) => logError('unhandledRejection', error))

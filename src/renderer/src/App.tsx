@@ -1,0 +1,171 @@
+import { useEffect, type ReactNode } from 'react'
+import { Boxes, FolderKanban, RefreshCw, Settings, Sparkles } from 'lucide-react'
+import { useAppStore } from './store'
+import { SkillsPage } from './pages/SkillsPage'
+import { ProjectsPage } from './pages/ProjectsPage'
+import { ProjectPage } from './pages/ProjectPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { ToastHost } from './components/ui'
+import { cn } from './lib/format'
+
+function Sidebar(): ReactNode {
+  const view = useAppStore((state) => state.view)
+  const projects = useAppStore((state) => state.projects)
+  const skills = useAppStore((state) => state.skills)
+  const opencode = useAppStore((state) => state.opencode)
+  const setView = useAppStore((state) => state.setView)
+  const openProject = useAppStore((state) => state.openProject)
+  const activeProjectId = view.name === 'project' ? view.id : null
+
+  return (
+    <aside className="sidebar">
+      <div className="brand">
+        <div className="brand-mark">S</div>
+        <div>
+          <div className="brand-title">SkillDeck</div>
+          <div className="brand-subtitle">技能甲板</div>
+        </div>
+      </div>
+
+      <div className="nav-group">
+        <div className="nav-label">工作区</div>
+        <button
+          type="button"
+          className={cn('nav-item', view.name === 'skills' && 'active')}
+          onClick={() => setView({ name: 'skills' })}
+        >
+          <Boxes />
+          <span>技能矩阵</span>
+          <span className="nav-count">{skills.length}</span>
+        </button>
+        <button
+          type="button"
+          className={cn('nav-item', (view.name === 'projects' || view.name === 'project') && 'active')}
+          onClick={() => setView({ name: 'projects' })}
+        >
+          <FolderKanban />
+          <span>项目</span>
+          <span className="nav-count">{projects.length}</span>
+        </button>
+        <button
+          type="button"
+          className={cn('nav-item', view.name === 'settings' && 'active')}
+          onClick={() => setView({ name: 'settings' })}
+        >
+          <Settings />
+          <span>设置</span>
+        </button>
+      </div>
+
+      {projects.length ? (
+        <div className="nav-group">
+          <div className="nav-label">最近项目</div>
+          {projects.slice(0, 6).map((project) => (
+            <button
+              key={project.id}
+              type="button"
+              className={cn('nav-item', activeProjectId === project.id && 'active')}
+              onClick={() => openProject(project.id)}
+              title={project.path}
+            >
+              <Sparkles />
+              <span className="truncate">{project.name}</span>
+              {!project.exists ? <span className="nav-count text-[var(--red)]">!</span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="sidebar-footer">
+        <div className="status-line">
+          <span
+            className={cn(
+              'status-dot',
+              opencode?.installed && opencode.serviceRunning ? 'online' : opencode?.installed ? '' : 'error'
+            )}
+          />
+          <span className="truncate">
+            OpenCode {opencode?.version ?? (opencode?.installed ? '未连接' : '未安装')}
+          </span>
+        </div>
+        <div className="px-2 text-[10px] leading-relaxed text-[var(--muted-2)]">
+          本地优先 · 无遥测
+          <br />
+          v0.1.0
+        </div>
+      </div>
+    </aside>
+  )
+}
+
+export default function App(): ReactNode {
+  const ready = useAppStore((state) => state.ready)
+  const loading = useAppStore((state) => state.loading)
+  const error = useAppStore((state) => state.error)
+  const view = useAppStore((state) => state.view)
+  const load = useAppStore((state) => state.load)
+  const refreshSkills = useAppStore((state) => state.refreshSkills)
+  const refreshProjects = useAppStore((state) => state.refreshProjects)
+
+  useEffect(() => {
+    void load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const offSkills = window.skilldeck.events.onSkillsChanged(() => {
+      void refreshSkills()
+    })
+    const offProjects = window.skilldeck.events.onProjectsChanged(() => {
+      void refreshProjects()
+    })
+    return () => {
+      offSkills()
+      offProjects()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (!ready) {
+    return (
+      <div className="app-shell">
+        <Sidebar />
+        <main className="main">
+          <div className="loading-screen">
+            {loading ? (
+              <>
+                <div className="brand-mark" style={{ width: 52, height: 52, fontSize: 20 }}>
+                  S
+                </div>
+                <span className="spinner" />
+                <div>正在扫描技能与项目…</div>
+              </>
+            ) : (
+              <>
+                <div className="text-[var(--red)]">启动失败</div>
+                <div className="max-w-[640px] text-center text-[12px] text-[var(--muted)]">{error}</div>
+                <button type="button" className="btn btn-primary" onClick={() => void load()}>
+                  <RefreshCw size={15} /> 重试
+                </button>
+              </>
+            )}
+          </div>
+        </main>
+        <ToastHost />
+      </div>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <Sidebar />
+      <main className="main">
+        {view.name === 'skills' ? <SkillsPage /> : null}
+        {view.name === 'projects' ? <ProjectsPage /> : null}
+        {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
+        {view.name === 'settings' ? <SettingsPage /> : null}
+      </main>
+      <ToastHost />
+    </div>
+  )
+}

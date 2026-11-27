@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "name": "My Electron App",
+  "tagline": "一个基于 Electron + React 的桌面工具",
+  "summary": "## 简介\n\n这是一个用于演示 SkillDeck 介绍格式的通用 Electron 项目。\n\n- 主进程负责窗口管理与文件系统访问\n- 渲染进程使用 React 构建界面",
+  "status": "active",
+  "techStack": [
+    {
+      "name": "Electron",
+      "category": "桌面框架",
+      "version": "45.x",
+      "note": "跨平台桌面运行时"
+    },
+    {
+      "name": "React",
+      "category": "前端框架",
+      "version": "19.x"
+    },
+    {
+      "name": "TypeScript",
+      "category": "语言",
+      "version": "5.x"
+    },
+    {
+      "name": "Vite",
+      "category": "构建工具"
+    }
+  ],
+  "features": [
+    {
+      "title": "窗口管理",
+      "description": "创建并管理应用主窗口",
+      "status": "done"
+    },
+    {
+      "title": "设置面板",
+      "description": "让用户配置本地偏好",
+      "status": "in-progress"
+    },
+    {
+      "title": "自动更新",
+      "description": "检查并安装新版本",
+      "status": "planned"
+    }
+  ],
+  "architecture": "主进程（Node.js）负责原生能力，渲染进程（React）负责界面，二者通过 preload 暴露的 IPC 通道通信。\n\n- `src/main`：Electron 主进程\n- `src/renderer`：React 渲染进程\n- `src/shared`：共享类型与工具",
+  "directoryGuide": [
+    {
+      "path": "src/main",
+      "purpose": "主进程入口与 IPC 处理"
+    },
+    {
+      "path": "src/renderer",
+      "purpose": "React 界面与组件"
+    },
+    {
+      "path": "src/shared",
+      "purpose": "主进程与渲染进程共享的类型"
+    },
+    {
+      "path": "docs",
+      "purpose": "项目文档"
+    }
+  ],
+  "gettingStarted": [
+    {
+      "step": "安装依赖",
+      "command": "npm install"
+    },
+    {
+      "step": "开发模式",
+      "command": "npm run dev",
+      "note": "启动 Electron 与开发服务器"
+    },
+    {
+      "step": "构建",
+      "command": "npm run build"
+    },
+    {
+      "step": "运行测试",
+      "command": "npm test"
+    }
+  ],
+  "conventions": [
+    "源码使用 UTF-8 编码，不写入 BOM",
+    "共享类型统一放在 src/shared 目录",
+    "提交前运行 npm run typecheck"
+  ],
+  "roadmap": [
+    "补充端到端测试",
+    "完善离线使用文档"
+  ],
+  "links": [
+    {
+      "label": "README",
+      "url": "README.md"
+    },
+    {
+      "label": "项目文档",
+      "url": "docs"
+    }
+  ],
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}

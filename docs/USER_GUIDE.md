@@ -1,0 +1,151 @@
+# SkillDeck 使用指南
+
+SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.1.0。
+
+> 安全边界：**扫描技能不会调用模型**，只读本地技能目录和本机 OpenCode API；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
+
+## 1. 首次启动
+
+1. 启动应用后，左侧分为“技能矩阵”“项目”“设置”几个入口。
+2. 首次会扫描技能来源：
+   - 全局技能：`~/.config/opencode/skills`（若设置 `XDG_CONFIG_HOME` 则为其下的 `opencode/skills`）；
+   - 兼容来源：`~/.claude/skills`、`~/.agents/skills`；
+   - 项目技能：每个项目的 `.opencode/skills`；
+   - OpenCode 内置（builtin）技能，以及与技能相关的配置项。
+3. 到“设置”页查看 **OpenCode** 状态：是否找到可执行文件、版本、后台服务是否运行。同步策略和深度验证需要可用的 OpenCode；找不到时可确认它已在 PATH 中，或用环境变量 `SKILLDECK_OPENCODE_BIN` 指定路径。
+4. 应用数据默认放在 `%APPDATA%\SkillDeck`（可用 `SKILLDECK_HOME` 覆盖），其中包含 `config.json`、`projects.json`、`backups/`、`trash/`、`logs/`、`cli/`。在“设置 → 数据与备份”可“打开数据目录”。
+
+本地 API 默认启用，绑定 `127.0.0.1`，默认端口 47831，访问 `/api/v1/*` 需要 Bearer token（在设置页可查看/复制/轮换）。`/health` 不需要 token，`/openapi.json` 可打开 API 文档。若端口被占用，应用会尝试后续最多 12 个端口，并把实际端口写回配置；设置页的“实际监听”显示当前地址。
+
+## 2. 技能矩阵
+
+“技能矩阵”页展示扫描到的所有技能卡片，支持：
+
+- 按名称、ID、description、来源搜索；
+- 按范围筛选：全部 / 内置(builtin) / 全局(global) / 项目(project) / 兼容(compat) / 自定义(custom)；
+- “只看问题”筛出带警告的技能；
+- “重新扫描”刷新列表；
+- “新建技能”：填写小写 kebab-case ID（如 `my-skill`）、显示名称、description，选择位置（全局或某个项目）与模板（空白 / 代码审查 / 文档 / 数据处理）。创建会生成 `<id>/SKILL.md` 以及 `scripts/`、`references/`、`examples/` 目录。
+
+卡片上的标记含义：`被覆盖`（shadowed）、`未注册`、`不自动展示`、`警告数`。点击卡片展开详情面板，包含四个标签页：
+
+- **提示词**：编辑 frontmatter（名称、description、是否自动展示给模型、license、compatibility），编辑 SKILL.md 正文；正文有“提示词”/“原文”模式和 Markdown 预览；
+- **代码工具**：列出 `scripts/` 等代码文件，可新建、查看、编辑、删除（移入回收站）；
+- **参考与资源**：查看 `references/`、`examples/`、`assets/` 等文件；
+- **技能信息**：查看 frontmatter JSON 与文件清单。
+
+所有写入都会先备份原文件；删除类操作会把文件或整个技能移入 SkillDeck 回收站，而不是立即永久删除。应用不执行技能里的脚本，二进制文件也不在应用内预览（可“打开目录”在系统里查看）。
+
+## 3. 项目：创建与导入
+
+“项目”页提供两个入口：
+
+- **导入项目**：选择或输入一个已有文件夹，可指定显示名称（默认用文件夹名）与项目类型。导入只在该文件夹写入 `.skilldeck/project.json` 和介绍草稿，**不会移动、复制或删除源码**。
+- **新建项目**：选择父目录并填写项目名，创建空文件夹；默认会写入一个 `README.md`，并生成项目元数据与介绍草稿。
+
+项目卡片显示：项目类型、同步状态、激活技能数，以及“介绍完整度”进度条；路径不存在时显示“路径丢失”标记。点击卡片进入项目页。项目页顶部有“打开文件夹”“在 OpenCode 打开”“编辑介绍”按钮。
+
+从项目页“设置 → 危险区域”可“从项目列表移除”，只移除注册信息，不删除源码。
+
+## 4. 项目类型预设
+
+项目类型有四种，决定新建/导入时默认激活哪些技能，以及 `PROJECT.md` 里的“工作上下文”提示：
+
+| 类型 | 说明 |
+| --- | --- |
+| `real` 实际项目 | 默认只激活项目本地技能，不套用作业交付流程；`PROJECT.md` 会提示不要使用作业/报告/展板/提交包类流程，除非已明确激活这类技能。 |
+| `coursework` 课程作业 | 默认激活项目本地技能，外加 ID/名称/描述里匹配作业、实验、报告、交付、PPT、展板、竞赛、文创等关键词的技能。 |
+| `experiment` 实验项目 | 默认只激活项目本地技能，适合算法/实验代码。 |
+| `other` 其他 | 不自动添加任何全局技能。 |
+
+在项目页“技能”标签点击“应用项目类型预设”可按当前类型重新计算并激活技能；创建/导入项目时也会自动应用预设，并在同步开启时写入配置。
+
+## 5. 技能激活、同步与预览
+
+项目页“技能”标签是激活中心：
+
+- 点击技能卡片切换激活状态；内置技能单独由“允许 OpenCode 内置技能”复选框控制，不在卡片里切换。
+- “全部激活文件技能 / 清空文件技能”批量操作文件类技能；内置技能由右侧复选框单独控制。
+- 勾选“激活”后约 700ms 会自动同步；也可点“同步”立即写入。
+- 项目“设置”标签里还有：允许内置技能、严格模式、同步到 OpenCode、注入项目介绍。
+
+**同步**会把激活状态写成项目 OpenCode 配置文件里的 `skill.use` policies：
+
+- 默认（非严格）模式：为每个未激活技能写入 `deny`。
+- 严格模式：先写一条 `deny *`，再为已激活技能（以及允许时的内置技能）写 `allow`。
+- 目标配置文件优先复用已记录的路径，否则依次探测 `.opencode/opencode.jsonc`、`.opencode/opencode.json`、`opencode.jsonc`、`opencode.json`，都没有则创建 `.opencode/opencode.json`。写入前会备份原文件，并用 jsonc-parser 保留文件里的注释和无关字段。
+- 开启“注入项目介绍”且存在介绍时，会把 `.skilldeck/PROJECT.md` 路径加入配置的 `instructions`。
+
+**预览 diff**：点“预览 diff”显示即将写入配置的 before/after 差异（CLI 为 `skilldeck preview [project]`），写入前可先核对。
+
+## 6. 验证：策略检查与深度验证
+
+在“技能”标签的状态栏有两个按钮：
+
+- **策略检查**：静态读取项目配置，确认每个未激活技能最终命中的是 `deny`；同时检查全局 OpenCode 配置和项目根目录其它 `opencode.json(c)` 里是否有更宽的 `allow` 把技能重新放行。不启动模型会话。
+- **深度验证**：调用免费模型 `opencode-go/hy4-flash-free` 在目标项目目录列出当前会话里真实可见的技能 ID，再与期望列表比对，报告“未激活但仍可见”和“已激活但模型未列出”的技能。它会创建一个 OpenCode 会话，依赖 OpenCode 已安装且模型可用。默认模型可通过 `SKILLDECK_VERIFY_MODEL` 或 CLI `--model` 覆盖。
+
+状态栏还会显示最近同步/验证时间、目标配置路径，以及模型可见技能列表。若提示“仍有未激活技能可见”，常见原因是全局 policy 覆盖或 OpenCode 尚未重载，可先用策略检查定位，再用深度验证复核。
+
+## 7. 项目介绍
+
+项目页“概览”标签展示由 `.skilldeck/intro.json` 渲染的项目首页。可以：
+
+- “自动识别生成”：根据项目文件推测技术栈、目录、快速开始等，生成草稿供检查；
+- “编辑介绍”：在表单或 JSON 模式编辑，支持“复制 AI 提示词”交给模型生成，也可 JSON 粘贴；保存前会校验；
+- 保存介绍会同时更新 `.skilldeck/intro.json` 与 `.skilldeck/PROJECT.md`；若项目同步开启，还会顺带同步 OpenCode 配置。
+
+介绍格式、字段、枚举与规则见 `docs/INTRO_FORMAT.md`；可复制提示词见 `docs/AI_PROMPTS.md`。模板文件在 `resources/templates/`。
+
+## 8. API / CLI / MCP
+
+在“设置”页：
+
+- **CLI**：点“安装 CLI”把 `skilldeck` 命令安装到本地目录，并显示/复制 CLI 路径。
+- **MCP**：点“安装 MCP 到 OpenCode”写入 OpenCode 全局 MCP 配置；页面同时给出可手动粘贴的配置片段。MCP 以 stdio 方式运行（`skilldeck mcp`）。CLI/MCP 与桌面应用是否打开无关，共用同一套 core。
+- **API**：勾选“启用 API”，设置端口，复制 Bearer token；可轮换 token（旧 token 立即失效）。只允许本机 `127.0.0.1` 访问，带 `Origin` 头的浏览器跨域请求会被拒绝。
+
+常用 CLI 命令：
+
+```sh
+skilldeck skills list [project]            # 列出技能
+skilldeck skills show <key>                # 查看技能详情
+skilldeck skills create <id> --name ... --description ... [--scope global|project] [--project <path>]
+skilldeck skills update <key> --body-file <file> [--name ...] [--description ...]
+skilldeck skills trash <key> --confirm       # 移入回收站
+skilldeck projects list
+skilldeck projects import <path> [--type real|coursework|experiment|other]
+skilldeck projects create <parentDir> <name> [--type ...]
+skilldeck projects update [project] [--name ...] [--type ...] [--include-builtins true|false] [--strict true|false] [--sync true|false] [--inject-intro true|false]
+skilldeck projects remove [project] --confirm
+skilldeck skills-active [project] [--set id1,id2] [--no-sync]
+skilldeck intro get [project]
+skilldeck intro set [project] --file <文件.json>
+skilldeck intro template                   # 输出空白模板
+skilldeck intro detect [project] [--save]
+skilldeck preview [project]                # 查看配置 diff
+skilldeck sync [project]
+skilldeck verify [project] [--deep] [--model <模型>]
+skilldeck doctor                           # 环境诊断
+skilldeck mcp                              # 启动 MCP stdio 服务器
+```
+
+MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`；项目类 `list_projects` / `get_project` / `create_project` / `import_project` / `update_project_settings` / `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；激活类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills`。破坏性操作（删除/移入回收站）需要用户明确确认。
+
+## 9. 备份与恢复
+
+- 每次修改技能文件、创建/覆盖技能文件或写入 OpenCode 配置前，都会把原文件备份到数据目录的 `backups/`。
+- “设置 → 数据与备份”可配置“备份保留天数”（默认 14）和“每个文件最大版本数”（默认 30），点“清理过期备份”按策略清理；也可“打开数据目录”手动查看。
+- 删除文件/技能走 `trash/`，不是直接永久删除。
+- 需要恢复时，从 `backups/` 或 `trash/` 找到对应文件复制回原路径，然后在应用里“重新扫描”刷新状态。
+
+## 10. 故障排查
+
+- **找不到 OpenCode**：确认 `opencode` 在 PATH 中，设置页能看到版本/服务状态；必要时设置 `SKILLDECK_OPENCODE_BIN`。深度验证还会检查后台服务与模型是否可用。
+- **技能仍可见**：先用“策略检查”看是否有全局 policy 覆盖或项目其它配置里的 `allow`；再用“深度验证”看模型真实列表。也可能是 OpenCode 尚未重载配置。
+- **技能没有被模型列出**：检查 description 是否为空或过于宽泛、`autoinvoke` 是否被关闭，以及技能是否处于“未注册 / 被覆盖”状态。
+- **介绍显示不完整 / 有校验提示**：项目页会提示 `intro.json` 的校验问题；按 `docs/INTRO_FORMAT.md` 修正字段（尤其 `name` 非空、枚举取值、数组元素必填字段）。
+- **API 连不上**：确认 API 已启用，查看“实际监听”地址；请求 `/api/v1/*` 必须带 `Authorization: Bearer <token>`，且不能带 `Origin` 头。轮换 token 后旧 token 立即失效。
+- **配置写入失败 / 解析错误**：目标 `opencode.json(c)` 若格式有误会报解析失败并给出偏移；先修正 JSON/JSONC 再重试同步。可用“预览 diff”确认改动内容。
+- **路径丢失**：项目源码目录被移动或删除。更新项目路径或移除注册信息；从列表移除不会删除源码。
+- **更多环境信息**：用“设置 → 诊断 → 运行诊断”或 `skilldeck doctor` 查看版本、路径、OpenCode 状态与最近错误，并可复制诊断信息反馈问题。

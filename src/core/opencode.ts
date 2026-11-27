@@ -1,0 +1,292 @@
+import { execFile, spawn } from 'node:child_process'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import type { OpencodeStatus } from '../shared/types.js'
+import { pathExists } from './fs-utils.js'
+
+const execFileAsync = promisify(execFile)
+
+export interface RegisteredSkill {
+  id: string
+  name: string
+  description?: string
+  autoinvoke?: boolean
+  path: string
+  builtin: boolean
+}
+
+interface CacheEntry<T> {
+  value: T
+  at: number
+}
+
+const CACHE_MS = 5000
+let binCache: CacheEntry<string | null> | undefined
+let statusCache: CacheEntry<OpencodeStatus> | undefined
+
+function quoteWinArg(value: string): string {
+  if (!/[\s"^&|<>()%!]/.test(value)) return value
+  return `"${value.replace(/"/g, '\\"')}"`
+}
+
+async function whereOpencode(): Promise<string | null> {
+  const command = process.platform === 'win32' ? 'where.exe' : 'which'
+  try {
+    const { stdout } = await execFileAsync(command, ['opencode'], {
+      windowsHide: true,
+      timeout: 5000,
+      maxBuffer: 1024 * 1024
+    })
+    const first = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean)
+    return first ?? null
+  } catch {
+    return null
+  }
+}
+
+async function resolveExeFromCmd(cmdPath: string): Promise<string | null> {
+  const dir = path.dirname(cmdPath)
+  const candidates = [
+    path.join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe'),
+    path.join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode')
+  ]
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return candidate
+  }
+  return null
+}
+
+async function resolveWindowsBin(detected: string): Promise<string | null> {
+  const dir = path.dirname(detected)
+  const siblingExe = path.join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe')
+  const candidates: string[] = []
+  if (await pathExists(siblingExe)) candidates.push(siblingExe)
+  if (path.extname(detected)) {
+    candidates.push(detected)
+  } else {
+    candidates.push(`${detected}.exe`, `${detected}.cmd`, `${detected}.bat`, detected)
+  }
+  for (const candidate of candidates) {
+    if (!(await pathExists(candidate))) continue
+    if (/\.(cmd|bat)$/i.test(candidate)) return (await resolveExeFromCmd(candidate)) ?? candidate
+    if (/\.(exe|com)$/i.test(candidate)) return candidate
+  }
+  return null
+}
+
+export async function resolveOpencodeBin(force = false): Promise<string | null> {
+  if (!force && binCache && Date.now() - binCache.at < CACHE_MS) return binCache.value
+  let value: string | null = null
+  if (process.env.SKILLDECK_OPENCODE_BIN) {
+    value = process.env.SKILLDECK_OPENCODE_BIN
+  } else {
+    const detected = await whereOpencode()
+    if (detected) {
+      if (process.platform === 'win32') {
+        value = (await resolveWindowsBin(detected)) ?? detected
+      } else {
+        value = detected
+      }
+    }
+  }
+  binCache = { value, at: Date.now() }
+  return value
+}
+
+function runCommand(bin: string, args: string[], timeout: number, cwd?: string): Promise<string> {
+  const useShell = /\.(cmd|bat)$/i.test(bin)
+  const command = useShell ? process.env.ComSpec || 'cmd.exe' : bin
+  const commandArgs = useShell
+    ? ['/d', '/s', '/c', [quoteWinArg(bin), ...args.map(quoteWinArg)].join(' ')]
+    : args
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, commandArgs, {
+      cwd,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error(`OpenCode command timed out after ${timeout}ms`))
+    }, timeout)
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+      if (stdout.length > 32 * 1024 * 1024) child.kill()
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+      if (stderr.length > 4 * 1024 * 1024) child.kill()
+    })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) {
+        resolve(stdout)
+        return
+      }
+      const error = new Error(`OpenCode exited with code ${code}`) as Error & {
+        stdout?: string
+        stderr?: string
+      }
+      error.stdout = stdout
+      error.stderr = stderr
+      reject(error)
+    })
+  })
+}
+
+export async function runOpencode(
+  args: string[],
+  timeout = 20000,
+  options: { cwd?: string } = {}
+): Promise<string> {
+  const bin = await resolveOpencodeBin()
+  if (!bin) throw new Error('OpenCode executable not found')
+  try {
+    return await runCommand(bin, args, timeout, options.cwd)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const stderr = (error as { stderr?: string }).stderr?.trim()
+    const stdout = (error as { stdout?: string }).stdout?.trim()
+    const detail = stderr || stdout
+    throw new Error(`OpenCode command failed: ${message}${detail ? `\n${detail}` : ''}`)
+  }
+}
+
+export async function getOpencodeStatus(force = false): Promise<OpencodeStatus> {
+  if (!force && statusCache && Date.now() - statusCache.at < CACHE_MS) return statusCache.value
+  const bin = await resolveOpencodeBin(force)
+  if (!bin) {
+    const status: OpencodeStatus = {
+      installed: false,
+      serviceRunning: false,
+      error: '未找到 opencode 可执行文件'
+    }
+    statusCache = { value: status, at: Date.now() }
+    return status
+  }
+
+  let version: string | undefined
+  try {
+    const output = await runCommand(bin, ['--version'], 8000)
+    version = output.trim().split(/\r?\n/)[0]
+  } catch {
+    version = undefined
+  }
+
+  let serviceRunning = false
+  let serviceUrl: string | undefined
+  let serviceError: string | undefined
+  try {
+    const output = await runCommand(bin, ['service', 'status'], 8000)
+    serviceUrl = output.match(/https?:\/\/[^\s]+/)?.[0]
+    serviceRunning = Boolean(serviceUrl)
+  } catch (error) {
+    serviceError = error instanceof Error ? error.message : String(error)
+  }
+
+  const status: OpencodeStatus = {
+    installed: true,
+    version,
+    serviceRunning,
+    serviceUrl,
+    binPath: bin,
+    error: serviceRunning ? undefined : serviceError
+  }
+  statusCache = { value: status, at: Date.now() }
+  return status
+}
+
+export async function listRegisteredSkills(projectPath: string): Promise<RegisteredSkill[]> {
+  const output = await runOpencode(
+    ['api', 'get', '/api/skill', '--param', `location[directory]=${projectPath}`],
+    30000
+  )
+  const parsed = JSON.parse(output) as {
+    data?: Array<{
+      id?: string
+      name?: string
+      description?: string
+      autoinvoke?: boolean
+      path?: string
+    }>
+  }
+  if (!Array.isArray(parsed.data)) return []
+  return parsed.data
+    .filter((item) => typeof item.id === 'string' && item.id)
+    .map((item) => ({
+      id: item.id!,
+      name: item.name || item.id!,
+      description: item.description,
+      autoinvoke: item.autoinvoke,
+      path: item.path || '',
+      builtin: (item.path || '').startsWith('skill://')
+    }))
+}
+
+export async function reloadOpencode(): Promise<void> {
+  await runOpencode(['reload'], 20000)
+  statusCache = undefined
+}
+
+function parseModelSkillList(output: string): string[] {
+  const texts: string[] = []
+  for (const line of output.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{')) continue
+    try {
+      const event = JSON.parse(trimmed) as { type?: string; part?: { type?: string; text?: string } }
+      if (event.type === 'text' && event.part?.type === 'text' && event.part.text) {
+        texts.push(event.part.text)
+      }
+    } catch {
+      // Ignore non-JSON log lines.
+    }
+  }
+  const text = texts.join('\n')
+  const arrayMatch = text.match(/\[[\s\S]*?\]/)
+  if (arrayMatch) {
+    try {
+      const value = JSON.parse(arrayMatch[0]) as unknown
+      if (Array.isArray(value)) {
+        return value.filter((item): item is string => typeof item === 'string')
+      }
+    } catch {
+      // Fall through to quoted IDs.
+    }
+  }
+  const ids = [...text.matchAll(/["']([a-z0-9][a-z0-9-]*)["']/gi)].map((match) => match[1])
+  return [...new Set(ids)]
+}
+
+export async function listVisibleSkillsWithModel(
+  projectPath: string,
+  model = process.env.SKILLDECK_VERIFY_MODEL || 'opencode-go/hy4-flash-free'
+): Promise<{ model: string; skillIds: string[]; raw: string }> {
+  const output = await runOpencode(
+    [
+      'run',
+      '--auto',
+      '--model',
+      model,
+      '--format',
+      'json',
+      'Without calling any tools, output only a JSON array of the exact skill IDs currently visible to you in this session. Do not explain.'
+    ],
+    180000,
+    { cwd: projectPath }
+  )
+  const skillIds = parseModelSkillList(output)
+  if (!skillIds.length) {
+    throw new Error('无法从免费模型返回中解析技能列表，请检查模型是否可用')
+  }
+  return { model, skillIds, raw: output }
+}

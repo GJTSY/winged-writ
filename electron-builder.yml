@@ -1,0 +1,35 @@
+appId: com.skilldeck.app
+productName: SkillDeck
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: dist/cli/skilldeck.cjs
+    to: cli/skilldeck.cjs
+  - from: resources/templates
+    to: templates
+  - from: build/icon.png
+    to: icon.png
+asar: true
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SkillDeck
+  artifactName: SkillDeck-Setup-${version}.${ext}
+portable:
+  artifactName: SkillDeck-Portable-${version}.${ext}

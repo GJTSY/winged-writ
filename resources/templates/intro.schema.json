@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skilldeck.local/schemas/intro.schema.json",
+  "title": "SkillDeck 项目介绍（schemaVersion 1）",
+  "description": "对应 src/core/intro.ts 中 ProjectIntroSchema 的 JSON Schema（draft 2020-12）。写入路径为 <项目根>/.skilldeck/intro.json。除 name 外所有字段在 Zod 中都有默认值或为可选，省略时会被补齐；Zod 的 z.object 会忽略/剥离未知字段。updatedAt 在写入时会被应用覆盖为当前时间。",
+  "type": "object",
+  "required": ["name"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "结构版本，必须为 1；对应 z.literal(1).default(1)。"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "项目名称，必填。Zod 会先 trim，去空白后不能为空（z.string().trim().min(1)）。"
+    },
+    "tagline": {
+      "type": "string",
+      "default": "",
+      "description": "一句话简介；可选，省略时为空字符串。"
+    },
+    "summary": {
+      "type": "string",
+      "default": "",
+      "description": "项目简介，支持 Markdown；Zod 中可选并默认空字符串（TypeScript 类型里写作必填 string）。"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["planning", "active", "paused", "done", "archived"],
+      "default": "active",
+      "description": "项目状态枚举：规划中 / 进行中 / 暂停 / 已完成 / 已归档；省略时为 active。"
+    },
+    "techStack": {
+      "type": "array",
+      "default": [],
+      "description": "技术栈列表，省略时为空数组。",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "技术名称，trim 后非空，例如 Electron。"
+          },
+          "category": {
+            "type": "string",
+            "description": "分类，例如“桌面框架”；生成 Markdown 时空值归入“其他”。"
+          },
+          "version": {
+            "type": "string",
+            "description": "版本，例如 45.x。"
+          },
+          "note": {
+            "type": "string",
+            "description": "备注。"
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "array",
+      "default": [],
+      "description": "核心功能列表，省略时为空数组。",
+      "items": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "功能名，trim 后非空。"
+          },
+          "description": {
+            "type": "string",
+            "description": "功能说明；可选。"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["planned", "in-progress", "done"],
+            "default": "planned",
+            "description": "功能状态：计划中 / 进行中 / 已完成；省略时为 planned（TypeScript 类型里必填）。"
+          }
+        }
+      }
+    },
+    "architecture": {
+      "type": "string",
+      "default": "",
+      "description": "架构说明，支持 Markdown；可选，省略时为空字符串。"
+    },
+    "directoryGuide": {
+      "type": "array",
+      "default": [],
+      "description": "目录导览列表，省略时为空数组。",
+      "items": {
+        "type": "object",
+        "required": ["path", "purpose"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "真实存在的目录路径，trim 后非空。"
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "description": "该目录的用途，trim 后非空。"
+          }
+        }
+      }
+    },
+    "gettingStarted": {
+      "type": "array",
+      "default": [],
+      "description": "快速开始步骤列表，省略时为空数组。",
+      "items": {
+        "type": "object",
+        "required": ["step"],
+        "properties": {
+          "step": {
+            "type": "string",
+            "minLength": 1,
+            "description": "步骤名称，trim 后非空。"
+          },
+          "command": {
+            "type": "string",
+            "description": "可执行命令；可选。"
+          },
+          "note": {
+            "type": "string",
+            "description": "补充说明；可选。"
+          }
+        }
+      }
+    },
+    "conventions": {
+      "type": "array",
+      "default": [],
+      "description": "开发约定，每行/每项一条字符串；省略时为空数组。",
+      "items": {
+        "type": "string"
+      }
+    },
+    "roadmap": {
+      "type": "array",
+      "default": [],
+      "description": "路线图 / 待办，每行/每项一条字符串；省略时为空数组。",
+      "items": {
+        "type": "string"
+      }
+    },
+    "links": {
+      "type": "array",
+      "default": [],
+      "description": "相关链接列表，省略时为空数组。",
+      "items": {
+        "type": "object",
+        "required": ["label", "url"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "链接显示名，trim 后非空。"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "URL 或相对路径（如 README.md），trim 后非空。"
+          }
+        }
+      }
+    },
+    "updatedAt": {
+      "type": "string",
+      "description": "ISO 时间字符串；可选。写入时会被应用用当前时间覆盖，不需要手写。"
+    }
+  }
+}

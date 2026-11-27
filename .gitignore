@@ -1,0 +1,13 @@
+node_modules/
+out/
+dist/
+release/
+artifacts/
+*.log
+*.tsbuildinfo
+temp-*.json
+temp-*.err
+.DS_Store
+Thumbs.db
+.vite/
+coverage/

@@ -1,0 +1,187 @@
+import type {
+  ActivationPlan,
+  ActivationStatus,
+  AppBootstrap,
+  AppConfig,
+  CreateProjectInput,
+  CreateSkillInput,
+  DiagnosticsInfo,
+  ImportProjectInput,
+  IntroValidationResult,
+  OpencodeStatus,
+  Project,
+  ProjectIntro,
+  ProjectOverview,
+  ProjectSummary,
+  SetActiveSkillsInput,
+  SkillDetail,
+  SkillFileContent,
+  SkillSummary,
+  SkillSourceInfo,
+  UpdateSkillMetaInput
+} from './types.js'
+
+export interface IpcError {
+  code: string
+  message: string
+  details?: unknown
+}
+
+export type IpcResult<T> = { ok: true; data: T } | { ok: false; error: IpcError }
+
+export interface ScanSkillsResult {
+  skills: SkillSummary[]
+  sources: SkillSourceInfo[]
+  opencodeError?: string
+}
+
+export interface ProjectConfigPreview {
+  targetPath: string
+  before: string
+  after: string
+  plan: ActivationPlan
+}
+
+export interface InstallCliResult {
+  path: string
+  command: string
+}
+
+export interface InstallMcpResult {
+  configPath: string
+  command: string
+}
+
+export interface DeleteResult {
+  trashPath?: string
+  removed?: boolean
+}
+
+export interface ProjectSettingsPatch {
+  name?: string
+  projectType?: Project['projectType']
+  includeBuiltins?: boolean
+  strictSkills?: boolean
+  syncEnabled?: boolean
+  injectIntro?: boolean
+}
+
+export interface SkilldeckApi {
+  app: {
+    bootstrap(): Promise<AppBootstrap>
+    diagnostics(): Promise<DiagnosticsInfo>
+    chooseDirectory(): Promise<string | null>
+    openDataDir(): Promise<void>
+    openExternal(url: string): Promise<void>
+    showItemInFolder(target: string): Promise<void>
+    copyText(text: string): Promise<void>
+  }
+  skills: {
+    scan(projectPath?: string): Promise<ScanSkillsResult>
+    get(key: string, projectPath?: string): Promise<SkillDetail>
+    updateMeta(key: string, update: UpdateSkillMetaInput, projectPath?: string): Promise<SkillSummary>
+    updateBody(key: string, body: string, projectPath?: string): Promise<SkillSummary>
+    updateRaw(key: string, raw: string, projectPath?: string): Promise<SkillSummary>
+    readFile(key: string, relativePath: string, projectPath?: string): Promise<SkillFileContent>
+    writeFile(key: string, relativePath: string, content: string, projectPath?: string): Promise<{ path: string; size: number }>
+    createFile(key: string, relativePath: string, content: string | undefined, projectPath?: string): Promise<{ path: string }>
+    deleteFile(key: string, relativePath: string, projectPath?: string): Promise<DeleteResult>
+    create(input: CreateSkillInput): Promise<{ id: string; path: string; key: string; scope: 'global' | 'project' }>
+    trash(key: string, projectPath?: string): Promise<DeleteResult>
+  }
+  projects: {
+    list(): Promise<ProjectSummary[]>
+    get(idOrPath: string): Promise<Project>
+    overview(idOrPath: string): Promise<ProjectOverview>
+    create(input: CreateProjectInput): Promise<Project>
+    import(input: ImportProjectInput): Promise<Project>
+    update(idOrPath: string, patch: ProjectSettingsPatch): Promise<Project>
+    remove(idOrPath: string, deleteMetadata?: boolean): Promise<DeleteResult>
+    touch(idOrPath: string): Promise<void>
+    preset(idOrPath: string): Promise<Project>
+    introGet(idOrPath: string): Promise<{ intro: ProjectIntro | null; completeness: number; issues: IntroValidationResult['issues'] }>
+    introSet(idOrPath: string, intro: unknown): Promise<ProjectIntro>
+    introValidate(intro: unknown): Promise<IntroValidationResult>
+    introDetect(idOrPath: string): Promise<ProjectIntro>
+    skillsScan(idOrPath: string): Promise<ScanSkillsResult>
+    skillsSet(idOrPath: string, input: SetActiveSkillsInput): Promise<Project>
+    sync(idOrPath: string): Promise<ActivationStatus>
+    preview(idOrPath: string): Promise<ProjectConfigPreview>
+    verify(idOrPath: string, options?: { deep?: boolean; model?: string }): Promise<ActivationStatus>
+    openFolder(target: string): Promise<void>
+    openOpencode(target: string): Promise<void>
+  }
+  settings: {
+    get(): Promise<AppConfig>
+    update(patch: Partial<AppConfig>): Promise<AppConfig>
+    rotateToken(): Promise<AppConfig>
+    opencodeStatus(force?: boolean): Promise<OpencodeStatus>
+    installCli(): Promise<InstallCliResult>
+    installMcp(): Promise<InstallMcpResult>
+    diagnostics(): Promise<DiagnosticsInfo>
+    cleanupBackups(): Promise<{ removed: number }>
+    apiInfo(): Promise<{ port?: number; url?: string }>
+  }
+  events: {
+    onSkillsChanged(callback: () => void): () => void
+    onProjectsChanged(callback: () => void): () => void
+    onOpencodeChanged(callback: () => void): () => void
+  }
+}
+
+export const IPC = {
+  appBootstrap: 'app:bootstrap',
+  appDiagnostics: 'app:diagnostics',
+  appChooseDirectory: 'app:choose-directory',
+  appOpenDataDir: 'app:open-data-dir',
+  appOpenExternal: 'app:open-external',
+  appShowItemInFolder: 'app:show-item-in-folder',
+  appCopyText: 'app:copy-text',
+
+  skillsScan: 'skills:scan',
+  skillsGet: 'skills:get',
+  skillsUpdateMeta: 'skills:update-meta',
+  skillsUpdateBody: 'skills:update-body',
+  skillsUpdateRaw: 'skills:update-raw',
+  skillsReadFile: 'skills:read-file',
+  skillsWriteFile: 'skills:write-file',
+  skillsCreateFile: 'skills:create-file',
+  skillsDeleteFile: 'skills:delete-file',
+  skillsCreate: 'skills:create',
+  skillsTrash: 'skills:trash',
+
+  projectsList: 'projects:list',
+  projectsGet: 'projects:get',
+  projectsOverview: 'projects:overview',
+  projectsCreate: 'projects:create',
+  projectsImport: 'projects:import',
+  projectsUpdate: 'projects:update',
+  projectsRemove: 'projects:remove',
+  projectsTouch: 'projects:touch',
+  projectsPreset: 'projects:preset',
+  projectsIntroGet: 'projects:intro-get',
+  projectsIntroSet: 'projects:intro-set',
+  projectsIntroValidate: 'projects:intro-validate',
+  projectsIntroDetect: 'projects:intro-detect',
+  projectsSkillsScan: 'projects:skills-scan',
+  projectsSkillsSet: 'projects:skills-set',
+  projectsSync: 'projects:sync',
+  projectsPreview: 'projects:preview',
+  projectsVerify: 'projects:verify',
+  projectsOpenFolder: 'projects:open-folder',
+  projectsOpenOpencode: 'projects:open-opencode',
+
+  settingsGet: 'settings:get',
+  settingsUpdate: 'settings:update',
+  settingsRotateToken: 'settings:rotate-token',
+  settingsOpencodeStatus: 'settings:opencode-status',
+  settingsInstallCli: 'settings:install-cli',
+  settingsInstallMcp: 'settings:install-mcp',
+  settingsDiagnostics: 'settings:diagnostics',
+  settingsCleanupBackups: 'settings:cleanup-backups',
+  settingsApiInfo: 'settings:api-info',
+
+  eventSkillsChanged: 'event:skills-changed',
+  eventProjectsChanged: 'event:projects-changed',
+  eventOpencodeChanged: 'event:opencode-changed'
+} as const
