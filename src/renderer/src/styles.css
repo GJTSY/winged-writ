@@ -1597,3 +1597,109 @@ a:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Usage statistics */
+.usage-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.7fr) 86px 64px 96px 56px 108px;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.01);
+}
+
+.usage-row:last-child {
+  border-bottom: 0;
+}
+
+.usage-row.clickable {
+  cursor: pointer;
+}
+
+.usage-row.clickable:hover {
+  background: rgba(167, 139, 250, 0.07);
+}
+
+.usage-row.usage-head {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  color: var(--muted-2);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.usage-bar {
+  height: 4px;
+  max-width: 220px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+
+.usage-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #22d3ee, #a78bfa);
+}
+
+.usage-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usage-file-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.usage-file-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.usage-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+@media (max-width: 980px) {
+  .usage-row {
+    grid-template-columns: minmax(180px, 1fr) 70px 56px 90px;
+  }
+
+  .usage-row > :nth-child(2),
+  .usage-row > :nth-child(4) {
+    display: none;
+  }
+}

@@ -58,6 +58,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const notify = useAppStore((state) => state.notify)
   const refreshProjects = useAppStore((state) => state.refreshProjects)
   const backTo = useAppStore((state) => state.backTo)
+  const usageBySkillId = useAppStore((state) => state.usageBySkillId)
   const [overview, setOverview] = useState<ProjectOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -605,6 +606,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   active={isActiveSkill(skill, activeIds, overview.project.includeBuiltins)}
                   builtinLocked={skill.scope === 'builtin'}
                   selected={focusedSkillKey === skill.key}
+                  usageCount={usageBySkillId[skill.id] ?? 0}
                   onSelect={() => setFocusedSkillKey(skill.key)}
                   onToggle={() => toggleSkill(skill)}
                   onShowDetail={() => {

@@ -17,8 +17,11 @@ import type {
   SkillDetail,
   SkillFileContent,
   SkillSummary,
+  SkillUsageResult,
   SkillSourceInfo,
-  UpdateSkillMetaInput
+  UpdateSkillMetaInput,
+  UsageOverview,
+  UsageQuery
 } from './types.js'
 
 export interface IpcError {
@@ -122,6 +125,12 @@ export interface SkilldeckApi {
     cleanupBackups(): Promise<{ removed: number }>
     apiInfo(): Promise<{ port?: number; url?: string }>
   }
+  usage: {
+    overview(query?: UsageQuery): Promise<UsageOverview>
+    skill(skillId: string, query?: UsageQuery): Promise<SkillUsageResult>
+    refresh(): Promise<UsageOverview>
+    openDataDir(): Promise<void>
+  }
   events: {
     onSkillsChanged(callback: () => void): () => void
     onProjectsChanged(callback: () => void): () => void
@@ -182,6 +191,11 @@ export const IPC = {
   settingsDiagnostics: 'settings:diagnostics',
   settingsCleanupBackups: 'settings:cleanup-backups',
   settingsApiInfo: 'settings:api-info',
+
+  usageOverview: 'usage:overview',
+  usageSkill: 'usage:skill',
+  usageRefresh: 'usage:refresh',
+  usageOpenDataDir: 'usage:open-data-dir',
 
   eventSkillsChanged: 'event:skills-changed',
   eventProjectsChanged: 'event:projects-changed',

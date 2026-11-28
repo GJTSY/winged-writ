@@ -46,7 +46,12 @@ const AppConfigSchema = z.object({
     .object({
       extraSources: z.array(z.string()).default([])
     })
-    .default({ extraSources: [] })
+    .default({ extraSources: [] }),
+  usage: z
+    .object({
+      enabled: z.boolean().default(true)
+    })
+    .default({ enabled: true })
 })
 
 export const DEFAULT_CONFIG: AppConfig = AppConfigSchema.parse({})
@@ -98,6 +103,7 @@ export async function updateAppConfig(patch: {
   ui?: Partial<AppConfig['ui']>
   opencode?: Partial<AppConfig['opencode']>
   scanner?: Partial<AppConfig['scanner']>
+  usage?: Partial<AppConfig['usage']>
 }): Promise<AppConfig> {
   const current = await loadAppConfig()
   const next: AppConfig = {
@@ -107,7 +113,8 @@ export async function updateAppConfig(patch: {
     backups: { ...current.backups, ...(patch.backups ?? {}) },
     ui: { ...current.ui, ...(patch.ui ?? {}) },
     opencode: { ...current.opencode, ...(patch.opencode ?? {}) },
-    scanner: { ...current.scanner, ...(patch.scanner ?? {}) }
+    scanner: { ...current.scanner, ...(patch.scanner ?? {}) },
+    usage: { ...current.usage, ...(patch.usage ?? {}) }
   }
   return saveAppConfig(next)
 }

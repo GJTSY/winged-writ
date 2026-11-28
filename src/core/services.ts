@@ -8,7 +8,10 @@ import type {
   ProjectSummary,
   ProjectType,
   SetActiveSkillsInput,
-  SkillSummary
+  SkillSummary,
+  SkillUsageResult,
+  UsageOverview,
+  UsageQuery
 } from '../shared/types.js'
 import { loadAppConfig } from './config.js'
 import { getOpencodeStatus } from './opencode.js'
@@ -37,6 +40,12 @@ import {
   readProjectIntro,
   writeProjectIntro
 } from './intro.js'
+import {
+  clearUsageCache,
+  findOpencodeDb,
+  getSkillUsage as readSkillUsage,
+  getUsageOverview as readUsageOverview
+} from './opencode-usage.js'
 
 const PRESET_PATTERN =
   /assignment|delivery|exam|docx|pdf|ppt|report|homework|coursework|作业|实验|报告|交付|展板|课程|竞赛|文创/i
@@ -249,6 +258,28 @@ export async function verifyProject(idOrPath: string, options: VerifyProjectOpti
 export async function touchProjectById(idOrPath: string): Promise<void> {
   const project = await getProject(idOrPath)
   if (project) await touchProject(project.id)
+}
+
+export async function getUsageOverview(query: UsageQuery = {}): Promise<UsageOverview> {
+  const config = await loadAppConfig()
+  return readUsageOverview(query, { enabled: config.usage.enabled })
+}
+
+export async function getSkillUsage(
+  skillId: string,
+  query: UsageQuery = {}
+): Promise<SkillUsageResult> {
+  const config = await loadAppConfig()
+  return readSkillUsage(skillId, query, { enabled: config.usage.enabled })
+}
+
+export async function refreshUsage(): Promise<UsageOverview> {
+  clearUsageCache()
+  return getUsageOverview({ force: true })
+}
+
+export async function getUsageDbInfo() {
+  return findOpencodeDb()
 }
 
 export { getProject, getProjectSummary, listProjects, updateProject }

@@ -17,6 +17,8 @@ import {
   createProjectAndPreset,
   getProjectIntroData,
   getProjectOverview,
+  getSkillUsage,
+  getUsageOverview,
   importProjectAndPreset,
   listProjects,
   scanProjectSkills,
@@ -80,7 +82,7 @@ export async function startMcpServer(): Promise<void> {
     { name: 'skilldeck', version: APP_VERSION },
     {
       instructions:
-        'SkillDeck manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Destructive operations (delete/trash) require explicit user confirmation.'
+        'SkillDeck manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
     }
   )
 
@@ -486,6 +488,40 @@ export async function startMcpServer(): Promise<void> {
         if (!current) return ok({ project: null, message: '当前目录不在 SkillDeck 项目内' })
         const project = await getProject(current)
         return ok(project)
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'get_skill_usage',
+    {
+      title: 'Get skill usage',
+      description:
+        '读取本机 OpenCode 会话数据库中的技能调用与文件访问统计。只读，不上传；调用次数包含模型加载和用户 @ 技能。',
+      inputSchema: {
+        skill: z.string().optional().describe('技能 ID；省略时返回全部技能概览'),
+        days: z.number().int().min(0).max(3650).optional().default(0).describe('统计最近 N 天，0 表示全部'),
+        project: z.string().optional().describe('项目 ID 或路径；省略时统计全部项目'),
+        limitFiles: z.number().int().min(1).max(200).optional().default(30)
+      }
+    },
+    async ({ skill, days, project, limitFiles }) => {
+      try {
+        const resolved = project ? await resolveProject(project) : undefined
+        if (skill) {
+          const result = await getSkillUsage(skill, { days, projectId: resolved?.id })
+          return ok({
+            ...result,
+            skill: result.skill ? { ...result.skill, files: result.skill.files.slice(0, limitFiles) } : undefined
+          })
+        }
+        const overview = await getUsageOverview({ days, projectId: resolved?.id })
+        return ok({
+          ...overview,
+          skills: overview.skills.map((item) => ({ ...item, files: item.files.slice(0, limitFiles) }))
+        })
       } catch (error) {
         return fail(error)
       }

@@ -6,11 +6,12 @@
 
 ## 项目现状
 
-当前是 **v0.1.4**，已经完成并在 Windows 11 上实测：
+当前是 **v0.1.5**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.4.2 + Node.js 24
 - 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
 - 技能矩阵、独立详情页、提示词/代码工具编辑、备份/回收站
+- 技能用量统计：调用次数、按文件的读取/搜索/脚本访问
 - 项目创建/导入、项目介绍、按项目类型预设激活
 - 写入项目 OpenCode `skill.use` policies，支持预览 diff
 - 静态策略检查 + 免费模型深度验证
@@ -31,6 +32,7 @@
 - 真实软件项目里，不想让模型误用作业/实验报告/PPT/交付类技能
 - 课程作业/实验项目里，需要快速激活交付类技能
 - 希望每个项目有统一、可被模型读取的项目介绍
+- 想知道哪些技能真的被调用过、哪些技能文件被读过或执行过
 - 需要 CLI / MCP / API 让模型自己管理技能和项目
 
 不适合：
@@ -83,7 +85,8 @@ npx install-electron
 4. 进入项目 → “技能”，单击卡片选中，双击激活/取消；约 700ms 后自动同步到 OpenCode。
 5. 点“预览 diff”核对将写入的配置；点“策略检查”做静态校验；点“深度验证”调用免费模型确认真实可见列表。
 6. 在“概览”生成或编辑项目介绍；保存后 `.skilldeck/intro.json` 和 `.skilldeck/PROJECT.md` 一起更新。
-7. 在“设置”安装 CLI / MCP，或复制 API token 给其他工具。
+7. 在“用量统计”查看技能调用次数、模型/用户来源和技能内文件访问；数据来自本机 OpenCode 会话库，只读。
+8. 在“设置”安装 CLI / MCP，或复制 API token 给其他工具。
 
 ### 技能激活如何生效
 
@@ -115,6 +118,7 @@ Electron main
   ├─ core: 技能扫描 / 编辑 / 备份
   ├─ core: 项目 / 介绍 / 激活同步
   ├─ core: OpenCode 配置合并与验证
+  ├─ core: 技能用量统计（只读 OpenCode 会话库）
   └─ REST API (127.0.0.1)
         │ 同一套 core
 CLI (skilldeck) + MCP (skilldeck mcp)
@@ -181,6 +185,7 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 | 操作 | 触发方式 | 需要什么 | 作用范围 | 是否联网/调模型 |
 |---|---|---|---|---|
 | 技能扫描 | 启动、手动刷新、文件变化 | 本地文件系统 + 本机 OpenCode 服务 | 读取全局/项目技能目录、`opencode.json(c)` 的 `skills` 路径、`SKILL.md` 元数据/正文 | **不调模型、不联网** |
+| 技能用量统计 | 打开“用量统计”、刷新、CLI/MCP/API | 本机 OpenCode 会话库 | 只读 `opencode.db` 中的技能 ID、文件路径、时间、项目；不读提示词正文/工具输出 | **不调模型、不联网** |
 | 激活同步 | 点击卡片/保存设置后自动 | 项目路径 | 写项目 `.opencode/opencode.json(c)` 的 `policies`/`instructions`，写前备份 | 不调模型 |
 | 项目介绍自动识别 | 手动点击 | 本地文件 | 读 README/package.json 等，生成草稿；不保存不写入 | 不调模型 |
 | 深度验证 | 手动点击“深度验证” | OpenCode、免费模型、网络 | 在项目目录创建 OpenCode 会话，让模型列出可见技能 ID | **会调免费模型，可能发送项目上下文** |
@@ -201,6 +206,24 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 - 不上传文件；文件内容只在界面打开/编辑时读取
 
 如果 OpenCode 服务未运行，文件技能仍可扫描；内置技能可能缺失，界面会显示 OpenCode 状态。
+
+### 技能用量统计：只读会话库
+
+“用量统计”读取本机 OpenCode 的 SQLite 会话库（通常是 `~/.local/share/opencode/opencode.db`），聚合：
+
+- 模型通过 `skill` 工具成功加载技能
+- 用户在提示词里 `@技能`
+- 技能目录内被 `read`/`edit`/`write`/`grep`/`glob`/`shell` 明确引用的文件
+
+统计只提取技能 ID、文件路径、时间、会话目录和项目；**不读取提示词正文或工具输出，不修改技能文件，不上传数据**。数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本。
+
+边界：
+
+- 只是出现在“可用技能”列表不算调用
+- 内置技能只有调用次数，没有文件明细
+- `shell` 文件引用是尽力解析，界面会标“近似”
+- OpenCode 升级导致表结构变化时，功能会显示“不支持”，不影响其他功能
+- CLI 的 `usage` 命令需要 Node.js 22.13+（22.12 需要 `--experimental-sqlite`）；GUI 使用 Electron 自带 Node 24
 
 ### 深度验证：唯一会调用模型的常规操作
 
@@ -243,6 +266,12 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 ├─ trash\               # 删除的技能/文件
 ├─ logs\                # 应用日志
 └─ cli\                 # 安装的 CLI
+
+OpenCode 数据（SkillDeck 只读）：
+~/.local/share/opencode/
+├─ opencode.db          # 会话数据库；用量统计从这里读取
+├─ opencode.db-wal
+└─ log\                 # OpenCode 日志
 
 <项目>\
 ├─ .skilldeck\
@@ -288,6 +317,7 @@ skilldeck intro detect [project] [--save]
 skilldeck preview [project]
 skilldeck sync [project]
 skilldeck verify [project] [--deep] [--model opencode-go/hy4-flash-free]
+skilldeck usage [--days 30] [--project <idOrPath>] [--skill <id>] [--json]
 skilldeck doctor
 skilldeck mcp
 ```
@@ -312,7 +342,7 @@ skilldeck mcp
 }
 ```
 
-工具：`list_skills`、`get_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_current_project`。
+工具：`list_skills`、`get_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_skill_usage`、`get_current_project`。
 
 MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机 Node 和已安装的 CLI。
 
@@ -340,16 +370,19 @@ PUT    /api/v1/projects/:id/skills
 GET    /api/v1/projects/:id/skills/preview
 POST   /api/v1/projects/:id/skills/sync
 POST   /api/v1/projects/:id/skills/verify
+GET    /api/v1/usage
+GET    /api/v1/usage/skills/:id
+POST   /api/v1/usage/refresh
 ```
 
 ## 项目结构
 
 ```
 src/
-├─ core/      # 技能扫描、编辑、项目、介绍、激活、OpenCode 交互
+├─ core/      # 技能扫描、编辑、项目、介绍、激活、OpenCode 交互、用量统计
 ├─ main/      # Electron 主进程、IPC、REST API、文件监听
 ├─ preload/   # contextBridge 暴露的 typed API
-├─ renderer/  # React 界面
+├─ renderer/  # React 界面、用量统计页与技能详情页签
 ├─ cli/       # CLI + MCP server
 └─ shared/    # 共享类型与 IPC 契约
 tests/        # Vitest 单元测试
@@ -378,6 +411,8 @@ node dist/cli/skilldeck.cjs doctor
 - 不提供 zip 导入导出、技能市场、拖拽排序、云同步
 - 内置技能由项目统一开关控制，不能单独切换
 - 深度验证会创建一个 OpenCode 会话，依赖 OpenCode 服务和免费模型可用
+- 用量统计读取 OpenCode 内部会话表；OpenCode 升级改表时会降级为“不支持”
+- 用量统计只能看到工具级文件访问，技能正文内嵌内容不产生文件级记录
 - 项目级 `policies` 可能被全局 `policies` 覆盖；应用会提示，请用深度验证复核
 - 目前只在 Windows 11 上完成实测
 

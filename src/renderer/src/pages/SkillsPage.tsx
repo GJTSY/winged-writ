@@ -28,6 +28,7 @@ export function SkillsPage(): ReactNode {
   const setSkillsScrollTop = useAppStore((state) => state.setSkillsScrollTop)
   const selectedKey = useAppStore((state) => state.skillsSelectedKey)
   const setSkillsSelectedKey = useAppStore((state) => state.setSkillsSelectedKey)
+  const usageBySkillId = useAppStore((state) => state.usageBySkillId)
   const { query, scope, onlyWarnings } = filter
   const searchRef = useRef<HTMLInputElement>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -223,6 +224,7 @@ export function SkillsPage(): ReactNode {
               skill={skill}
               mode="library"
               selected={selectedKey === skill.key}
+              usageCount={usageBySkillId[skill.id] ?? 0}
               onSelect={() => setSkillsSelectedKey(skill.key)}
               onOpen={() => openSkillFromCard(skill.key)}
               onMove={(direction) => moveSelection(skill.key, direction)}

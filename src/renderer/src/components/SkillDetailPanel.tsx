@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
+  BarChart3,
   ChevronLeft,
   Clipboard,
   Code2,
   FileCode2,
   FilePlus2,
   FileText,
+  Folder,
   FolderOpen,
   FolderTree,
   Info,
@@ -15,14 +17,14 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { SkillDetail, SkillFileInfo } from '../../../shared/types'
+import type { SkillDetail, SkillFileInfo, SkillUsageResult } from '../../../shared/types'
 import { cn, formatBytes, relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
 import { useAppStore } from '../store'
-import { Badge, Button, Callout, EmptyState, Field, IconButton, Modal, Tabs } from './ui'
+import { Badge, Button, Callout, EmptyState, Field, IconButton, Modal, Spinner, Stat, Tabs } from './ui'
 import { CodeEditor } from './CodeEditor'
 import { MarkdownPreview } from './MarkdownPreview'
 
-type DetailTab = 'prompt' | 'code' | 'references' | 'info'
+type DetailTab = 'prompt' | 'code' | 'references' | 'info' | 'usage'
 
 function languageOf(file?: SkillFileInfo | null): string {
   return (file?.ext ?? '').replace('.', '').toLowerCase()
@@ -31,12 +33,14 @@ function languageOf(file?: SkillFileInfo | null): string {
 export function SkillDetailPanel({
   skillKey,
   projectPath,
+  initialTab,
   backLabel,
   onClose,
   onChanged
 }: {
   skillKey: string
   projectPath?: string
+  initialTab?: 'usage'
   backLabel?: string
   onClose: () => void
   onChanged?: () => void
@@ -64,6 +68,8 @@ export function SkillDetailPanel({
   const [newFilePath, setNewFilePath] = useState('')
   const [trashOpen, setTrashOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [usage, setUsage] = useState<SkillUsageResult | null>(null)
+  const [usageLoading, setUsageLoading] = useState(false)
 
   const dirty = metaDirty || bodyDirty || rawDirty || fileDirty
 
@@ -94,12 +100,58 @@ export function SkillDetailPanel({
 
   useEffect(() => {
     void load()
-    setTab('prompt')
+    setTab(initialTab ?? 'prompt')
     setSelectedFile(null)
     setPreview(false)
     setPromptMode('editor')
+    setUsage(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [skillKey, projectPath])
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab)
+  }, [initialTab])
+
+  useEffect(() => {
+    if (tab !== 'usage' || !detail) return
+    let cancelled = false
+    setUsageLoading(true)
+    void window.skilldeck.usage
+      .skill(detail.id)
+      .then((result) => {
+        if (!cancelled) setUsage(result)
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setUsage({
+            available: false,
+            reason: 'error',
+            message: error instanceof Error ? error.message : String(error),
+            scannedAt: Date.now(),
+            range: { days: 0, to: Date.now() },
+            warnings: []
+          })
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setUsageLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, detail?.id])
+
+  const loadUsage = async () => {
+    if (!detail) return
+    setUsageLoading(true)
+    try {
+      setUsage(await window.skilldeck.usage.skill(detail.id, { force: true }))
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setUsageLoading(false)
+    }
+  }
 
   const codeFiles = useMemo(
     () => (detail?.files ?? []).filter((file) => file.kind === 'code'),
@@ -353,7 +405,13 @@ export function SkillDetailPanel({
     { id: 'prompt', label: '提示词', icon: <FileText /> },
     { id: 'code', label: '代码工具', icon: <Code2 />, badge: <span className="nav-count">{allCodeFiles.length}</span> },
     { id: 'references', label: '参考与资源', icon: <FolderTree />, badge: <span className="nav-count">{referenceFiles.length}</span> },
-    { id: 'info', label: '技能信息', icon: <Info /> }
+    { id: 'info', label: '技能信息', icon: <Info /> },
+    {
+      id: 'usage',
+      label: '用量',
+      icon: <BarChart3 />,
+      badge: usage?.skill?.calls ? <span className="nav-count">{usage.skill.calls}</span> : undefined
+    }
   ]
 
   return (
@@ -805,6 +863,119 @@ export function SkillDetailPanel({
                 </div>
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {tab === 'usage' ? (
+          <div className="flex flex-col gap-4">
+            {usageLoading ? (
+              <div className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
+                <Spinner /> 正在读取 OpenCode 用量…
+              </div>
+            ) : null}
+
+            {!usageLoading && usage && !usage.available ? (
+              <Callout tone="warning">{usage.message ?? '用量统计暂不可用'}</Callout>
+            ) : null}
+
+            {!usageLoading && usage?.available && !usage.skill ? (
+              <EmptyState
+                title="还没有调用记录"
+                description="使用 OpenCode 加载过这个技能后，这里会显示调用次数和文件访问。"
+              />
+            ) : null}
+
+            {usage?.skill ? (
+              <>
+                <div className="stat-grid">
+                  <Stat label="总调用" value={usage.skill.calls} />
+                  <Stat label="模型加载" value={usage.skill.modelCalls} />
+                  <Stat label="用户 @ 提及" value={usage.skill.userMentions} />
+                  <Stat label="文件触达" value={usage.skill.fileTouches} />
+                  <Stat label="最近调用" value={relativeTime(usage.skill.lastUsedAt)} small />
+                </div>
+
+                {usage.skill.scope === 'builtin' ? (
+                  <Callout tone="info">内置技能没有独立文件目录，只统计调用次数。</Callout>
+                ) : null}
+
+                <div className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <div className="panel-title">文件访问</div>
+                      <div className="panel-subtitle">
+                        读取、编辑、写入、搜索和命令行引用的技能内文件
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge tone="slate">{usage.skill.files.length} 个文件</Badge>
+                      <Button size="sm" variant="ghost" onClick={() => void loadUsage()}>
+                        刷新
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="panel-body">
+                    {usage.skill.files.length ? (
+                      <div className="usage-file-list">
+                        {usage.skill.files.map((file) => (
+                          <div key={`${file.kind}:${file.path}`} className="usage-file-row">
+                            <div className="usage-file-icon">
+                              {file.kind === 'directory' ? <Folder size={14} /> : <FileText size={14} />}
+                            </div>
+                            <div className="grow min-w-0">
+                              <div className="mono truncate" title={file.path}>
+                                {file.path}
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {Object.entries(file.tools).map(([tool, count]) => (
+                                  <span key={tool} className="usage-tool-badge">
+                                    {tool} × {count}
+                                  </span>
+                                ))}
+                                {file.approximate ? (
+                                  <span className="usage-tool-badge" title="从 shell 命令中尽力解析">
+                                    近似
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-[650]">{file.count}</div>
+                              <div className="text-[10px] text-[var(--muted-2)]">
+                                {relativeTime(file.lastUsedAt)}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[12px] text-[var(--muted)]">
+                        没有记录到附属文件访问。技能正文加载次数已经计入上面的“总调用”。
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {usage.skill.projects.length ? (
+                  <div className="panel">
+                    <div className="panel-header">
+                      <div className="panel-title">项目分布</div>
+                    </div>
+                    <div className="panel-body flex flex-wrap gap-2">
+                      {usage.skill.projects.map((project) => (
+                        <Badge key={project.projectId ?? 'none'} tone="slate">
+                          {project.name} · {project.calls}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="text-[11px] text-[var(--muted-2)]">
+                  数据来自本机 OpenCode 会话数据库，只读；不包含提示词正文或工具输出。
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>

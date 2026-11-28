@@ -69,6 +69,88 @@ export interface SkillFileContent {
   size: number
 }
 
+export type UsageSource = 'model' | 'user' | 'message'
+export type UsageFileTool = 'read' | 'edit' | 'write' | 'grep' | 'glob' | 'shell'
+export type UsageUnavailableReason = 'disabled' | 'not-found' | 'unsupported' | 'error'
+
+export interface UsageQuery {
+  days?: number
+  projectId?: string
+  skillId?: string
+  dbPath?: string
+  force?: boolean
+}
+
+export interface UsageFileStats {
+  path: string
+  kind: 'file' | 'directory'
+  count: number
+  tools: Partial<Record<UsageFileTool, number>>
+  lastUsedAt?: number
+  approximate?: boolean
+}
+
+export interface UsageProjectStats {
+  projectId?: string
+  name: string
+  calls: number
+}
+
+export interface SkillUsageStats {
+  skillId: string
+  skillKey?: string
+  name: string
+  scope?: SkillScope
+  matched: boolean
+  calls: number
+  modelCalls: number
+  userMentions: number
+  otherCalls: number
+  fileTouches: number
+  lastUsedAt?: number
+  files: UsageFileStats[]
+  projects: UsageProjectStats[]
+}
+
+export interface UsageTotals {
+  calls: number
+  modelCalls: number
+  userMentions: number
+  otherCalls: number
+  fileTouches: number
+  skillsUsed: number
+  lastUsedAt?: number
+}
+
+export interface UsageRange {
+  days: number
+  from?: number
+  to: number
+}
+
+export interface UsageOverview {
+  available: boolean
+  reason?: UsageUnavailableReason
+  message?: string
+  dbPath?: string
+  scannedAt: number
+  range: UsageRange
+  totals: UsageTotals
+  skills: SkillUsageStats[]
+  warnings: string[]
+}
+
+export interface SkillUsageResult {
+  available: boolean
+  reason?: UsageUnavailableReason
+  message?: string
+  dbPath?: string
+  scannedAt: number
+  range: UsageRange
+  skill?: SkillUsageStats
+  warnings: string[]
+}
+
 export interface BackupInfo {
   path: string
   createdAt: string
@@ -208,6 +290,7 @@ export interface AppConfig {
   ui: { theme: 'dark' | 'light' }
   opencode: { bin: string; mcpInstalled: boolean; cliInstalled: boolean }
   scanner: { extraSources: string[] }
+  usage: { enabled: boolean }
 }
 
 export interface OpencodeStatus {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
+  BarChart3,
   Cable,
   CheckCircle2,
   Clipboard,
@@ -14,7 +15,7 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react'
-import type { AppConfig, DiagnosticsInfo, OpencodeStatus } from '../../../shared/types'
+import type { AppConfig, DiagnosticsInfo, OpencodeStatus, UsageOverview } from '../../../shared/types'
 import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, Field, SectionTitle, Stat } from '../components/ui'
@@ -35,6 +36,8 @@ export function SettingsPage(): ReactNode {
   const [cliPath, setCliPath] = useState('')
   const [mcpConfigPath, setMcpConfigPath] = useState('')
   const [cleaning, setCleaning] = useState(false)
+  const [usageStatus, setUsageStatus] = useState<UsageOverview | null>(null)
+  const [checkingUsage, setCheckingUsage] = useState(false)
 
   useEffect(() => {
     if (config) setForm(config)
@@ -64,8 +67,13 @@ export function SettingsPage(): ReactNode {
     setSaving(true)
     try {
       const next = await window.skilldeck.settings.update(form)
+      const usageChanged = config ? config.usage.enabled !== next.usage.enabled : false
       setConfig(next)
       setForm(next)
+      if (usageChanged) {
+        if (next.usage.enabled) void useAppStore.getState().refreshUsage(true)
+        else useAppStore.getState().clearUsage()
+      }
       await new Promise((resolve) => setTimeout(resolve, 250))
       await refreshStatus()
       notify('设置已保存', 'success')
@@ -136,6 +144,17 @@ export function SettingsPage(): ReactNode {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
       setCleaning(false)
+    }
+  }
+
+  const checkUsage = async () => {
+    setCheckingUsage(true)
+    try {
+      setUsageStatus(await window.skilldeck.usage.overview())
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setCheckingUsage(false)
     }
   }
 
@@ -451,6 +470,58 @@ export function SettingsPage(): ReactNode {
                 <Trash2 /> 清理过期备份
               </Button>
             </div>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <div className="panel-title">用量统计</div>
+              <div className="panel-subtitle">只读 OpenCode 会话数据库，不修改技能文件</div>
+            </div>
+            <BarChart3 size={17} className="text-[var(--accent)]" />
+          </div>
+          <div className="panel-body flex flex-col gap-3">
+            <label className="flex items-start gap-2 text-[12px]">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.usage.enabled}
+                onChange={(event) =>
+                  setForm({ ...form, usage: { ...form.usage, enabled: event.target.checked } })
+                }
+              />
+              <span>
+                允许读取 OpenCode 会话数据库
+                <span className="mt-0.5 block text-[11px] text-[var(--muted-2)]">
+                  只读取技能 ID、文件路径、时间和项目；不读取提示词正文，不上传。
+                </span>
+              </span>
+            </label>
+            <div className="actions-row">
+              <Button size="sm" variant="ghost" loading={checkingUsage} onClick={() => void checkUsage()}>
+                <RefreshCw /> 检查数据源
+              </Button>
+              {usageStatus?.available ? (
+                <Button size="sm" variant="ghost" onClick={() => void window.skilldeck.usage.openDataDir()}>
+                  <FolderOpen /> 打开 OpenCode 数据目录
+                </Button>
+              ) : null}
+            </div>
+            {usageStatus ? (
+              <div className="text-[11px] text-[var(--muted)]">
+                {usageStatus.available ? (
+                  <>
+                    <div>
+                      状态：<span className="text-[var(--green)]">可用</span> · 已记录 {usageStatus.totals.calls} 次调用
+                    </div>
+                    <div className="mono mt-1 break-all">{usageStatus.dbPath}</div>
+                  </>
+                ) : (
+                  <div className="text-[var(--amber)]">{usageStatus.message ?? '不可用'}</div>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
 

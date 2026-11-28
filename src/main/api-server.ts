@@ -9,9 +9,12 @@ import {
   createProjectAndPreset,
   getProjectIntroData,
   getProjectOverview,
+  getSkillUsage,
+  getUsageOverview,
   importProjectAndPreset,
   listProjects,
   previewProject,
+  refreshUsage,
   scanAllSkills,
   scanProjectSkills,
   setProjectActiveSkills,
@@ -243,6 +246,35 @@ async function createApp(): Promise<Hono> {
   app.get('/api/v1/projects/:id/skills/preview', async (c) => c.json(await previewProject(c.req.param('id'))))
   app.post('/api/v1/projects/:id/skills/verify', async (c) => c.json(await verifyProject(c.req.param('id'))))
 
+  app.get('/api/v1/usage', async (c) => {
+    const url = new URL(c.req.url)
+    const daysRaw = url.searchParams.get('days')
+    const days = daysRaw === null ? 0 : Number(daysRaw)
+    return c.json(
+      await getUsageOverview({
+        days: Number.isFinite(days) ? Math.max(0, Math.floor(days)) : 0,
+        projectId: url.searchParams.get('projectId') ?? undefined,
+        skillId: url.searchParams.get('skillId') ?? undefined,
+        force: url.searchParams.get('force') === 'true'
+      })
+    )
+  })
+
+  app.get('/api/v1/usage/skills/:id', async (c) => {
+    const url = new URL(c.req.url)
+    const daysRaw = url.searchParams.get('days')
+    const days = daysRaw === null ? 0 : Number(daysRaw)
+    return c.json(
+      await getSkillUsage(c.req.param('id'), {
+        days: Number.isFinite(days) ? Math.max(0, Math.floor(days)) : 0,
+        projectId: url.searchParams.get('projectId') ?? undefined,
+        force: url.searchParams.get('force') === 'true'
+      })
+    )
+  })
+
+  app.post('/api/v1/usage/refresh', async (c) => c.json(await refreshUsage()))
+
   app.get('/api/v1/settings', async (c) => {
     const current = await loadAppConfig()
     return c.json({ ...current, api: { ...current.api, token: '***' } })
@@ -256,7 +288,8 @@ async function createApp(): Promise<Hono> {
       backups: patch.backups,
       ui: patch.ui,
       opencode: patch.opencode,
-      scanner: patch.scanner
+      scanner: patch.scanner,
+      usage: patch.usage
     })
     return c.json({ ...next, api: { ...next.api, token: '***' } })
   })
@@ -338,6 +371,9 @@ function openApiDocument(): Record<string, unknown> {
       '/api/v1/projects/{id}/skills/preview': { get: { summary: '预览 OpenCode 配置' } },
       '/api/v1/projects/{id}/skills/sync': { post: { summary: '同步到 OpenCode' } },
       '/api/v1/projects/{id}/skills/verify': { post: { summary: '验证 OpenCode 注册结果' } },
+      '/api/v1/usage': { get: { summary: '技能用量概览' } },
+      '/api/v1/usage/skills/{id}': { get: { summary: '单个技能的调用与文件用量' } },
+      '/api/v1/usage/refresh': { post: { summary: '刷新用量缓存' } },
       '/api/v1/intro/template': { get: { summary: '项目介绍空模板' } },
       '/api/v1/opencode/status': { get: { summary: 'OpenCode 状态' } }
     }

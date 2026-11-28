@@ -6,7 +6,8 @@ import type {
   ProjectSummary,
   SkillScope,
   SkillSourceInfo,
-  SkillSummary
+  SkillSummary,
+  UsageOverview
 } from '../../shared/types'
 import { pushHistory, stepHistory, viewKey, type View } from '../../shared/navigation'
 
@@ -41,17 +42,24 @@ interface AppState {
   skillsScrollTop: number
   skillsSelectedKey: string | null
   navigationGuard: (() => boolean) | null
+  usageBySkillId: Record<string, number>
+  usageTotal: number
+  usageLoading: boolean
+  usageLoadedAt: number
   toasts: ToastMessage[]
   load(): Promise<void>
   refreshSkills(): Promise<void>
   refreshProjects(): Promise<void>
+  refreshUsage(force?: boolean): Promise<void>
+  applyUsage(overview: UsageOverview): void
+  clearUsage(): void
   navigate(view: View): void
   setView(view: View): void
   backTo(view: View): void
   goBack(): boolean
   goForward(): boolean
   openProject(id: string): void
-  openSkill(key: string): void
+  openSkill(key: string, tab?: 'usage'): void
   closeSkill(): void
   setSkillsFilter(patch: Partial<SkillsFilter>): void
   setSkillsScrollTop(value: number): void
@@ -84,6 +92,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   skillsScrollTop: 0,
   skillsSelectedKey: null,
   navigationGuard: null,
+  usageBySkillId: {},
+  usageTotal: 0,
+  usageLoading: false,
+  usageLoadedAt: 0,
   toasts: [],
 
   async load() {
@@ -127,9 +139,44 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async refreshUsage(force = false) {
+    if (get().usageLoading) return
+    if (!force && get().usageLoadedAt && Date.now() - get().usageLoadedAt < 15_000) return
+    set({ usageLoading: true })
+    try {
+      const overview: UsageOverview = force
+        ? await window.skilldeck.usage.refresh()
+        : await window.skilldeck.usage.overview()
+      get().applyUsage(overview)
+    } catch {
+      set({ usageLoading: false })
+    }
+  },
+
+  applyUsage(overview) {
+    const counts: Record<string, number> = {}
+    for (const skill of overview.skills) {
+      if (skill.calls > 0) counts[skill.skillId] = skill.calls
+    }
+    set({
+      usageBySkillId: counts,
+      usageTotal: overview.totals.calls,
+      usageLoadedAt: Date.now(),
+      usageLoading: false
+    })
+  },
+
+  clearUsage() {
+    set({ usageBySkillId: {}, usageTotal: 0, usageLoadedAt: 0, usageLoading: false })
+  },
+
   navigate(view) {
     if (!canNavigate(get)) return
     const current = get()
+    if (current.view && viewKey(current.view) === viewKey(view)) {
+      set({ view })
+      return
+    }
     const next = pushHistory(current.history, current.historyIndex, view)
     if (next.history === current.history && next.historyIndex === current.historyIndex) return
     set({ history: next.history, historyIndex: next.historyIndex, view })
@@ -173,8 +220,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     void window.skilldeck.projects.touch(id).catch(() => undefined)
   },
 
-  openSkill(key) {
-    get().navigate({ name: 'skill', key })
+  openSkill(key, tab) {
+    get().navigate(tab ? { name: 'skill', key, tab } : { name: 'skill', key })
   },
 
   closeSkill() {

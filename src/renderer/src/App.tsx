@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
+  BarChart3,
   Boxes,
   ChevronLeft,
   ChevronRight,
@@ -13,6 +14,7 @@ import { SkillsPage } from './pages/SkillsPage'
 import { SkillDetailPage } from './pages/SkillDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ProjectPage } from './pages/ProjectPage'
+import { UsagePage } from './pages/UsagePage'
 import { SettingsPage } from './pages/SettingsPage'
 import { IconButton, ToastHost } from './components/ui'
 import { cn } from './lib/format'
@@ -23,6 +25,7 @@ function Sidebar(): ReactNode {
   const projects = useAppStore((state) => state.projects)
   const skills = useAppStore((state) => state.skills)
   const opencode = useAppStore((state) => state.opencode)
+  const usageTotal = useAppStore((state) => state.usageTotal)
   const setView = useAppStore((state) => state.setView)
   const openProject = useAppStore((state) => state.openProject)
   const goBack = useAppStore((state) => state.goBack)
@@ -71,6 +74,16 @@ function Sidebar(): ReactNode {
           <FolderKanban />
           <span>项目</span>
           <span className="nav-count">{projects.length}</span>
+        </button>
+        <button
+          type="button"
+          className={cn('nav-item', view.name === 'usage' && 'active')}
+          onClick={() => setView({ name: 'usage' })}
+          title="用量统计 (Ctrl+4)"
+        >
+          <BarChart3 />
+          <span>用量统计</span>
+          {usageTotal > 0 ? <span className="nav-count">{usageTotal}</span> : null}
         </button>
         <button
           type="button"
@@ -252,6 +265,11 @@ export default function App(): ReactNode {
           setView({ name: 'settings' })
           return
         }
+        if (!event.shiftKey && !event.altKey && event.key === '4') {
+          event.preventDefault()
+          setView({ name: 'usage' })
+          return
+        }
         if (!event.shiftKey && !event.altKey && event.key === ',') {
           event.preventDefault()
           setView({ name: 'settings' })
@@ -298,9 +316,10 @@ export default function App(): ReactNode {
       <Sidebar />
       <main className="main">
         {view.name === 'skills' ? <SkillsPage /> : null}
-        {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} /> : null}
+        {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} initialTab={view.tab} /> : null}
         {view.name === 'projects' ? <ProjectsPage /> : null}
         {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
+        {view.name === 'usage' ? <UsagePage /> : null}
         {view.name === 'settings' ? <SettingsPage /> : null}
       </main>
       <ToastHost />

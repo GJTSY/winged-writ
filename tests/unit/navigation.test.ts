@@ -38,5 +38,7 @@ describe('view history', () => {
   it('distinguishes project and skill identities', () => {
     expect(viewKey({ name: 'project', id: 'a' })).not.toBe(viewKey({ name: 'project', id: 'b' }))
     expect(viewKey({ name: 'skill', key: 'a' })).not.toBe(viewKey({ name: 'skill', key: 'b' }))
+    expect(viewKey({ name: 'skill', key: 'a', tab: 'usage' })).toBe(viewKey({ name: 'skill', key: 'a' }))
+    expect(viewKey({ name: 'usage' })).toBe('usage')
   })
 })

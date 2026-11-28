@@ -14,6 +14,9 @@ import {
   createProjectAndPreset,
   getProjectIntroData,
   getProjectOverview,
+  getSkillUsage,
+  getUsageDbInfo,
+  getUsageOverview,
   importProjectAndPreset,
   previewProject,
   setProjectActiveSkills,
@@ -69,6 +72,69 @@ function printSkillsTable(skills: Awaited<ReturnType<typeof scanSkills>>['skills
     console.log(`${skill.id.padEnd(32)} ${skill.name.padEnd(28)} [${badges.join(' | ')}]`)
   }
   console.log(`\n共 ${skills.length} 个技能`)
+}
+
+function formatUsageTime(value?: number): string {
+  if (!value) return '—'
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(new Date(value))
+}
+
+function printUsageOverview(overview: Awaited<ReturnType<typeof getUsageOverview>>): void {
+  if (!overview.available) {
+    console.error(overview.message ?? '用量统计不可用')
+    return
+  }
+  console.log(
+    `总调用 ${overview.totals.calls} 次 · 模型 ${overview.totals.modelCalls} · 用户 @ ${overview.totals.userMentions} · 文件触达 ${overview.totals.fileTouches}`
+  )
+  console.log(`数据源: ${overview.dbPath ?? '—'}（只读）\n`)
+  console.log('SKILL ID'.padEnd(34) + 'CALLS'.padStart(7) + 'MODEL'.padStart(7) + 'USER'.padStart(6) + 'FILES'.padStart(7) + '  LAST USED')
+  for (const skill of overview.skills) {
+    console.log(
+      skill.skillId.padEnd(34) +
+        String(skill.calls).padStart(7) +
+        String(skill.modelCalls).padStart(7) +
+        String(skill.userMentions).padStart(6) +
+        String(skill.fileTouches).padStart(7) +
+        '  ' +
+        formatUsageTime(skill.lastUsedAt)
+    )
+  }
+  if (!overview.skills.length) console.log('（没有记录）')
+}
+
+function printSkillUsage(result: Awaited<ReturnType<typeof getSkillUsage>>): void {
+  if (!result.available) {
+    console.error(result.message ?? '用量统计不可用')
+    return
+  }
+  const skill = result.skill
+  if (!skill) {
+    console.log('（这个技能没有用量记录）')
+    return
+  }
+  console.log(`${skill.name} (${skill.skillId})`)
+  console.log(
+    `总调用 ${skill.calls} 次 · 模型 ${skill.modelCalls} · 用户 @ ${skill.userMentions} · 文件触达 ${skill.fileTouches}`
+  )
+  console.log(`最近使用: ${formatUsageTime(skill.lastUsedAt)}\n`)
+  if (!skill.files.length) {
+    console.log('（没有记录到附属文件访问）')
+    return
+  }
+  console.log('FILE'.padEnd(44) + 'COUNT'.padStart(7) + '  TOOLS')
+  for (const file of skill.files) {
+    const tools = Object.entries(file.tools)
+      .map(([tool, count]) => `${tool}×${count}`)
+      .join(' ')
+    console.log(`${file.path.padEnd(44)}${String(file.count).padStart(7)}  ${tools}${file.approximate ? ' ≈' : ''}`)
+  }
 }
 
 const program = new Command()
@@ -465,11 +531,43 @@ program
   })
 
 program
+  .command('usage')
+  .description('查看技能调用次数与文件访问统计（只读 OpenCode 会话库）')
+  .option('--days <days>', '统计最近 N 天，0 表示全部', '0')
+  .option('--project <idOrPath>', '只看某个项目')
+  .option('--skill <id>', '只看某个技能 ID')
+  .option('--db <path>', '指定 OpenCode 会话数据库路径')
+  .option('--json', '输出 JSON')
+  .action(
+    async (options: { days?: string; project?: string; skill?: string; db?: string; json?: boolean }) => {
+      const days = Math.max(0, Number(options.days ?? 0) || 0)
+      const project = options.project ? await resolveProjectArg(options.project) : undefined
+      if (options.skill) {
+        const result = await getSkillUsage(options.skill, {
+          days,
+          projectId: project?.id,
+          dbPath: options.db
+        })
+        if (options.json) printJson(result)
+        else printSkillUsage(result)
+        return
+      }
+      const overview = await getUsageOverview({ days, projectId: project?.id, dbPath: options.db })
+      if (options.json) printJson(overview)
+      else printUsageOverview(overview)
+    }
+  )
+
+program
   .command('doctor')
   .description('输出环境诊断')
   .option('--json', '输出 JSON')
   .action(async (options: { json?: boolean }) => {
-    const [config, opencode] = await Promise.all([loadAppConfig(), getOpencodeStatus(true)])
+    const [config, opencode, usageDb] = await Promise.all([
+      loadAppConfig(),
+      getOpencodeStatus(true),
+      getUsageDbInfo()
+    ])
     const data = {
       version: VERSION,
       dataDir: APP_DATA_DIR,
@@ -477,6 +575,7 @@ program
       projectsPath: PROJECTS_PATH,
       globalSources: getGlobalSkillSources().map((item) => item.path),
       opencode,
+      usage: { dbPath: usageDb.path ?? null, dataDir: usageDb.dataDir },
       api: { enabled: config.api.enabled, port: config.api.port }
     }
     if (options.json) printJson(data)

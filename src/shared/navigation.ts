@@ -1,8 +1,9 @@
 export type View =
   | { name: 'skills' }
-  | { name: 'skill'; key: string }
+  | { name: 'skill'; key: string; tab?: 'usage' }
   | { name: 'projects' }
   | { name: 'project'; id: string }
+  | { name: 'usage' }
   | { name: 'settings' }
 
 export interface HistoryState {

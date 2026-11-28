@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
+  BarChart3,
   Boxes,
   Cable,
   FileCode2,
@@ -30,6 +31,7 @@ export function SkillCard({
   active = false,
   selected = false,
   builtinLocked = false,
+  usageCount = 0,
   onSelect,
   onOpen,
   onToggle,
@@ -41,6 +43,7 @@ export function SkillCard({
   active?: boolean
   selected?: boolean
   builtinLocked?: boolean
+  usageCount?: number
   onSelect?: () => void
   onOpen?: () => void
   onToggle?: () => void
@@ -135,6 +138,12 @@ export function SkillCard({
         <span>·</span>
         <span>{formatBytes(skill.size)}</span>
         <span className="spacer" />
+        {usageCount > 0 ? (
+          <span className="badge" data-tone="cyan" title={`累计调用 ${usageCount} 次`}>
+            <BarChart3 size={10} />
+            {usageCount}
+          </span>
+        ) : null}
         {!skill.autoinvoke ? (
           <span className="badge" data-tone="amber" title="metadata.opencode/autoinvoke 为 false">
             不自动展示

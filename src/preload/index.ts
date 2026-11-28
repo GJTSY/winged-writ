@@ -16,7 +16,10 @@ import type {
   SetActiveSkillsInput,
   SkillDetail,
   SkillSummary,
-  UpdateSkillMetaInput
+  SkillUsageResult,
+  UpdateSkillMetaInput,
+  UsageOverview,
+  UsageQuery
 } from '../shared/types.js'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -103,6 +106,13 @@ const api: SkilldeckApi = {
     diagnostics: () => invoke<DiagnosticsInfo>(IPC.settingsDiagnostics),
     cleanupBackups: () => invoke<{ removed: number }>(IPC.settingsCleanupBackups),
     apiInfo: () => invoke<{ port?: number; url?: string }>(IPC.settingsApiInfo)
+  },
+  usage: {
+    overview: (query?: UsageQuery) => invoke<UsageOverview>(IPC.usageOverview, query),
+    skill: (skillId: string, query?: UsageQuery) =>
+      invoke<SkillUsageResult>(IPC.usageSkill, skillId, query),
+    refresh: () => invoke<UsageOverview>(IPC.usageRefresh),
+    openDataDir: () => invoke<void>(IPC.usageOpenDataDir)
   },
   events: {
     onSkillsChanged: (callback: () => void) => subscribe(IPC.eventSkillsChanged, callback),

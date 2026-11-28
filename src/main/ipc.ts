@@ -7,7 +7,8 @@ import type {
   DiagnosticsInfo,
   ImportProjectInput,
   SetActiveSkillsInput,
-  UpdateSkillMetaInput
+  UpdateSkillMetaInput,
+  UsageQuery
 } from '../shared/types.js'
 import { IPC, type IpcResult, type ProjectSettingsPatch } from '../shared/ipc.js'
 import { loadAppConfig, rotateApiToken, updateAppConfig } from '../core/config.js'
@@ -33,8 +34,12 @@ import {
   getBootstrap,
   getProjectIntroData,
   getProjectOverview,
+  getSkillUsage,
+  getUsageDbInfo,
+  getUsageOverview,
   importProjectAndPreset,
   listProjects,
+  refreshUsage,
   scanAllSkills,
   scanProjectSkills,
   setProjectActiveSkills,
@@ -198,7 +203,8 @@ export function registerIpc(): void {
       backups: patch.backups,
       ui: patch.ui,
       opencode: patch.opencode,
-      scanner: patch.scanner
+      scanner: patch.scanner,
+      usage: patch.usage
     })
     if (patch.api) await restartApiServer()
     return next
@@ -218,4 +224,14 @@ export function registerIpc(): void {
     return { removed }
   })
   handle(IPC.settingsApiInfo, () => getApiServerInfo())
+
+  handle(IPC.usageOverview, (query?: UsageQuery) => getUsageOverview(query ?? {}))
+  handle(IPC.usageSkill, (skillId: string, query?: UsageQuery) => getSkillUsage(skillId, query ?? {}))
+  handle(IPC.usageRefresh, () => refreshUsage())
+  handle(IPC.usageOpenDataDir, async () => {
+    const info = await getUsageDbInfo()
+    if (!info.path) throw new Error(`未找到 OpenCode 会话数据库（${info.dataDir}）`)
+    const result = await shell.openPath(path.dirname(info.path))
+    if (result) throw new Error(result)
+  })
 }
