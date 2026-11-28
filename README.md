@@ -6,7 +6,7 @@
 
 ## 项目现状
 
-当前是 **v0.1.0 初始版本**，已经完成并在 Windows 11 上实测：
+当前是 **v0.1.1**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.4.2 + Node.js 24
 - 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
@@ -189,7 +189,7 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 | 安装 MCP | 设置页按钮 | 全局 `opencode.jsonc` | 写 `mcp.servers.skilldeck`，写前备份 | 不调模型 |
 | 安装 CLI | 设置页按钮 | 本地 AppData | 复制 CLI 到 `%APPDATA%\SkillDeck\cli` | 不联网 |
 | 文件监听 | 自动 | 本地文件系统 | 监听技能目录和项目 `.skilldeck`/`.opencode` | 只读事件，不调模型 |
-| 在 OpenCode 打开 | 手动点击 | 本机终端 | 在项目目录启动 `opencode` | 由 OpenCode/用户控制 |
+| 在 OpenCode 打开 | 手动点击 | 本机 PowerShell；可选 Windows Terminal | 在项目目录用 PowerShell 启动 `opencode`，优先 Windows Terminal 的 PowerShell 标签 | 由 OpenCode/用户控制 |
 
 ### 扫描技能：不调用模型
 

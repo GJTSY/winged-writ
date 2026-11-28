@@ -27,6 +27,7 @@ import {
   verifyProject
 } from '../core/services.js'
 import type { Project } from '../shared/types.js'
+import { APP_VERSION } from '../shared/version.js'
 import { toApiError } from '../core/errors.js'
 
 function ok(data: unknown) {
@@ -76,7 +77,7 @@ async function resolveProjectOptional(value?: string): Promise<Project | undefin
 
 export async function startMcpServer(): Promise<void> {
   const server = new McpServer(
-    { name: 'skilldeck', version: '0.1.0' },
+    { name: 'skilldeck', version: APP_VERSION },
     {
       instructions:
         'SkillDeck manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Destructive operations (delete/trash) require explicit user confirmation.'

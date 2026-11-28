@@ -14,6 +14,7 @@ import { loadAppConfig } from './config.js'
 import { getOpencodeStatus } from './opencode.js'
 import { APP_DATA_DIR } from './paths.js'
 import { scanSkills } from './scanner.js'
+import { APP_VERSION } from '../shared/version.js'
 import {
   createProject,
   getProject,
@@ -96,7 +97,7 @@ export async function getBootstrap(): Promise<AppBootstrap> {
     getOpencodeStatus()
   ])
   return {
-    appVersion: process.env.SKILLDECK_VERSION || '0.1.0',
+    appVersion: process.env.SKILLDECK_VERSION || APP_VERSION,
     config,
     projects,
     skills: withActiveProjects(scan.skills, projects),

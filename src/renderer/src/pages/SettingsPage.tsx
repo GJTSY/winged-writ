@@ -15,6 +15,7 @@ import {
   XCircle
 } from 'lucide-react'
 import type { AppConfig, DiagnosticsInfo, OpencodeStatus } from '../../../shared/types'
+import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, Field, SectionTitle, Stat } from '../components/ui'
 import { formatDate, shortPath } from '../lib/format'
@@ -508,7 +509,7 @@ export function SettingsPage(): ReactNode {
       </div>
 
       <div className="mt-6 flex items-center justify-between gap-4 text-[11px] text-[var(--muted-2)]">
-        <span>SkillDeck 0.1.0 · 本地优先 · 无遥测</span>
+        <span>SkillDeck {APP_VERSION} · 本地优先 · 无遥测</span>
         <span>Electron + React + TypeScript</span>
       </div>
     </div>

@@ -49,8 +49,7 @@ export function SkillCard({
 
   return (
     <motion.div
-      layout
-      layoutId={`skill-card-${skill.key}`}
+      layout="position"
       data-active={active}
       data-selected={selected}
       data-shadowed={skill.shadowed}

@@ -373,7 +373,16 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           <Button variant="ghost" size="sm" onClick={() => window.skilldeck.projects.openFolder(overview.project.path)}>
             <FolderOpen /> 打开文件夹
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => window.skilldeck.projects.openOpencode(overview.project.path)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            title="在 PowerShell 中运行 opencode（优先 Windows Terminal）"
+            onClick={() => {
+              void window.skilldeck.projects.openOpencode(overview.project.path).catch((error) => {
+                notify(error instanceof Error ? error.message : String(error), 'error')
+              })
+            }}
+          >
             <Terminal /> 在 OpenCode 打开
           </Button>
           <Button variant="primary" size="sm" onClick={() => openIntroEditor()}>

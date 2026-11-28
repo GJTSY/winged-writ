@@ -7,6 +7,7 @@ import { ProjectPage } from './pages/ProjectPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { ToastHost } from './components/ui'
 import { cn } from './lib/format'
+import { APP_VERSION } from '../../shared/version'
 
 function Sidebar(): ReactNode {
   const view = useAppStore((state) => state.view)
@@ -91,7 +92,7 @@ function Sidebar(): ReactNode {
         <div className="px-2 text-[10px] leading-relaxed text-[var(--muted-2)]">
           本地优先 · 无遥测
           <br />
-          v0.1.0
+          v{APP_VERSION}
         </div>
       </div>
     </aside>

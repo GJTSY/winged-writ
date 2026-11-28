@@ -41,6 +41,7 @@ import type {
   ImportProjectInput,
   UpdateSkillMetaInput
 } from '../shared/types.js'
+import { APP_VERSION } from '../shared/version.js'
 import { logError } from './logger.js'
 import { requestWatcherRefresh } from './watcher.js'
 
@@ -74,7 +75,7 @@ async function createApp(): Promise<Hono> {
   const app = new Hono()
 
   app.get('/health', (c) =>
-    c.json({ ok: true, name: 'SkillDeck', version: process.env.SKILLDECK_VERSION || '0.1.0' })
+    c.json({ ok: true, name: 'SkillDeck', version: process.env.SKILLDECK_VERSION || APP_VERSION })
   )
   app.get('/openapi.json', (c) => c.json(openApiDocument()))
 
@@ -311,7 +312,7 @@ function openApiDocument(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'SkillDeck Local API',
-      version: '0.1.0',
+      version: APP_VERSION,
       description: '本地 SkillDeck 技能与项目管理接口。除 /health 外均需要 Bearer token。'
     },
     servers: [{ url: currentPort ? `http://127.0.0.1:${currentPort}` : 'http://127.0.0.1:47831' }],

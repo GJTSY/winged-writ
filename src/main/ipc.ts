@@ -1,5 +1,4 @@
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
-import { spawn } from 'node:child_process'
 import path from 'node:path'
 import type {
   AppConfig,
@@ -51,6 +50,7 @@ import { toApiError } from '../core/errors.js'
 import { installCli, installMcp } from './cli-install.js'
 import { getRecentErrors, logError } from './logger.js'
 import { getApiServerInfo, restartApiServer } from './api-server.js'
+import { openInOpencode } from './opencode-launch.js'
 import { requestWatcherRefresh } from './watcher.js'
 
 type Handler = (...args: any[]) => Promise<any> | any
@@ -80,33 +80,6 @@ async function buildDiagnostics(): Promise<DiagnosticsInfo> {
     opencode,
     lastErrors: getRecentErrors()
   }
-}
-
-async function openInOpencode(projectPath: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn('wt.exe', ['-d', projectPath, 'opencode'], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false
-    })
-    child.once('error', () => {
-      const fallback = spawn('cmd.exe', ['/c', 'start', '', 'opencode'], {
-        cwd: projectPath,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false
-      })
-      fallback.once('error', reject)
-      fallback.once('spawn', () => {
-        fallback.unref()
-        resolve()
-      })
-    })
-    child.once('spawn', () => {
-      child.unref()
-      resolve()
-    })
-  })
 }
 
 export function registerIpc(): void {

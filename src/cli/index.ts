@@ -28,9 +28,10 @@ import { loadAppConfig } from '../core/config.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import { getGlobalSkillSources, APP_DATA_DIR, CONFIG_PATH, PROJECTS_PATH } from '../core/paths.js'
 import { toApiError } from '../core/errors.js'
+import { APP_VERSION } from '../shared/version.js'
 import { startMcpServer } from './mcp.js'
 
-const VERSION = '0.1.0'
+const VERSION = APP_VERSION
 
 function printJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)

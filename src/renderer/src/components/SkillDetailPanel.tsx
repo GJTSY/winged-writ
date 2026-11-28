@@ -281,18 +281,18 @@ export function SkillDetailPanel({
 
   if (loading && !detail) {
     return (
-      <motion.section layout className="detail-panel p-8 text-center muted">
+      <section className="detail-panel p-8 text-center muted">
         <span className="spinner inline-block" />
         <div className="mt-3">读取技能信息…</div>
-      </motion.section>
+      </section>
     )
   }
 
   if (!detail) {
     return (
-      <motion.section layout className="detail-panel p-8">
+      <section className="detail-panel p-8">
         <EmptyState title="无法读取技能" description="文件可能已被移动或删除。" />
-      </motion.section>
+      </section>
     )
   }
 
@@ -304,7 +304,7 @@ export function SkillDetailPanel({
   ]
 
   return (
-    <motion.section layout className="detail-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+    <motion.section className="detail-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
       <div className="flex items-start justify-between gap-5 border-b border-[var(--border)] p-5">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
