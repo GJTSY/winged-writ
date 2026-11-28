@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { Boxes, FolderKanban, RefreshCw, Settings, Sparkles } from 'lucide-react'
 import { useAppStore } from './store'
 import { SkillsPage } from './pages/SkillsPage'
+import { SkillDetailPage } from './pages/SkillDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ProjectPage } from './pages/ProjectPage'
 import { SettingsPage } from './pages/SettingsPage'
@@ -32,7 +33,7 @@ function Sidebar(): ReactNode {
         <div className="nav-label">工作区</div>
         <button
           type="button"
-          className={cn('nav-item', view.name === 'skills' && 'active')}
+          className={cn('nav-item', (view.name === 'skills' || view.name === 'skill') && 'active')}
           onClick={() => setView({ name: 'skills' })}
         >
           <Boxes />
@@ -162,6 +163,7 @@ export default function App(): ReactNode {
       <Sidebar />
       <main className="main">
         {view.name === 'skills' ? <SkillsPage /> : null}
+        {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} /> : null}
         {view.name === 'projects' ? <ProjectsPage /> : null}
         {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
         {view.name === 'settings' ? <SettingsPage /> : null}

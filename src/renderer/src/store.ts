@@ -4,15 +4,23 @@ import type {
   AppConfig,
   OpencodeStatus,
   ProjectSummary,
+  SkillScope,
   SkillSourceInfo,
   SkillSummary
 } from '../../shared/types'
 
 export type View =
   | { name: 'skills' }
+  | { name: 'skill'; key: string }
   | { name: 'projects' }
   | { name: 'project'; id: string }
   | { name: 'settings' }
+
+export interface SkillsFilter {
+  query: string
+  scope: 'all' | SkillScope
+  onlyWarnings: boolean
+}
 
 export interface ToastMessage {
   id: string
@@ -31,7 +39,8 @@ interface AppState {
   sources: SkillSourceInfo[]
   opencode: OpencodeStatus | null
   view: View
-  selectedSkillKey: string | null
+  skillsFilter: SkillsFilter
+  skillsScrollTop: number
   toasts: ToastMessage[]
   load(): Promise<void>
   refreshSkills(): Promise<void>
@@ -40,6 +49,8 @@ interface AppState {
   openProject(id: string): void
   openSkill(key: string): void
   closeSkill(): void
+  setSkillsFilter(patch: Partial<SkillsFilter>): void
+  setSkillsScrollTop(value: number): void
   notify(message: string, tone?: ToastMessage['tone']): void
   dismissToast(id: string): void
   setConfig(config: AppConfig): void
@@ -56,7 +67,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   sources: [],
   opencode: null,
   view: { name: 'skills' },
-  selectedSkillKey: null,
+  skillsFilter: { query: '', scope: 'all', onlyWarnings: false },
+  skillsScrollTop: 0,
   toasts: [],
 
   async load() {
@@ -101,23 +113,28 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setView(view) {
-    set({
-      view,
-      selectedSkillKey: view.name === 'skills' ? get().selectedSkillKey : null
-    })
+    set({ view })
   },
 
   openProject(id) {
-    set({ view: { name: 'project', id }, selectedSkillKey: null })
+    set({ view: { name: 'project', id } })
     void window.skilldeck.projects.touch(id).catch(() => undefined)
   },
 
   openSkill(key) {
-    set({ selectedSkillKey: key })
+    set({ view: { name: 'skill', key } })
   },
 
   closeSkill() {
-    set({ selectedSkillKey: null })
+    set({ view: { name: 'skills' } })
+  },
+
+  setSkillsFilter(patch) {
+    set({ skillsFilter: { ...get().skillsFilter, ...patch } })
+  },
+
+  setSkillsScrollTop(value) {
+    set({ skillsScrollTop: value })
   },
 
   notify(message, tone = 'info') {

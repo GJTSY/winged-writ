@@ -1,6 +1,6 @@
 # SkillDeck 使用指南
 
-SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.1.1。
+SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.1.2。
 
 > 安全边界：**扫描技能不会调用模型**，只读本地技能目录和本机 OpenCode API；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
 
@@ -27,7 +27,7 @@ SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管
 - “重新扫描”刷新列表；
 - “新建技能”：填写小写 kebab-case ID（如 `my-skill`）、显示名称、description，选择位置（全局或某个项目）与模板（空白 / 代码审查 / 文档 / 数据处理）。创建会生成 `<id>/SKILL.md` 以及 `scripts/`、`references/`、`examples/` 目录。
 
-卡片上的标记含义：`被覆盖`（shadowed）、`未注册`、`不自动展示`、`警告数`。点击卡片展开详情面板，包含四个标签页：
+卡片上的标记含义：`被覆盖`（shadowed）、`未注册`、`不自动展示`、`警告数`。点击卡片进入独立技能详情页，左上角“技能矩阵”可返回；搜索、筛选和滚动位置会保留。详情页包含四个标签页：
 
 - **提示词**：编辑 frontmatter（名称、description、是否自动展示给模型、license、compatibility），编辑 SKILL.md 正文；正文有“提示词”/“原文”模式和 Markdown 预览；
 - **代码工具**：列出 `scripts/` 等代码文件，可新建、查看、编辑、删除（移入回收站）；

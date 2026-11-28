@@ -1,11 +1,10 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { AnimatePresence, LayoutGroup } from 'motion/react'
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { LayoutGroup } from 'motion/react'
 import { AlertTriangle, Boxes, Plus, RefreshCw, Search } from 'lucide-react'
 import type { SkillScope } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { Badge, Button, EmptyState, Field, Modal, Spinner } from '../components/ui'
 import { SkillCard } from '../components/SkillCard'
-import { SkillDetailPanel } from '../components/SkillDetailPanel'
 import { scopeLabel } from '../lib/format'
 
 const SCOPES: Array<{ value: 'all' | SkillScope; label: string }> = [
@@ -20,14 +19,13 @@ const SCOPES: Array<{ value: 'all' | SkillScope; label: string }> = [
 export function SkillsPage(): ReactNode {
   const skills = useAppStore((state) => state.skills)
   const projects = useAppStore((state) => state.projects)
-  const selectedKey = useAppStore((state) => state.selectedSkillKey)
+  const filter = useAppStore((state) => state.skillsFilter)
   const openSkill = useAppStore((state) => state.openSkill)
-  const closeSkill = useAppStore((state) => state.closeSkill)
   const refreshSkills = useAppStore((state) => state.refreshSkills)
   const notify = useAppStore((state) => state.notify)
-  const [query, setQuery] = useState('')
-  const [scope, setScope] = useState<'all' | SkillScope>('all')
-  const [onlyWarnings, setOnlyWarnings] = useState(false)
+  const setSkillsFilter = useAppStore((state) => state.setSkillsFilter)
+  const setSkillsScrollTop = useAppStore((state) => state.setSkillsScrollTop)
+  const { query, scope, onlyWarnings } = filter
   const [createOpen, setCreateOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [newSkill, setNewSkill] = useState({
@@ -52,7 +50,25 @@ export function SkillsPage(): ReactNode {
       .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
   }, [skills, scope, onlyWarnings, query])
 
-  const selected = selectedKey ? skills.find((skill) => skill.key === selectedKey) : undefined
+  useLayoutEffect(() => {
+    const main = document.querySelector('.main')
+    if (main) main.scrollTop = useAppStore.getState().skillsScrollTop
+  }, [])
+
+  useEffect(() => {
+    const main = document.querySelector('.main')
+    if (!main) return
+    const onScroll = () => setSkillsScrollTop(main.scrollTop)
+    main.addEventListener('scroll', onScroll, { passive: true })
+    return () => main.removeEventListener('scroll', onScroll)
+  }, [setSkillsScrollTop])
+
+  const openSkillFromCard = (key: string) => {
+    const main = document.querySelector('.main')
+    if (main) setSkillsScrollTop(main.scrollTop)
+    openSkill(key)
+  }
+
   const counts = useMemo(() => {
     const result = new Map<string, number>()
     for (const skill of skills) result.set(skill.scope, (result.get(skill.scope) ?? 0) + 1)
@@ -125,7 +141,7 @@ export function SkillsPage(): ReactNode {
             className="input"
             placeholder="搜索技能名、ID、description…"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => setSkillsFilter({ query: event.target.value })}
           />
         </div>
         <div className="chip-row">
@@ -134,7 +150,7 @@ export function SkillsPage(): ReactNode {
               key={item.value}
               type="button"
               className={`chip ${scope === item.value ? 'active' : ''}`}
-              onClick={() => setScope(item.value)}
+              onClick={() => setSkillsFilter({ scope: item.value })}
             >
               {item.label}
               {item.value !== 'all' ? <span className="ml-1 text-[10px] opacity-60">{counts.get(item.value) ?? 0}</span> : null}
@@ -143,7 +159,7 @@ export function SkillsPage(): ReactNode {
           <button
             type="button"
             className={`chip ${onlyWarnings ? 'active' : ''}`}
-            onClick={() => setOnlyWarnings(!onlyWarnings)}
+            onClick={() => setSkillsFilter({ onlyWarnings: !onlyWarnings })}
           >
             <AlertTriangle size={12} /> 只看问题
           </button>
@@ -154,23 +170,12 @@ export function SkillsPage(): ReactNode {
 
       <LayoutGroup>
         <div className="skill-grid">
-          <AnimatePresence initial={false}>
-            {selected ? (
-              <SkillDetailPanel
-                key={selected.key}
-                skillKey={selected.key}
-                onClose={closeSkill}
-                onChanged={() => void refreshSkills()}
-              />
-            ) : null}
-          </AnimatePresence>
           {filtered.map((skill) => (
             <SkillCard
               key={skill.key}
               skill={skill}
               mode="library"
-              selected={selectedKey === skill.key}
-              onOpen={() => openSkill(skill.key)}
+              onOpen={() => openSkillFromCard(skill.key)}
             />
           ))}
         </div>

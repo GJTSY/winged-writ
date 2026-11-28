@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
+  ChevronLeft,
   Clipboard,
   Code2,
   FileCode2,
@@ -30,11 +31,13 @@ function languageOf(file?: SkillFileInfo | null): string {
 export function SkillDetailPanel({
   skillKey,
   projectPath,
+  backLabel,
   onClose,
   onChanged
 }: {
   skillKey: string
   projectPath?: string
+  backLabel?: string
   onClose: () => void
   onChanged?: () => void
 }): ReactNode {
@@ -114,6 +117,12 @@ export function SkillDetailPanel({
     if (dirty && !window.confirm('有未保存的修改，确定关闭吗？')) return
     onClose()
   }
+
+  const backButton = backLabel ? (
+    <Button variant="ghost" size="sm" onClick={requestClose}>
+      <ChevronLeft /> {backLabel}
+    </Button>
+  ) : null
 
   const applySummary = (updated: Partial<SkillDetail>) => {
     setDetail((current) => (current ? { ...current, ...updated } : current))
@@ -281,16 +290,20 @@ export function SkillDetailPanel({
 
   if (loading && !detail) {
     return (
-      <section className="detail-panel p-8 text-center muted">
-        <span className="spinner inline-block" />
-        <div className="mt-3">读取技能信息…</div>
+      <section className="detail-panel p-5">
+        {backButton ? <div className="mb-2">{backButton}</div> : null}
+        <div className="p-3 text-center muted">
+          <span className="spinner inline-block" />
+          <div className="mt-3">读取技能信息…</div>
+        </div>
       </section>
     )
   }
 
   if (!detail) {
     return (
-      <section className="detail-panel p-8">
+      <section className="detail-panel p-5">
+        {backButton ? <div className="mb-2">{backButton}</div> : null}
         <EmptyState title="无法读取技能" description="文件可能已被移动或删除。" />
       </section>
     )
@@ -307,6 +320,7 @@ export function SkillDetailPanel({
     <motion.section className="detail-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
       <div className="flex items-start justify-between gap-5 border-b border-[var(--border)] p-5">
         <div className="min-w-0">
+          {backButton ? <div className="mb-3">{backButton}</div> : null}
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="m-0 text-[20px] font-[760] tracking-[-0.03em]">{detail.name}</h2>
             <Badge tone={scopeTone(detail.scope)}>{scopeLabel(detail.scope)}</Badge>
@@ -343,9 +357,11 @@ export function SkillDetailPanel({
           <Button variant="danger" size="sm" onClick={() => setTrashOpen(true)}>
             <Trash2 /> 删除
           </Button>
-          <IconButton label="关闭详情" onClick={requestClose}>
-            <X />
-          </IconButton>
+          {backLabel ? null : (
+            <IconButton label="关闭详情" onClick={requestClose}>
+              <X />
+            </IconButton>
+          )}
         </div>
       </div>
 
