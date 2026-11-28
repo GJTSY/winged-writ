@@ -4,8 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-const testRoot = path.join(os.tmpdir(), `skilldeck-scanner-${randomUUID()}`)
-process.env.SKILLDECK_HOME = path.join(testRoot, 'appdata')
+const testRoot = path.join(os.tmpdir(), `writ-scanner-${randomUUID()}`)
+process.env.WRIT_HOME = path.join(testRoot, 'appdata')
 process.env.XDG_CONFIG_HOME = path.join(testRoot, 'xdg')
 process.env.USERPROFILE = path.join(testRoot, 'home')
 process.env.HOME = path.join(testRoot, 'home')

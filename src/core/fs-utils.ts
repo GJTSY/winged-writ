@@ -341,7 +341,7 @@ export async function walkSkillFiles(
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue
-        if (entry.name.startsWith('.') && entry.name !== '.skilldeck') continue
+        if (entry.name.startsWith('.') && entry.name !== '.writ' && entry.name !== '.skilldeck') continue
         await walk(absolute, depth + 1)
         continue
       }

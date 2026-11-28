@@ -54,7 +54,7 @@ export function buildPowerShellStartArgs(powerShell: string, bin: string): strin
 }
 
 async function resolvePowerShell(): Promise<string | null> {
-  const override = process.env.SKILLDECK_POWERSHELL
+  const override = process.env.WRIT_POWERSHELL
   if (override && (await pathExists(override))) return override
 
   const found = (await findOnPath('pwsh.exe')) ?? (await findOnPath('powershell.exe'))
@@ -66,7 +66,7 @@ async function resolvePowerShell(): Promise<string | null> {
 }
 
 async function resolveWindowsTerminal(): Promise<string | null> {
-  const override = process.env.SKILLDECK_WINDOWS_TERMINAL
+  const override = process.env.WRIT_WINDOWS_TERMINAL
   if (override && (await pathExists(override))) return override
 
   const found = await findOnPath('wt.exe')

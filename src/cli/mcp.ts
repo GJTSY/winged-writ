@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { ProjectIntroSchema, validateIntro } from '../core/intro.js'
+import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { getProject } from '../core/projects.js'
 import { scanSkills, getSkillDetail } from '../core/scanner.js'
 import {
@@ -57,7 +58,12 @@ function fail(error: unknown) {
 function findCurrentProjectPath(): string | null {
   let dir = process.cwd()
   for (let i = 0; i < 8; i += 1) {
-    if (fs.existsSync(path.join(dir, '.skilldeck', 'project.json'))) return dir
+    if (
+      fs.existsSync(path.join(dir, '.writ', 'project.json')) ||
+      fs.existsSync(path.join(dir, '.skilldeck', 'project.json'))
+    ) {
+      return dir
+    }
     const parent = path.dirname(dir)
     if (parent === dir) break
     dir = parent
@@ -72,7 +78,7 @@ async function resolveProject(value?: string): Promise<Project> {
     throw new Error(`项目不存在或未导入：${value}`)
   }
   const current = findCurrentProjectPath()
-  if (!current) throw new Error('当前目录不是 SkillDeck 项目，请显式传 project 参数')
+  if (!current) throw new Error('当前目录不是羽书项目，请显式传 project 参数')
   const project = await getProject(current)
   if (!project) throw new Error(`当前目录未注册为项目：${current}`)
   return project
@@ -88,11 +94,12 @@ async function resolveProjectOptional(value?: string): Promise<Project | undefin
 }
 
 export async function startMcpServer(): Promise<void> {
+  await ensureLegacyDataMigrated()
   const server = new McpServer(
-    { name: 'skilldeck', version: APP_VERSION },
+    { name: 'writ', version: APP_VERSION },
     {
       instructions:
-        'SkillDeck manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
+        '羽书 manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
     }
   )
 
@@ -257,7 +264,7 @@ export async function startMcpServer(): Promise<void> {
 
   server.registerTool(
     'list_projects',
-    { title: 'List projects', description: '列出已导入 SkillDeck 的项目。', inputSchema: {} },
+    { title: 'List projects', description: '列出已导入羽书的项目。', inputSchema: {} },
     async () => {
       try {
         return ok(await listProjects())
@@ -288,7 +295,7 @@ export async function startMcpServer(): Promise<void> {
     'create_project',
     {
       title: 'Create project',
-      description: '创建一个新项目目录并注册到 SkillDeck。',
+      description: '创建一个新项目目录并注册到羽书。',
       inputSchema: {
         parentDir: z.string(),
         name: z.string(),
@@ -308,7 +315,7 @@ export async function startMcpServer(): Promise<void> {
     'import_project',
     {
       title: 'Import project',
-      description: '把现有文件夹导入 SkillDeck，写入项目元数据并生成项目介绍草稿。',
+      description: '把现有文件夹导入羽书，写入项目元数据并生成项目介绍草稿。',
       inputSchema: {
         path: z.string(),
         name: z.string().optional(),
@@ -372,7 +379,7 @@ export async function startMcpServer(): Promise<void> {
     {
       title: 'Set project introduction',
       description:
-        '写入统一格式的项目介绍 JSON，并自动更新项目首页和 .skilldeck/PROJECT.md。字段见 schema；只填可验证的事实，不要编造。',
+        '写入统一格式的项目介绍 JSON，并自动更新项目首页和 .writ/PROJECT.md。字段见 schema；只填可验证的事实，不要编造。',
       inputSchema: {
         project: z.string().optional(),
         intro: ProjectIntroSchema
@@ -491,11 +498,11 @@ export async function startMcpServer(): Promise<void> {
 
   server.registerTool(
     'get_current_project',
-    { title: 'Get current project', description: '读取当前工作目录所属的 SkillDeck 项目。', inputSchema: {} },
+    { title: 'Get current project', description: '读取当前工作目录所属的羽书项目。', inputSchema: {} },
     async () => {
       try {
         const current = findCurrentProjectPath()
-        if (!current) return ok({ project: null, message: '当前目录不在 SkillDeck 项目内' })
+        if (!current) return ok({ project: null, message: '当前目录不在羽书项目内' })
         const project = await getProject(current)
         return ok(project)
       } catch (error) {
@@ -542,7 +549,7 @@ export async function startMcpServer(): Promise<void> {
     'get_usage_status',
     {
       title: 'Get usage status',
-      description: '读取 SkillDeck 本地用量索引状态，包括事件数、待回查行和上次扫描时间。',
+      description: '读取羽书本地用量索引状态，包括事件数、待回查行和上次扫描时间。',
       inputSchema: {}
     },
     async () => {
@@ -558,7 +565,7 @@ export async function startMcpServer(): Promise<void> {
     'scan_usage',
     {
       title: 'Scan usage',
-      description: '增量扫描 OpenCode 会话库到 SkillDeck 本地数据库。首次全量扫描可能较慢。',
+      description: '增量扫描 OpenCode 会话库到羽书本地数据库。首次全量扫描可能较慢。',
       inputSchema: {
         rebuild: z.boolean().optional().default(false).describe('是否清空并重建索引'),
         days: z.number().int().min(0).max(3650).optional().default(0)
@@ -578,7 +585,7 @@ export async function startMcpServer(): Promise<void> {
     'get_database_info',
     {
       title: 'Get database info',
-      description: '读取 SkillDeck 本地数据库的路径、大小、表行数和最近备份信息。',
+      description: '读取羽书本地数据库的路径、大小、表行数和最近备份信息。',
       inputSchema: {}
     },
     async () => {
@@ -594,7 +601,7 @@ export async function startMcpServer(): Promise<void> {
     'list_skill_backups',
     {
       title: 'List skill backups',
-      description: '列出 SkillDeck 本地技能备份归档。',
+      description: '列出羽书本地技能备份归档。',
       inputSchema: {}
     },
     async () => {
@@ -610,7 +617,7 @@ export async function startMcpServer(): Promise<void> {
     'create_skill_backup',
     {
       title: 'Create skill backup',
-      description: '创建全局或项目技能备份。备份归档保存在 SkillDeck 数据目录。',
+      description: '创建全局或项目技能备份。备份归档保存在羽书数据目录。',
       inputSchema: {
         scope: z.enum(['global', 'project']).optional().default('global'),
         project: z.string().optional().describe('项目备份时的项目 ID 或路径'),
@@ -686,7 +693,7 @@ export async function startMcpServer(): Promise<void> {
     'import_skill_backup',
     {
       title: 'Import skill backup',
-      description: '把外部技能备份 zip 导入 SkillDeck 备份仓库（不直接写入技能目录）。',
+      description: '把外部技能备份 zip 导入羽书备份仓库（不直接写入技能目录）。',
       inputSchema: {
         path: z.string().describe('zip 路径'),
         note: z.string().optional()
@@ -728,7 +735,7 @@ export async function startMcpServer(): Promise<void> {
 
 if (process.argv[1] && /mcp\.(?:js|mjs|ts)$/.test(process.argv[1])) {
   startMcpServer().catch((error) => {
-    console.error('SkillDeck MCP failed:', error)
+    console.error('羽书 MCP failed:', error)
     process.exit(1)
   })
 }

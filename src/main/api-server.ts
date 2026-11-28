@@ -94,7 +94,7 @@ async function createApp(): Promise<Hono> {
   const app = new Hono()
 
   app.get('/health', (c) =>
-    c.json({ ok: true, name: 'SkillDeck', version: process.env.SKILLDECK_VERSION || APP_VERSION })
+    c.json({ ok: true, name: '羽书', version: process.env.WRIT_VERSION || APP_VERSION })
   )
   app.get('/openapi.json', (c) => c.json(openApiDocument()))
 
@@ -417,9 +417,9 @@ function openApiDocument(): Record<string, unknown> {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'SkillDeck Local API',
+      title: '羽书 API',
       version: APP_VERSION,
-      description: '本地 SkillDeck 技能与项目管理接口。除 /health 外均需要 Bearer token。'
+      description: '羽书本机技能与项目管理接口。除 /health 外均需要 Bearer token。'
     },
     servers: [{ url: currentPort ? `http://127.0.0.1:${currentPort}` : 'http://127.0.0.1:47831' }],
     components: {

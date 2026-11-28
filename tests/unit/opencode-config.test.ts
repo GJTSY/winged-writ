@@ -5,8 +5,8 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parse } from 'jsonc-parser'
 
-const root = path.join(os.tmpdir(), `skilldeck-opencode-config-${randomUUID()}`)
-process.env.SKILLDECK_HOME = path.join(root, 'appdata')
+const root = path.join(os.tmpdir(), `writ-opencode-config-${randomUUID()}`)
+process.env.WRIT_HOME = path.join(root, 'appdata')
 process.env.XDG_CONFIG_HOME = path.join(root, 'xdg')
 process.env.USERPROFILE = path.join(root, 'home')
 process.env.HOME = path.join(root, 'home')
@@ -27,7 +27,8 @@ beforeAll(async () => {
   ],
   "mcp": {
     "servers": {
-      "other": { "type": "local", "command": ["other-mcp"] }
+      "other": { "type": "local", "command": ["other-mcp"] },
+      "skilldeck": { "type": "local", "command": ["old-cli", "mcp"] }
     }
   }
 }
@@ -42,7 +43,7 @@ afterAll(async () => {
 
 describe('global OpenCode MCP installation', () => {
   it('preserves comments, unrelated keys and existing servers', async () => {
-    const target = await installMcpServer(['C:\\Tools\\skilldeck.cmd', 'mcp'])
+    const target = await installMcpServer(['C:\\Tools\\writ.cmd', 'mcp'])
     expect(target).toBe(configPath)
     const raw = await fs.readFile(configPath, 'utf8')
     expect(raw).toContain('// keep my comment')
@@ -54,7 +55,8 @@ describe('global OpenCode MCP installation', () => {
     }
     expect(errors).toEqual([])
     expect(value.mcp?.servers?.other?.command).toEqual(['other-mcp'])
-    expect(value.mcp?.servers?.skilldeck?.type).toBe('local')
-    expect(value.mcp?.servers?.skilldeck?.command).toEqual(['C:\\Tools\\skilldeck.cmd', 'mcp'])
+    expect(value.mcp?.servers?.skilldeck).toBeUndefined()
+    expect(value.mcp?.servers?.writ?.type).toBe('local')
+    expect(value.mcp?.servers?.writ?.command).toEqual(['C:\\Tools\\writ.cmd', 'mcp'])
   })
 })

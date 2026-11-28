@@ -2,9 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { APP_DATA_DIR } from './paths.js'
+import { ensureLegacyDataMigrated } from './legacy-migration.js'
 
 export const DB_DIR = path.join(APP_DATA_DIR, 'data')
-export const DB_PATH = path.join(DB_DIR, 'skilldeck.db')
+export const DB_PATH = path.join(DB_DIR, 'writ.db')
 export const SCHEMA_VERSION = 1
 
 const SCHEMA_SQL = `
@@ -237,7 +238,7 @@ let cachedDb: DatabaseSync | null = null
 let cachedPath: string | null = null
 
 export function resolveDbPath(explicit?: string): string {
-  const value = explicit?.trim() || process.env.SKILLDECK_DB?.trim() || DB_PATH
+  const value = explicit?.trim() || process.env.WRIT_DB?.trim() || DB_PATH
   return value === ':memory:' ? value : path.resolve(value)
 }
 
@@ -279,7 +280,7 @@ export function migrateDatabase(db: DatabaseSync): void {
   const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
   const current = Number(row?.user_version ?? 0)
   if (current > SCHEMA_VERSION) {
-    throw new Error(`数据库版本 ${current} 高于当前应用支持的 ${SCHEMA_VERSION}，请升级 SkillDeck`)
+    throw new Error(`数据库版本 ${current} 高于当前应用支持的 ${SCHEMA_VERSION}，请升级羽书`)
   }
   if (current === SCHEMA_VERSION) {
     ensureColumns(db)
@@ -302,6 +303,7 @@ export function migrateDatabase(db: DatabaseSync): void {
 }
 
 export async function getAppDb(): Promise<DatabaseSync> {
+  await ensureLegacyDataMigrated()
   const target = getDbPath()
   if (cachedDb && cachedPath === target) return cachedDb
   if (cachedDb) {

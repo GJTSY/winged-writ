@@ -8,8 +8,8 @@ import { installMcpServer } from '../core/opencode-config.js'
 import { CLI_DIR } from '../core/paths.js'
 
 export function getCliSourcePath(): string {
-  if (app.isPackaged) return path.join(process.resourcesPath, 'cli', 'skilldeck.cjs')
-  return path.join(process.cwd(), 'dist', 'cli', 'skilldeck.cjs')
+  if (app.isPackaged) return path.join(process.resourcesPath, 'cli', 'writ.cjs')
+  return path.join(process.cwd(), 'dist', 'cli', 'writ.cjs')
 }
 
 export async function installCli(): Promise<InstallCliResult> {
@@ -18,10 +18,10 @@ export async function installCli(): Promise<InstallCliResult> {
     throw new Error(`CLI 构建产物不存在：${source}。请先运行 npm run build:cli`)
   }
   await ensureDir(CLI_DIR)
-  const target = path.join(CLI_DIR, 'skilldeck.cjs')
+  const target = path.join(CLI_DIR, 'writ.cjs')
   await fs.copyFile(source, target)
-  const cmdPath = path.join(CLI_DIR, 'skilldeck.cmd')
-  await atomicWriteText(cmdPath, `@echo off\r\nnode "%~dp0skilldeck.cjs" %*\r\n`)
+  const cmdPath = path.join(CLI_DIR, 'writ.cmd')
+  await atomicWriteText(cmdPath, `@echo off\r\nnode "%~dp0writ.cjs" %*\r\n`)
   await updateAppConfig({ opencode: { cliInstalled: true } })
   return { path: cmdPath, command: `"${cmdPath}"` }
 }

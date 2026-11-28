@@ -48,8 +48,8 @@ export function SettingsPage(): ReactNode {
   const refreshStatus = async () => {
     try {
       const [status, info] = await Promise.all([
-        window.skilldeck.settings.opencodeStatus(true),
-        window.skilldeck.settings.apiInfo()
+        window.writ.settings.opencodeStatus(true),
+        window.writ.settings.apiInfo()
       ])
       setOpencode(status)
       setApiInfo(info)
@@ -68,7 +68,7 @@ export function SettingsPage(): ReactNode {
   const save = async () => {
     setSaving(true)
     try {
-      const next = await window.skilldeck.settings.update(form)
+      const next = await window.writ.settings.update(form)
       const usageChanged = config ? config.usage.enabled !== next.usage.enabled : false
       setConfig(next)
       setForm(next)
@@ -89,7 +89,7 @@ export function SettingsPage(): ReactNode {
   const rotateToken = async () => {
     if (!window.confirm('轮换 API token？已保存旧 token 的客户端会立即失效。')) return
     try {
-      const next = await window.skilldeck.settings.rotateToken()
+      const next = await window.writ.settings.rotateToken()
       setConfig(next)
       setForm(next)
       await new Promise((resolve) => setTimeout(resolve, 250))
@@ -103,7 +103,7 @@ export function SettingsPage(): ReactNode {
   const installCli = async () => {
     setInstallingCli(true)
     try {
-      const result = await window.skilldeck.settings.installCli()
+      const result = await window.writ.settings.installCli()
       setCliPath(result.path)
       notify(`CLI 已安装：${result.path}`, 'success')
       await refreshStatus()
@@ -117,7 +117,7 @@ export function SettingsPage(): ReactNode {
   const installMcp = async () => {
     setInstallingMcp(true)
     try {
-      const result = await window.skilldeck.settings.installMcp()
+      const result = await window.writ.settings.installMcp()
       setMcpConfigPath(result.configPath)
       setCliPath((current) => current || result.command.replace(/\s+mcp$/, '').replaceAll('"', ''))
       notify('已写入 OpenCode 全局 MCP 配置', 'success')
@@ -131,7 +131,7 @@ export function SettingsPage(): ReactNode {
 
   const loadDiagnostics = async () => {
     try {
-      setDiagnostics(await window.skilldeck.settings.diagnostics())
+      setDiagnostics(await window.writ.settings.diagnostics())
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     }
@@ -140,7 +140,7 @@ export function SettingsPage(): ReactNode {
   const cleanup = async () => {
     setCleaning(true)
     try {
-      const result = await window.skilldeck.settings.cleanupBackups()
+      const result = await window.writ.settings.cleanupBackups()
       notify(`已清理 ${result.removed} 个过期备份目录`, 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -152,7 +152,7 @@ export function SettingsPage(): ReactNode {
   const checkUsage = async () => {
     setCheckingUsage(true)
     try {
-      setUsageStatus(await window.skilldeck.usage.status())
+      setUsageStatus(await window.writ.usage.status())
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -161,15 +161,15 @@ export function SettingsPage(): ReactNode {
   }
 
   const copy = async (text: string, label: string) => {
-    await window.skilldeck.app.copyText(text)
+    await window.writ.app.copyText(text)
     notify(`${label}已复制`, 'success')
   }
 
-  const mcpCommand = cliPath ? `["${cliPath}", "mcp"]` : '["<SkillDeck CLI 路径>", "mcp"]'
+  const mcpCommand = cliPath ? `["${cliPath}", "mcp"]` : '["<羽书 CLI 路径>", "mcp"]'
   const mcpSnippet = `{
   "mcp": {
     "servers": {
-      "skilldeck": {
+      "writ": {
         "type": "local",
         "command": ${mcpCommand},
         "codemode": false
@@ -258,7 +258,7 @@ export function SettingsPage(): ReactNode {
               </div>
             ) : null}
             <Callout tone="info">
-              MCP 让 OpenCode 直接调用 SkillDeck 的工具；CLI 让模型在终端里执行 <span className="mono">skilldeck ...</span>。
+              MCP 让 OpenCode 直接调用羽书的工具；CLI 让模型在终端里执行 <span className="mono">writ ...</span>。
               两者都共用同一个 core，和应用是否打开无关。
             </Callout>
           </div>
@@ -316,7 +316,7 @@ export function SettingsPage(): ReactNode {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => window.skilldeck.app.openExternal(`${apiInfo.url ?? `http://127.0.0.1:${form.api.port}`}/openapi.json`)}
+                onClick={() => window.writ.app.openExternal(`${apiInfo.url ?? `http://127.0.0.1:${form.api.port}`}/openapi.json`)}
               >
                 打开 API 文档
               </Button>
@@ -369,7 +369,7 @@ export function SettingsPage(): ReactNode {
             <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
               <span>
                 <span className="block text-[12px] font-semibold">默认注入项目介绍</span>
-                <span className="block text-[11px] text-[var(--muted-2)]">.skilldeck/PROJECT.md</span>
+                <span className="block text-[11px] text-[var(--muted-2)]">.writ/PROJECT.md</span>
               </span>
               <input
                 type="checkbox"
@@ -465,7 +465,7 @@ export function SettingsPage(): ReactNode {
               </Field>
             </div>
             <div className="actions-row">
-              <Button size="sm" variant="ghost" onClick={() => void window.skilldeck.app.openDataDir()}>
+              <Button size="sm" variant="ghost" onClick={() => void window.writ.app.openDataDir()}>
                 <FolderOpen /> 打开数据目录
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setView({ name: 'data' })}>
@@ -508,7 +508,7 @@ export function SettingsPage(): ReactNode {
                 <RefreshCw /> 检查数据源
               </Button>
               {usageStatus?.available ? (
-                <Button size="sm" variant="ghost" onClick={() => void window.skilldeck.usage.openDataDir()}>
+                <Button size="sm" variant="ghost" onClick={() => void window.writ.usage.openDataDir()}>
                   <FolderOpen /> 打开 OpenCode 数据目录
                 </Button>
               ) : null}
@@ -586,7 +586,7 @@ export function SettingsPage(): ReactNode {
       </div>
 
       <div className="mt-6 flex items-center justify-between gap-4 text-[11px] text-[var(--muted-2)]">
-        <span>SkillDeck {APP_VERSION} · 本地优先 · 无遥测</span>
+        <span>羽书 {APP_VERSION} · 本地优先 · 无遥测</span>
         <span>Electron + React + TypeScript</span>
       </div>
     </div>

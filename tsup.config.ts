@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup'
 
 export default defineConfig({
-  entry: { skilldeck: 'src/cli/index.ts' },
+  entry: { writ: 'src/cli/index.ts' },
   format: ['cjs'],
   platform: 'node',
   target: 'node22',

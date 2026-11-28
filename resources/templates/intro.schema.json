@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://skilldeck.local/schemas/intro.schema.json",
-  "title": "SkillDeck 项目介绍（schemaVersion 1）",
-  "description": "对应 src/core/intro.ts 中 ProjectIntroSchema 的 JSON Schema（draft 2020-12）。写入路径为 <项目根>/.skilldeck/intro.json。除 name 外所有字段在 Zod 中都有默认值或为可选，省略时会被补齐；Zod 的 z.object 会忽略/剥离未知字段。updatedAt 在写入时会被应用覆盖为当前时间。",
+  "$id": "https://writ.local/schemas/intro.schema.json",
+  "title": "羽书项目介绍（schemaVersion 1）",
+  "description": "对应 src/core/intro.ts 中 ProjectIntroSchema 的 JSON Schema（draft 2020-12）。写入路径为 <项目根>/.writ/intro.json。除 name 外所有字段在 Zod 中都有默认值或为可选，省略时会被补齐；Zod 的 z.object 会忽略/剥离未知字段。updatedAt 在写入时会被应用覆盖为当前时间。",
   "type": "object",
   "required": ["name"],
   "properties": {

@@ -1,9 +1,17 @@
 import os from 'node:os'
 import path from 'node:path'
 
-export const APP_NAME = 'SkillDeck'
+export const APP_NAME = '羽书'
+export const LEGACY_APP_NAME = 'SkillDeck'
 export const APP_DATA_DIR =
-  process.env.SKILLDECK_HOME || path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), APP_NAME)
+  process.env.WRIT_HOME || path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), APP_NAME)
+export const LEGACY_APP_DATA_DIR = path.join(
+  process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+  LEGACY_APP_NAME
+)
+
+export const PROJECT_META_DIR = '.writ'
+export const LEGACY_PROJECT_META_DIR = '.skilldeck'
 
 export const CONFIG_PATH = path.join(APP_DATA_DIR, 'config.json')
 export const PROJECTS_PATH = path.join(APP_DATA_DIR, 'projects.json')

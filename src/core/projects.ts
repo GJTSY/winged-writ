@@ -10,7 +10,7 @@ import type {
   ProjectType,
   SyncState
 } from '../shared/types.js'
-import { PROJECTS_PATH } from './paths.js'
+import { LEGACY_PROJECT_META_DIR, PROJECTS_PATH, PROJECT_META_DIR } from './paths.js'
 import { getAppDb, transaction } from './db.js'
 import {
   atomicWriteText,
@@ -80,15 +80,43 @@ function normalizeForCompare(value: string): string {
 }
 
 export function projectManifestPath(projectPath: string): string {
-  return path.join(projectPath, '.skilldeck', 'project.json')
+  return path.join(projectPath, PROJECT_META_DIR, 'project.json')
+}
+
+export function legacyProjectManifestPath(projectPath: string): string {
+  return path.join(projectPath, LEGACY_PROJECT_META_DIR, 'project.json')
 }
 
 export function configSyncSidecarPath(projectPath: string): string {
-  return path.join(projectPath, '.skilldeck', 'config-sync.json')
+  return path.join(projectPath, PROJECT_META_DIR, 'config-sync.json')
+}
+
+export function legacyConfigSyncSidecarPath(projectPath: string): string {
+  return path.join(projectPath, LEGACY_PROJECT_META_DIR, 'config-sync.json')
+}
+
+export function migrateSkillId(skillId: string): string {
+  return skillId === 'skilldeck-dev' ? 'winged-writ-dev' : skillId
+}
+
+async function resolveProjectManifestPath(projectPath: string): Promise<string> {
+  const current = projectManifestPath(projectPath)
+  if (await pathExists(current)) return current
+  const legacy = legacyProjectManifestPath(projectPath)
+  if (await pathExists(legacy)) return legacy
+  return current
+}
+
+async function resolveConfigSyncSidecarPath(projectPath: string): Promise<string> {
+  const current = configSyncSidecarPath(projectPath)
+  if (await pathExists(current)) return current
+  const legacy = legacyConfigSyncSidecarPath(projectPath)
+  if (await pathExists(legacy)) return legacy
+  return current
 }
 
 export async function readProjectSidecar(projectPath: string): Promise<ConfigSyncSidecar> {
-  return readJsonFile<ConfigSyncSidecar>(configSyncSidecarPath(projectPath), {})
+  return readJsonFile<ConfigSyncSidecar>(await resolveConfigSyncSidecarPath(projectPath), {})
 }
 
 export async function writeProjectSidecar(projectPath: string, sidecar: ConfigSyncSidecar): Promise<void> {
@@ -223,7 +251,7 @@ function fallbackProject(id: string, name: string, projectPath: string): Project
 }
 
 export async function readProjectManifest(projectPath: string): Promise<Project | null> {
-  const file = projectManifestPath(projectPath)
+  const file = await resolveProjectManifestPath(projectPath)
   const raw = await readJsonFile<unknown>(file, null)
   if (raw === null) return null
   const parsed = ProjectManifestSchema.safeParse(raw)
@@ -232,14 +260,21 @@ export async function readProjectManifest(projectPath: string): Promise<Project 
       `项目元数据格式不正确：${file}；${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`
     )
   }
-  return parsed.data
+  return {
+    ...parsed.data,
+    activeSkillIds: parsed.data.activeSkillIds.map(migrateSkillId)
+  }
 }
 
 async function writeProjectManifest(project: Project): Promise<Project> {
-  await ensureDir(path.join(project.path, '.skilldeck'))
-  await writeJsonFile(projectManifestPath(project.path), project)
-  await syncProjectToDb(project)
-  return project
+  const next = {
+    ...project,
+    activeSkillIds: project.activeSkillIds.map(migrateSkillId)
+  }
+  await ensureDir(path.join(next.path, PROJECT_META_DIR))
+  await writeJsonFile(projectManifestPath(next.path), next)
+  await syncProjectToDb(next)
+  return next
 }
 
 export async function ensureProjectManifest(
@@ -455,8 +490,13 @@ export async function removeProject(idOrPath: string, deleteMetadata = false): P
     // The JSON registry is enough.
   }
   let trashPath: string | undefined
-  if (deleteMetadata && (await pathExists(path.join(project.path, '.skilldeck')))) {
-    trashPath = await moveToTrash(path.join(project.path, '.skilldeck'), 'project-metadata')
+  if (deleteMetadata) {
+    for (const directory of [PROJECT_META_DIR, LEGACY_PROJECT_META_DIR]) {
+      const target = path.join(project.path, directory)
+      if (!(await pathExists(target))) continue
+      const moved = await moveToTrash(target, 'project-metadata')
+      trashPath ??= moved
+    }
   }
   return { removed: true, trashPath }
 }

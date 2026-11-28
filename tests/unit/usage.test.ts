@@ -21,7 +21,7 @@ async function fixture(): Promise<{
   dbPath: string
   skill: SkillSummary
 }> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'skilldeck-usage-'))
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'writ-usage-'))
   tempDirs.push(root)
   const projectRoot = path.join(root, 'project')
   const otherRoot = path.join(root, 'other')

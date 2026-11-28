@@ -1,11 +1,11 @@
-# `.skilldeck/intro.json` 格式规范（schemaVersion 1）
+# `.writ/intro.json` 格式规范（schemaVersion 1）
 
-SkillDeck 把每个项目的介绍统一存成项目根目录下的 `.skilldeck/intro.json`。应用读取它并在项目首页渲染；保存时还会生成同目录的 `.skilldeck/PROJECT.md`。`PROJECT.md` 顶部带有“由 intro.json 生成、请勿直接编辑”的注释，应始终以 `intro.json` 为数据源。
+羽书把每个项目的介绍统一存成项目根目录下的 `.writ/intro.json`。应用读取它并在项目首页渲染；保存时还会生成同目录的 `.writ/PROJECT.md`。`PROJECT.md` 顶部带有“由 intro.json 生成、请勿直接编辑”的注释，应始终以 `intro.json` 为数据源。
 
 写入途径（任选其一）：
 
-- SkillDeck MCP 工具 `set_project_intro`（推荐给 LLM）；可先用 `validate_project_intro` 只校验不写入。
-- CLI：`skilldeck intro set --file <文件.json>`（`-` 表示从 stdin 读取）。
+- 羽书 MCP 工具 `set_project_intro`（推荐给 LLM）；可先用 `validate_project_intro` 只校验不写入。
+- CLI：`writ intro set --file <文件.json>`（`-` 表示从 stdin 读取）。
 - 应用内“编辑介绍”对话框的表单或 JSON 模式；保存前会调用校验。
 
 相关实现：`src/shared/types.ts` 的 `ProjectIntro`、`src/core/intro.ts` 的 `ProjectIntroSchema` / `validateIntro` / `writeProjectIntro`。
@@ -90,7 +90,7 @@ Zod 的 `z.object(...)` 对未知字段采取“忽略/剥离”策略：多余�
   "schemaVersion": 1,
   "name": "My Electron App",
   "tagline": "一个基于 Electron + React 的桌面工具",
-  "summary": "## 简介\n\n这是一个用于演示 SkillDeck 介绍格式的示例项目。\n\n- 主进程负责窗口与文件系统\n- 渲染进程使用 React 构建界面",
+  "summary": "## 简介\n\n这是一个用于演示羽书介绍格式的示例项目。\n\n- 主进程负责窗口与文件系统\n- 渲染进程使用 React 构建界面",
   "status": "active",
   "techStack": [
     { "name": "Electron", "category": "桌面框架", "version": "45.x" },
@@ -101,7 +101,7 @@ Zod 的 `z.object(...)` 对未知字段采取“忽略/剥离”策略：多余�
     { "title": "技能矩阵", "description": "扫描并展示本机可用的 OpenCode 技能", "status": "done" },
     { "title": "项目介绍", "description": "统一格式的 markdown 项目首页", "status": "in-progress" }
   ],
-  "architecture": "主进程（Node.js）通过 IPC 暴露 core 层能力，渲染进程（React）通过 preload 的 `window.skilldeck` 调用。\n\n- `src/main`：Electron 主进程\n- `src/renderer`：React 界面\n- `src/core`：与平台无关的业务逻辑",
+  "architecture": "主进程（Node.js）通过 IPC 暴露 core 层能力，渲染进程（React）通过 preload 的 `window.writ` 调用。\n\n- `src/main`：Electron 主进程\n- `src/renderer`：React 界面\n- `src/core`：与平台无关的业务逻辑",
   "directoryGuide": [
     { "path": "src/main", "purpose": "主进程入口与 IPC" },
     { "path": "src/renderer", "purpose": "React 渲染进程" },
@@ -136,9 +136,9 @@ Zod 的 `z.object(...)` 对未知字段采取“忽略/剥离”策略：多余�
 2. **不要编造功能、指标或技术栈。** 不确定的特性不要写进 `features`；没有数字的指标不要凭空生成。
 3. `summary` 用 2–5 句话；`architecture` 用 Markdown；`directoryGuide` 只列真实存在的目录；`gettingStarted` 给可执行的命令。
 4. 输出必须是**符合上面格式的 JSON**，不要只输出 Markdown 或自然语言描述。
-5. 生成后**调用 `set_project_intro` 工具写入**（或由用户执行 `skilldeck intro set --file <文件>`）；不要只把 JSON 贴在对话里就结束。可先用 `validate_project_intro` 检查。
-6. 如果当前工作目录属于某个 SkillDeck 项目，可省略 `project` 参数；否则传入项目路径或项目 ID。
-7. 写入会同时刷新 `.skilldeck/PROJECT.md`；若项目开启了同步，还会更新 OpenCode 配置。`updatedAt` 由应用覆盖，不需要提供。
+5. 生成后**调用 `set_project_intro` 工具写入**（或由用户执行 `writ intro set --file <文件>`）；不要只把 JSON 贴在对话里就结束。可先用 `validate_project_intro` 检查。
+6. 如果当前工作目录属于某个羽书项目，可省略 `project` 参数；否则传入项目路径或项目 ID。
+7. 写入会同时刷新 `.writ/PROJECT.md`；若项目开启了同步，还会更新 OpenCode 配置。`updatedAt` 由应用覆盖，不需要提供。
 
 ## 完整度计算
 

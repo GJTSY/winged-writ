@@ -37,7 +37,9 @@ export async function installMcpServer(command: string[]): Promise<string> {
     mcp.servers && typeof mcp.servers === 'object' && !Array.isArray(mcp.servers)
       ? ({ ...(mcp.servers as Record<string, unknown>) } as Record<string, unknown>)
       : {}
-  servers.skilldeck = {
+  // Clean up the MCP entry written by the old version.
+  if (Object.prototype.hasOwnProperty.call(servers, 'skilldeck')) delete servers.skilldeck
+  servers.writ = {
     type: 'local',
     command,
     codemode: false

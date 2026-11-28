@@ -90,7 +90,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
     setLoading(true)
     setError(null)
     try {
-      const data = await window.skilldeck.projects.overview(projectId)
+      const data = await window.writ.projects.overview(projectId)
       setOverview(data)
       setActiveIds(data.activeSkillIds)
       activeIdsRef.current = data.activeSkillIds
@@ -127,7 +127,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   }, [syncing])
 
   useEffect(() => {
-    const off = window.skilldeck.events.onProjectsChanged(() => {
+    const off = window.writ.events.onProjectsChanged(() => {
       if (syncingRef.current) return
       if (JSON.stringify([...activeIdsRef.current].sort()) !== savedIdsRef.current) return
       void load()
@@ -143,9 +143,9 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
     const timer = setTimeout(async () => {
       setSyncing(true)
       try {
-        await window.skilldeck.projects.skillsSet(projectId, { activeSkillIds: activeIds, sync: true })
+        await window.writ.projects.skillsSet(projectId, { activeSkillIds: activeIds, sync: true })
         savedIdsRef.current = current
-        const next = await window.skilldeck.projects.overview(projectId)
+        const next = await window.writ.projects.overview(projectId)
         setOverview((prev) =>
           prev
             ? {
@@ -219,7 +219,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const applyPreset = async () => {
     setSyncing(true)
     try {
-      await window.skilldeck.projects.preset(projectId)
+      await window.writ.projects.preset(projectId)
       await load()
       notify('已应用项目类型预设', 'success')
     } catch (error) {
@@ -232,7 +232,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const syncNow = async () => {
     setSyncing(true)
     try {
-      const status = await window.skilldeck.projects.sync(projectId)
+      const status = await window.writ.projects.sync(projectId)
       setOverview((prev) => (prev ? { ...prev, activation: status } : prev))
       notify(status.state === 'synced' ? '已同步到 OpenCode' : status.message || '同步完成', 'success')
     } catch (error) {
@@ -245,7 +245,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const verify = async (deep = false) => {
     setVerifying(deep ? 'deep' : 'static')
     try {
-      const status = await window.skilldeck.projects.verify(projectId, { deep })
+      const status = await window.writ.projects.verify(projectId, { deep })
       setOverview((prev) => (prev ? { ...prev, activation: status } : prev))
       notify(
         status.state === 'synced'
@@ -264,7 +264,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   const preview = async () => {
     try {
-      const result = await window.skilldeck.projects.preview(projectId)
+      const result = await window.writ.projects.preview(projectId)
       setPreviewTarget(result.targetPath)
       setPreviewDiff(
         createTwoFilesPatch(result.targetPath, result.targetPath, result.before, result.after, 'before', 'after')
@@ -277,7 +277,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   const refreshProjectSkills = async () => {
     try {
-      const result = await window.skilldeck.projects.skillsScan(projectId)
+      const result = await window.writ.projects.skillsScan(projectId)
       setOverview((prev) => (prev ? { ...prev, availableSkills: result.skills } : prev))
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -291,7 +291,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   const detectIntro = async () => {
     try {
-      const draft = await window.skilldeck.projects.introDetect(projectId)
+      const draft = await window.writ.projects.introDetect(projectId)
       openIntroEditor(draft)
       notify('已生成介绍草稿，检查后保存', 'success')
     } catch (error) {
@@ -301,7 +301,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   const saveSettings = async () => {
     try {
-      await window.skilldeck.projects.update(projectId, settingsForm)
+      await window.writ.projects.update(projectId, settingsForm)
       await load()
       await refreshProjects()
       notify('项目设置已保存', 'success')
@@ -312,10 +312,10 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   const removeProject = async () => {
     if (!overview) return
-    if (!window.confirm(`从 SkillDeck 移除「${overview.project.name}」？不会删除项目源码。`)) return
+    if (!window.confirm(`从羽书移除「${overview.project.name}」？不会删除项目源码。`)) return
     setRemoving(true)
     try {
-      await window.skilldeck.projects.remove(projectId, false)
+      await window.writ.projects.remove(projectId, false)
       await refreshProjects()
       notify('项目已从列表移除', 'success')
       backTo({ name: 'projects' })
@@ -383,7 +383,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           <p className="page-subtitle mono break-all">{overview.project.path}</p>
         </div>
         <div className="header-actions">
-          <Button variant="ghost" size="sm" onClick={() => window.skilldeck.projects.openFolder(overview.project.path)}>
+          <Button variant="ghost" size="sm" onClick={() => window.writ.projects.openFolder(overview.project.path)}>
             <FolderOpen /> 打开文件夹
           </Button>
           <Button
@@ -391,7 +391,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
             size="sm"
             title="在 PowerShell 中运行 opencode（优先 Windows Terminal）"
             onClick={() => {
-              void window.skilldeck.projects.openOpencode(overview.project.path).catch((error) => {
+              void window.writ.projects.openOpencode(overview.project.path).catch((error) => {
                 notify(error instanceof Error ? error.message : String(error), 'error')
               })
             }}
@@ -499,7 +499,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                     checked={overview.project.includeBuiltins}
                     onChange={async (event) => {
                       try {
-                        await window.skilldeck.projects.update(projectId, {
+                        await window.writ.projects.update(projectId, {
                           includeBuiltins: event.target.checked
                         })
                         await load()
@@ -695,7 +695,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   <span>
                     <span className="block text-[12px] font-semibold">注入项目介绍</span>
                     <span className="block text-[11px] text-[var(--muted-2)]">
-                      把 .skilldeck/PROJECT.md 加入 OpenCode instructions
+                      把 .writ/PROJECT.md 加入 OpenCode instructions
                     </span>
                   </span>
                   <input
@@ -728,7 +728,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                 </div>
                 <div>
                   <div className="text-[var(--muted-2)]">元数据</div>
-                  <div className="mono mt-0.5 break-all">{overview.project.path}\.skilldeck</div>
+                  <div className="mono mt-0.5 break-all">{overview.project.path}\.writ</div>
                 </div>
                 <div>
                   <div className="text-[var(--muted-2)]">OpenCode 配置</div>

@@ -18,14 +18,14 @@ export function ProjectsPage(): ReactNode {
   const [createForm, setCreateForm] = useState({ parentDir: '', name: '', projectType: 'real' as ProjectType })
 
   const chooseImport = async () => {
-    const dir = await window.skilldeck.app.chooseDirectory()
+    const dir = await window.writ.app.chooseDirectory()
     if (!dir) return
     const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? ''
     setImportForm((current) => ({ ...current, path: dir, name: current.name || name }))
   }
 
   const chooseParent = async () => {
-    const dir = await window.skilldeck.app.chooseDirectory()
+    const dir = await window.writ.app.chooseDirectory()
     if (!dir) return
     setCreateForm((current) => ({ ...current, parentDir: dir }))
   }
@@ -37,7 +37,7 @@ export function ProjectsPage(): ReactNode {
     }
     setBusy(true)
     try {
-      const project = await window.skilldeck.projects.import({
+      const project = await window.writ.projects.import({
         path: importForm.path.trim(),
         name: importForm.name.trim() || undefined,
         projectType: importForm.projectType
@@ -61,7 +61,7 @@ export function ProjectsPage(): ReactNode {
     }
     setBusy(true)
     try {
-      const project = await window.skilldeck.projects.create({
+      const project = await window.writ.projects.create({
         parentDir: createForm.parentDir.trim(),
         name: createForm.name.trim(),
         projectType: createForm.projectType,
@@ -147,7 +147,7 @@ export function ProjectsPage(): ReactNode {
         <EmptyState
           icon={<FolderKanban />}
           title="还没有项目"
-          description="导入一个现有文件夹，或新建一个空项目。导入会创建 .skilldeck 元数据，并自动识别技术栈生成介绍草稿。"
+          description="导入一个现有文件夹，或新建一个空项目。导入会创建 .writ 元数据，并自动识别技术栈生成介绍草稿。"
           action={
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setImportOpen(true)}>
@@ -178,7 +178,7 @@ export function ProjectsPage(): ReactNode {
         }
       >
         <div className="flex flex-col gap-4">
-          <Field label="项目文件夹" hint="会写入 .skilldeck/project.json 和介绍草稿">
+          <Field label="项目文件夹" hint="会写入 .writ/project.json 和介绍草稿">
             <div className="flex gap-2">
               <input
                 className="input mono"

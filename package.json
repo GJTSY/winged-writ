@@ -1,10 +1,11 @@
 {
-  "name": "skilldeck",
-  "version": "0.2.0",
-  "description": "SkillDeck - OpenCode skill and project manager for Windows",
+  "name": "winged-writ",
+  "productName": "羽书",
+  "version": "0.3.0",
+  "description": "羽书 - 本地优先的 OpenCode 技能与项目管理器",
   "type": "module",
   "main": "./out/main/index.js",
-  "author": "SkillDeck",
+  "author": "羽书",
   "license": "MIT",
   "engines": {
     "node": ">=22.12.0"

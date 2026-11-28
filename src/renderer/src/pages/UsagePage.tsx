@@ -45,7 +45,7 @@ export function UsagePage(): ReactNode {
     setError(null)
     try {
       const query = queryRef.current
-      const overview = await window.skilldeck.usage.overview({
+      const overview = await window.writ.usage.overview({
         days: query.days,
         projectId: query.projectId || undefined
       })
@@ -60,7 +60,7 @@ export function UsagePage(): ReactNode {
 
   const refreshStatus = async () => {
     try {
-      const status = await window.skilldeck.usage.status()
+      const status = await window.writ.usage.status()
       setScanState({
         running: status.running,
         progress: status.progress,
@@ -77,7 +77,7 @@ export function UsagePage(): ReactNode {
     setScanning(true)
     setError(null)
     try {
-      const state = await window.skilldeck.usage.scan(options)
+      const state = await window.writ.usage.scan(options)
       setScanState(state)
       setScanning(state.running)
     } catch (caught) {
@@ -89,7 +89,7 @@ export function UsagePage(): ReactNode {
   useEffect(() => {
     void load()
     void refreshStatus()
-    const offProgress = window.skilldeck.events.onUsageProgress((progress: UsageScanProgress) => {
+    const offProgress = window.writ.events.onUsageProgress((progress: UsageScanProgress) => {
       setScanning(true)
       setScanState((previous) => ({
         ...(previous ?? { running: true }),
@@ -98,7 +98,7 @@ export function UsagePage(): ReactNode {
         progress
       }))
     })
-    const offChanged = window.skilldeck.events.onUsageChanged(() => {
+    const offChanged = window.writ.events.onUsageChanged(() => {
       setScanning(false)
       void load()
       void refreshStatus()
@@ -125,7 +125,7 @@ export function UsagePage(): ReactNode {
 
   const cancelScan = async () => {
     try {
-      await window.skilldeck.usage.cancel()
+      await window.writ.usage.cancel()
     } catch (caught) {
       notify(caught instanceof Error ? caught.message : String(caught), 'error')
     }
@@ -141,7 +141,7 @@ export function UsagePage(): ReactNode {
 
   const openDataDir = async () => {
     try {
-      await window.skilldeck.usage.openDataDir()
+      await window.writ.usage.openDataDir()
     } catch (caught) {
       notify(caught instanceof Error ? caught.message : String(caught), 'error')
     }

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "My Electron App",
   "tagline": "一个基于 Electron + React 的桌面工具",
-  "summary": "## 简介\n\n这是一个用于演示 SkillDeck 介绍格式的通用 Electron 项目。\n\n- 主进程负责窗口管理与文件系统访问\n- 渲染进程使用 React 构建界面",
+  "summary": "## 简介\n\n这是一个用于演示羽书介绍格式的通用 Electron 项目。\n\n- 主进程负责窗口管理与文件系统访问\n- 渲染进程使用 React 构建界面",
   "status": "active",
   "techStack": [
     {

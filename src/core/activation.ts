@@ -42,7 +42,8 @@ export interface ConfigSyncSidecar {
 }
 
 const DEFAULT_SCHEMA = 'https://opencode.ai/config.json'
-const PROJECT_INSTRUCTION_PATH = '.skilldeck/PROJECT.md'
+const PROJECT_INSTRUCTION_PATH = '.writ/PROJECT.md'
+const LEGACY_PROJECT_INSTRUCTION_PATH = '.skilldeck/PROJECT.md'
 
 function policyKey(policy: ActivationPolicyStatement): string {
   return `${policy.action}\u0000${policy.resource}\u0000${policy.effect}`
@@ -105,7 +106,11 @@ export function mergeConfigText(
     : []
 
   const managedPolicyKeys = new Set(managedPolicies.map(policyKey))
-  const managedInstructionSet = new Set(managedInstructions)
+  const managedInstructionSet = new Set([
+    ...managedInstructions,
+    PROJECT_INSTRUCTION_PATH,
+    LEGACY_PROJECT_INSTRUCTION_PATH
+  ])
   const keptPolicies = currentPolicies.filter((policy) => !managedPolicyKeys.has(policyKey(policy)))
   const keptInstructions = currentInstructions.filter((instruction) => !managedInstructionSet.has(instruction))
 
@@ -390,7 +395,7 @@ export async function clearProjectConfig(project: Project): Promise<ActivationSt
     managedInstructions: [],
     baseHash: undefined,
     state: 'disabled',
-    message: '已移除 SkillDeck 管理的策略'
+    message: '已移除羽书管理的策略'
   }
   await writeProjectSidecar(project.path, nextSidecar)
   return {

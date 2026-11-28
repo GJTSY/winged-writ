@@ -122,7 +122,7 @@ export async function getBootstrap(): Promise<AppBootstrap> {
     getCachedOpencodeStatus()
   ])
   return {
-    appVersion: process.env.SKILLDECK_VERSION || APP_VERSION,
+    appVersion: process.env.WRIT_VERSION || APP_VERSION,
     config,
     projects,
     skills: withActiveProjects(scan.skills, projects),

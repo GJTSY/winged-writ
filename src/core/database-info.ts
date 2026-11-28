@@ -21,7 +21,7 @@ export function listDatabaseBackups(): DatabaseInfo['backups'] {
   try {
     return fs
       .readdirSync(DB_BACKUPS_DIR, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /^skilldeck-.*\.db$/i.test(entry.name))
+      .filter((entry) => entry.isFile() && /^(?:writ|skilldeck)-.*\.db$/i.test(entry.name))
       .map((entry) => {
         const file = path.join(DB_BACKUPS_DIR, entry.name)
         const stat = fs.statSync(file)
@@ -58,7 +58,7 @@ export async function backupDatabase(): Promise<{ path: string; size: number }> 
   await getAppDb()
   const dir = DB_BACKUPS_DIR
   fs.mkdirSync(dir, { recursive: true })
-  const target = path.join(dir, `skilldeck-${timestamp()}.db`)
+  const target = path.join(dir, `writ-${timestamp()}.db`)
   backupAppDb(target)
   const stat = fs.statSync(target)
   return { path: target, size: stat.size }

@@ -271,7 +271,7 @@ export function registerIpc(): void {
   handle(IPC.dataChooseBackupFile, async () => {
     const result = await dialog.showOpenDialog({
       title: '选择技能备份',
-      filters: [{ name: 'SkillDeck 技能备份', extensions: ['zip'] }],
+      filters: [{ name: '羽书技能备份', extensions: ['zip'] }],
       properties: ['openFile']
     })
     return result.canceled ? null : result.filePaths[0] ?? null
@@ -280,7 +280,7 @@ export function registerIpc(): void {
     const result = await dialog.showSaveDialog({
       title: '导出技能备份',
       defaultPath: defaultName,
-      filters: [{ name: 'SkillDeck 技能备份', extensions: ['zip'] }]
+      filters: [{ name: '羽书技能备份', extensions: ['zip'] }]
     })
     return result.canceled ? null : result.filePath ?? null
   })

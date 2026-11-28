@@ -271,7 +271,7 @@ export function IntroView({
                     type="button"
                     className="row-card text-left"
                     onClick={() => {
-                      if (/^https?:\/\//i.test(item.url)) void window.skilldeck.app.openExternal(item.url)
+                      if (/^https?:\/\//i.test(item.url)) void window.writ.app.openExternal(item.url)
                     }}
                   >
                     <div className="grow">

@@ -1,12 +1,12 @@
-# SkillDeck（技能甲板）
+# 羽书
 
 本地优先的 Windows 桌面应用，用来管理 OpenCode 技能与项目。
 
-它解决的核心问题不是“技能太多”，而是 **OpenCode 默认会把所有技能都列给模型**。SkillDeck 给每个项目维护一份技能激活列表，把未激活技能写成项目 OpenCode 配置里的 `skill.use` deny 策略，让它们真正从模型可用列表中消失。比如在真实项目里，`assignment-delivery-package` 不会再被模型当成当前任务。
+它解决的核心问题不是“技能太多”，而是 **OpenCode 默认会把所有技能都列给模型**。羽书给每个项目维护一份技能激活列表，把未激活技能写成项目 OpenCode 配置里的 `skill.use` deny 策略，让它们真正从模型可用列表中消失。比如在真实项目里，`assignment-delivery-package` 不会再被模型当成当前任务。
 
 ## 项目现状
 
-当前是 **v0.2.0**，已经完成并在 Windows 11 上实测：
+当前是 **v0.3.0**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.4.2 + Node.js 24
 - 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
@@ -39,7 +39,7 @@
 
 不适合：
 
-- 把 SkillDeck 当成 OpenCode 的替代品；它不运行对话，只管理技能/项目和 OpenCode 配置
+- 把羽书当成 OpenCode 的替代品；它不运行对话，只管理技能/项目和 OpenCode 配置
 - 在不可信环境里开放本地 API
 - 把安装包当沙箱；技能脚本仍然由 OpenCode/终端执行
 
@@ -49,10 +49,17 @@
 
 从 GitHub Releases 下载：
 
-- `SkillDeck-Setup-<version>.exe`：NSIS 安装包
-- `SkillDeck-Portable-<version>.exe`：便携版
+- `羽书-Setup-<version>.exe`：NSIS 安装包
+- `羽书-Portable-<version>.exe`：便携版
 
 安装包未签名，Windows SmartScreen 可能提示；确认来源后选择“仍要运行”。
+
+### 从旧版本升级
+
+- 新版使用独立的 Windows 应用标识，安装前请先卸载旧版，避免两个应用并存。
+- 首次启动会把旧数据目录中的 `config.json`、`projects.json`、数据库和备份复制到 `%APPDATA%\羽书`；旧目录保留，可回滚。
+- 旧项目里的 `.skilldeck` 元数据仍可读取；首次保存或同步后会生成 `.writ`，不会删除旧目录。
+- 旧 `skilldeck` 命令不再提供，之后统一使用 `writ`。
 
 ### 从源码运行
 
@@ -86,7 +93,7 @@ npx install-electron
 3. 在“项目”导入现有文件夹，选择项目类型：实际项目 / 课程作业 / 实验项目 / 其他。
 4. 进入项目 → “技能”，单击卡片选中，双击激活/取消；约 700ms 后自动同步到 OpenCode。
 5. 点“预览 diff”核对将写入的配置；点“策略检查”做静态校验；点“深度验证”调用免费模型确认真实可见列表。
-6. 在“概览”生成或编辑项目介绍；保存后 `.skilldeck/intro.json` 和 `.skilldeck/PROJECT.md` 一起更新。
+6. 在“概览”生成或编辑项目介绍；保存后 `.writ/intro.json` 和 `.writ/PROJECT.md` 一起更新。
 7. 在“用量统计”查看技能调用次数、模型/用户来源和技能内文件访问；数据来自本机 OpenCode 会话库，只读。
 8. 在“设置”安装 CLI / MCP，或复制 API token 给其他工具。
 
@@ -101,7 +108,7 @@ npx install-electron
     { "action": "skill.use", "resource": "assignment-delivery-package", "effect": "deny" },
     { "action": "skill.use", "resource": "md-exam-to-docx", "effect": "deny" }
   ],
-  "instructions": [".skilldeck/PROJECT.md"]
+  "instructions": [".writ/PROJECT.md"]
 }
 ```
 
@@ -123,7 +130,7 @@ Electron main
   ├─ core: 技能用量统计（只读 OpenCode 会话库 + 本地增量索引）
   └─ REST API (127.0.0.1)
         │ 同一套 core
-CLI (skilldeck) + MCP (skilldeck mcp)
+CLI (writ) + MCP (writ mcp)
 ```
 
 ### 1. 技能扫描
@@ -149,18 +156,18 @@ CLI (skilldeck) + MCP (skilldeck mcp)
 - “提示词”页：编辑 frontmatter（名称、description、autoinvoke、license、compatibility）和 Markdown 正文
 - “代码工具”页：编辑 `scripts/`、`tools/` 等代码文件
 - “参考与资源”页：查看 `references/`、`examples/`、`assets/`
-- 所有写入先备份；删除文件/技能移动到 `%APPDATA%\SkillDeck\trash`
+- 所有写入先备份；删除文件/技能移动到 `%APPDATA%\羽书\trash`
 - 应用**不执行**技能脚本
 
 ### 3. 项目与激活
 
-项目元数据保存在 `<项目>/.skilldeck/project.json`：
+项目元数据保存在 `<项目>/.writ/project.json`：
 
 - `activeSkillIds`：当前项目激活的技能
 - `projectType`：`real` / `coursework` / `experiment` / `other`
 - `includeBuiltins`、`strictSkills`、`syncEnabled`、`injectIntro`
 
-激活操作会触发同步，把未激活技能写成项目 OpenCode `policies`。同步状态记录在 `.skilldeck/config-sync.json`，包括目标配置、托管 policies、上次同步/验证时间。
+激活操作会触发同步，把未激活技能写成项目 OpenCode `policies`。同步状态记录在 `.writ/config-sync.json`，包括目标配置、托管 policies、上次同步/验证时间。
 
 ### 4. 静态检查与深度验证
 
@@ -169,20 +176,20 @@ CLI (skilldeck) + MCP (skilldeck mcp)
 
 ### 5. 项目介绍
 
-`.skilldeck/intro.json` 使用统一 schema（`schemaVersion: 1`），包含：
+`.writ/intro.json` 使用统一 schema（`schemaVersion: 1`），包含：
 
 - 名称、一句话简介、项目简介
 - 状态、技术栈、核心功能
 - 架构说明、目录导览、快速开始
 - 开发约定、路线图、相关链接
 
-保存后同时生成 `.skilldeck/PROJECT.md`；若开启 `injectIntro`，会把该文件加入项目 OpenCode 配置的 `instructions`，让模型获得项目上下文。
+保存后同时生成 `.writ/PROJECT.md`；若开启 `injectIntro`，会把该文件加入项目 OpenCode 配置的 `instructions`，让模型获得项目上下文。
 
 格式规范见 [`docs/INTRO_FORMAT.md`](docs/INTRO_FORMAT.md)，提示词见 [`docs/AI_PROMPTS.md`](docs/AI_PROMPTS.md)。
 
 ## 敏感操作与自动化边界
 
-SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可选的模型调用。下面把所有自动化/敏感操作写清楚。
+羽书是本地工具，但涉及文件读写、OpenCode 配置修改和可选的模型调用。下面把所有自动化/敏感操作写清楚。
 
 | 操作 | 触发方式 | 需要什么 | 作用范围 | 是否联网/调模型 |
 |---|---|---|---|---|
@@ -193,9 +200,9 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 | 深度验证 | 手动点击“深度验证” | OpenCode、免费模型、网络 | 在项目目录创建 OpenCode 会话，让模型列出可见技能 ID | **会调免费模型，可能发送项目上下文** |
 | 本地 API | 外部客户端请求 | `127.0.0.1` + Bearer token | 技能/项目 CRUD、介绍、激活 | 本身不调模型 |
 | MCP / CLI | 模型或用户调用 | 本机 Node/OpenCode | 读写技能、项目、介绍、激活 | 本身不调模型 |
-| 安装 MCP | 设置页按钮 | 全局 `opencode.jsonc` | 写 `mcp.servers.skilldeck`，写前备份 | 不调模型 |
-| 安装 CLI | 设置页按钮 | 本地 AppData | 复制 CLI 到 `%APPDATA%\SkillDeck\cli` | 不联网 |
-| 文件监听 | 自动 | 本地文件系统 | 监听技能目录和项目 `.skilldeck`/`.opencode` | 只读事件，不调模型 |
+| 安装 MCP | 设置页按钮 | 全局 `opencode.jsonc` | 写 `mcp.servers.writ`，写前备份 | 不调模型 |
+| 安装 CLI | 设置页按钮 | 本地 AppData | 复制 CLI 到 `%APPDATA%\羽书\cli` | 不联网 |
+| 文件监听 | 自动 | 本地文件系统 | 监听技能目录和项目 `.writ`/`.opencode` | 只读事件，不调模型 |
 | 在 OpenCode 打开 | 手动点击 | 本机 PowerShell；可选 Windows Terminal | 在项目目录用 PowerShell 启动 `opencode`，优先 Windows Terminal 的 PowerShell 标签 | 由 OpenCode/用户控制 |
 
 ### 扫描技能：不调用模型
@@ -211,7 +218,7 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 
 ### 技能用量统计：本地索引 + 增量扫描
 
-“用量统计”读取本机 OpenCode 的 SQLite 会话库（通常是 `~/.local/share/opencode/opencode.db`），把技能调用和文件访问写入 SkillDeck 自己的 `skilldeck.db`，聚合：
+“用量统计”读取本机 OpenCode 的 SQLite 会话库（通常是 `~/.local/share/opencode/opencode.db`），把技能调用和文件访问写入羽书自己的 `writ.db`，聚合：
 
 - 模型通过 `skill` 工具成功加载技能
 - 用户在提示词里 `@技能`
@@ -240,7 +247,7 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 
 技能备份支持：
 
-- **备份技能**：把全局或项目技能打包到 `%APPDATA%\SkillDeck\backups\skills`
+- **备份技能**：把全局或项目技能打包到 `%APPDATA%\羽书\backups\skills`
 - **导出备份**：另存为 `.zip`
 - **导入备份**：先进入备份仓库，不直接写技能目录
 - **恢复备份**：恢复到全局或项目 `.opencode/skills`，支持跳过/覆盖/重命名
@@ -250,7 +257,7 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 
 ### 深度验证：唯一会调用模型的常规操作
 
-点击“深度验证”时，SkillDeck 会执行类似：
+点击“深度验证”时，羽书会执行类似：
 
 ```powershell
 opencode run --auto --model opencode-go/hy4-flash-free --format json "Without calling any tools, output only a JSON array of the exact skill IDs currently visible to you in this session. Do not explain."
@@ -259,13 +266,13 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 需要：
 
 - 本机已安装 OpenCode，且后台服务可用
-- 默认免费模型 `opencode-go/hy4-flash-free` 可用；可用环境变量 `SKILLDECK_VERIFY_MODEL` 或 CLI `--model` 覆盖
+- 默认免费模型 `opencode-go/hy4-flash-free` 可用；可用环境变量 `WRIT_VERIFY_MODEL` 或 CLI `--model` 覆盖
 - 能访问模型提供商的网络
 
 作用范围与风险：
 
 - 会在**当前项目目录**创建一个 OpenCode 会话
-- OpenCode 会加载该项目的正常上下文，例如 `AGENTS.md`、`instructions`（包括 `.skilldeck/PROJECT.md`）、技能列表元数据等，并发送给模型提供商
+- OpenCode 会加载该项目的正常上下文，例如 `AGENTS.md`、`instructions`（包括 `.writ/PROJECT.md`）、技能列表元数据等，并发送给模型提供商
 - 当前实现带 `--auto`，用于避免模型尝试调用工具时卡在权限提示；提示词要求模型“不要调用任何工具”，但这**不是硬沙箱**
 - 如果项目上下文（`AGENTS.md`、项目介绍、技能正文等）包含密钥、内部地址或敏感业务信息，深度验证前应先清理，或只使用“策略检查”
 - 不想联网/调模型时，不要点“深度验证”；静态检查不需要模型
@@ -274,16 +281,16 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 
 - 本地 API 只绑定 `127.0.0.1`，`/api/v1/*` 需要 Bearer token；token 在设置页可查看/复制/轮换
 - 持有 token 的客户端可以调用技能/项目 CRUD、介绍、激活等接口；不要把 token 暴露给不可信页面或脚本
-- MCP 通过 stdio 运行（`skilldeck mcp`），由 OpenCode 启动；工具拥有当前用户对本机技能/项目文件的读写权限
+- MCP 通过 stdio 运行（`writ mcp`），由 OpenCode 启动；工具拥有当前用户对本机技能/项目文件的读写权限
 - CLI 同样以当前用户权限读写技能/项目
 - 应用不会执行技能脚本；脚本是否运行由 OpenCode/终端决定
-- 安装 MCP 会修改全局 `~/.config/opencode/opencode.jsonc`（写前备份）；安装 CLI 会写 `%APPDATA%\SkillDeck\cli`
+- 安装 MCP 会修改全局 `~/.config/opencode/opencode.jsonc`（写前备份）；安装 CLI 会写 `%APPDATA%\羽书\cli`
 
 ## 数据位置
 
 ```
-%APPDATA%\SkillDeck\
-├─ data\skilldeck.db      # 本地数据库：设置、项目缓存、用量索引、备份索引
+%APPDATA%\羽书\
+├─ data\writ.db      # 本地数据库：设置、项目缓存、用量索引、备份索引
 ├─ config.json            # API token、默认值、扫描源（数据库镜像）
 ├─ projects.json          # 项目索引（数据库镜像）
 ├─ backups\
@@ -293,22 +300,22 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 ├─ logs\                  # 应用日志
 └─ cli\                   # 安装的 CLI
 
-OpenCode 数据（SkillDeck 只读）：
+OpenCode 数据（羽书只读）：
 ~/.local/share/opencode/
 ├─ opencode.db            # 会话数据库；用量统计从这里读取
 ├─ opencode.db-wal
 └─ log\                   # OpenCode 日志
 
 <项目>\
-├─ .skilldeck\
+├─ .writ\
 │  ├─ project.json        # 项目元数据、激活列表
 │  ├─ intro.json          # 项目介绍
 │  ├─ PROJECT.md          # 从 intro.json 生成，供 OpenCode instructions
-│  └─ config-sync.json    # 由 SkillDeck 管理的策略记录
+│  └─ config-sync.json    # 由羽书管理的策略记录
 └─ .opencode\opencode.json
 ```
 
-可用 `SKILLDECK_HOME` 覆盖应用数据目录；`SKILLDECK_OPENCODE_BIN` 指定 OpenCode 可执行文件；`SKILLDECK_VERIFY_MODEL` 覆盖深度验证模型。
+可用 `WRIT_HOME` 覆盖应用数据目录；`WRIT_OPENCODE_BIN` 指定 OpenCode 可执行文件；`WRIT_VERIFY_MODEL` 覆盖深度验证模型。
 
 ## 项目介绍格式
 
@@ -317,7 +324,7 @@ OpenCode 数据（SkillDeck 只读）：
 LLM 写入方式：
 
 - MCP：`set_project_intro`
-- CLI：`skilldeck intro set --file intro.json`
+- CLI：`writ intro set --file intro.json`
 - REST：`PUT /api/v1/projects/:id/intro`
 
 保存后应用会监听文件变化并自动刷新项目首页。
@@ -325,34 +332,34 @@ LLM 写入方式：
 ## CLI
 
 ```sh
-skilldeck skills list [project]
-skilldeck skills show <key>
-skilldeck skills update <key> --body-file body.md --name "..." --description "..."
-skilldeck skills create my-skill --name "My Skill" --description "..." --scope global
-skilldeck skills trash <key> --confirm
-skilldeck projects list
-skilldeck projects import D:\path\to\project --type real
-skilldeck projects create D:\path\to\parent project-name --type coursework
-skilldeck projects update [project] --type real --include-builtins true --strict false
-skilldeck projects remove [project] --confirm
-skilldeck skills-active [project] --set id1,id2 [--no-sync]
-skilldeck intro get [project]
-skilldeck intro set [project] --file intro.json
-skilldeck intro template
-skilldeck intro detect [project] [--save]
-skilldeck preview [project]
-skilldeck sync [project]
-skilldeck verify [project] [--deep] [--model opencode-go/hy4-flash-free]
-skilldeck usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebuild] [--json]
-skilldeck usage-status [--json]
-skilldeck backup create [--scope global|project] [--project <idOrPath>] [--include-compat] [--note <text>]
-skilldeck backup list [--json]
-skilldeck backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
-skilldeck backup export <id> <path>
-skilldeck backup import <path>
-skilldeck db info|backup|check|vacuum|clear-usage
-skilldeck doctor
-skilldeck mcp
+writ skills list [project]
+writ skills show <key>
+writ skills update <key> --body-file body.md --name "..." --description "..."
+writ skills create my-skill --name "My Skill" --description "..." --scope global
+writ skills trash <key> --confirm
+writ projects list
+writ projects import D:\path\to\project --type real
+writ projects create D:\path\to\parent project-name --type coursework
+writ projects update [project] --type real --include-builtins true --strict false
+writ projects remove [project] --confirm
+writ skills-active [project] --set id1,id2 [--no-sync]
+writ intro get [project]
+writ intro set [project] --file intro.json
+writ intro template
+writ intro detect [project] [--save]
+writ preview [project]
+writ sync [project]
+writ verify [project] [--deep] [--model opencode-go/hy4-flash-free]
+writ usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebuild] [--json]
+writ usage-status [--json]
+writ backup create [--scope global|project] [--project <idOrPath>] [--include-compat] [--note <text>]
+writ backup list [--json]
+writ backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
+writ backup export <id> <path>
+writ backup import <path>
+writ db info|backup|check|vacuum|clear-usage
+writ doctor
+writ mcp
 ```
 
 `--json` 可用于所有读取类命令，方便模型/脚本解析。
@@ -365,9 +372,9 @@ skilldeck mcp
 {
   "mcp": {
     "servers": {
-      "skilldeck": {
+      "writ": {
         "type": "local",
-        "command": ["{env:APPDATA}\\SkillDeck\\cli\\skilldeck.cmd", "mcp"],
+        "command": ["{env:APPDATA}\\羽书\\cli\\writ.cmd", "mcp"],
         "codemode": false
       }
     }
@@ -446,7 +453,7 @@ npm run typecheck
 npm test
 npm run build
 npm run dist
-node dist/cli/skilldeck.cjs doctor
+node dist/cli/writ.cjs doctor
 ```
 
 更完整的 Playwright/API/MCP 冒烟脚本属于本地开发辅助，不包含在发布仓库快照中；需要时可在开发环境自行补充。

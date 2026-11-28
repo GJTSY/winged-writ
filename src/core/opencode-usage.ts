@@ -251,7 +251,7 @@ async function openDatabase(dbPath: string): Promise<DatabaseSync> {
   try {
     sqlite = (await import(moduleName)) as typeof import('node:sqlite')
   } catch {
-    throw new Error('当前 Node.js 不支持内置 SQLite；请升级到 Node.js 22.13+，或使用 SkillDeck 桌面应用')
+    throw new Error('当前 Node.js 不支持内置 SQLite；请升级到 Node.js 22.13+，或使用羽书桌面应用')
   }
   const db = new sqlite.DatabaseSync(dbPath, { readOnly: true })
   try {

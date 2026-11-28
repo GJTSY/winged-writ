@@ -92,15 +92,15 @@ describe('config merge', () => {
     { "action": "skill.use", "resource": "old", "effect": "deny" },
     { "action": "provider.use", "resource": "openai", "effect": "allow" }
   ],
-  "instructions": ["AGENTS.md", ".skilldeck/PROJECT.md"]
+  "instructions": ["AGENTS.md", ".writ/PROJECT.md"]
 }
 `
     const result = mergeConfigText(
       before,
       [oldPolicy],
-      ['.skilldeck/PROJECT.md'],
+      ['.writ/PROJECT.md'],
       [newPolicy],
-      ['.skilldeck/PROJECT.md'],
+      ['.writ/PROJECT.md'],
       true
     )
     expect(result.text).toContain('// keep this comment')
@@ -108,11 +108,11 @@ describe('config merge', () => {
     expect(result.text).not.toContain('"resource": "old"')
     expect(result.text).toContain('"resource": "new"')
     expect(result.text).toContain('provider.use')
-    expect(result.text.match(/\.skilldeck\/PROJECT\.md/g)?.length).toBe(1)
+    expect(result.text.match(/\.writ\/PROJECT\.md/g)?.length).toBe(1)
   })
 
   it('creates a valid config with schema when the target is empty', () => {
-    const result = mergeConfigText('', [], [], [newPolicy], ['.skilldeck/PROJECT.md'], false)
+    const result = mergeConfigText('', [], [], [newPolicy], ['.writ/PROJECT.md'], false)
     expect(result.text).toContain('$schema')
     expect(result.text).toContain('"policies"')
     expect(result.text).toContain('"instructions"')

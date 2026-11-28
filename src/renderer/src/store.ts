@@ -102,7 +102,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   async load() {
     set({ loading: true, error: null })
     try {
-      const boot = await window.skilldeck.app.bootstrap()
+      const boot = await window.writ.app.bootstrap()
       set({
         boot,
         config: boot.config,
@@ -123,7 +123,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async refreshSkills() {
     try {
-      const result = await window.skilldeck.skills.scan()
+      const result = await window.writ.skills.scan()
       set({ skills: result.skills, sources: result.sources })
     } catch (error) {
       get().notify(error instanceof Error ? error.message : String(error), 'error')
@@ -132,7 +132,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async refreshProjects() {
     try {
-      const projects = await window.skilldeck.projects.list()
+      const projects = await window.writ.projects.list()
       set({ projects })
       await get().refreshSkills()
     } catch (error) {
@@ -142,7 +142,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async refreshOpencode() {
     try {
-      const status = await window.skilldeck.settings.opencodeStatus(false)
+      const status = await window.writ.settings.opencodeStatus(false)
       set({ opencode: status })
     } catch {
       // Status is informational.
@@ -154,8 +154,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!force && get().usageLoadedAt && Date.now() - get().usageLoadedAt < 15_000) return
     set({ usageLoading: true })
     try {
-      if (force) await window.skilldeck.usage.scan({ force: true })
-      const overview: UsageOverview = await window.skilldeck.usage.overview()
+      if (force) await window.writ.usage.scan({ force: true })
+      const overview: UsageOverview = await window.writ.usage.overview()
       get().applyUsage(overview)
     } catch {
       set({ usageLoading: false })
@@ -226,7 +226,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openProject(id) {
     get().navigate({ name: 'project', id })
-    void window.skilldeck.projects.touch(id).catch(() => undefined)
+    void window.writ.projects.touch(id).catch(() => undefined)
   },
 
   openSkill(key, tab) {

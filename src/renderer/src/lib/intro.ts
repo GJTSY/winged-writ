@@ -62,7 +62,7 @@ export const projectTypeOptions: Array<{ value: ProjectType; label: string; hint
 ]
 
 export function aiIntroPrompt(projectName: string, projectPath: string): string {
-  return `请为下面的项目生成一份项目介绍，并调用 SkillDeck 的 set_project_intro 工具写入；不要只输出 Markdown。
+  return `请为下面的项目生成一份项目介绍，并调用羽书的 set_project_intro 工具写入；不要只输出 Markdown。
 
 项目名称：${projectName}
 项目路径：${projectPath}
@@ -87,5 +87,5 @@ export function aiIntroPrompt(projectName: string, projectPath: string): string 
   "links": [{ "label": "README", "url": "README.md" }]
 }
 4. 先读取 README、package.json / pom.xml / requirements.txt / Cargo.toml 等清单，再决定 techStack。
-5. 如果当前目录属于 SkillDeck 项目，可以省略 project 参数；否则传 project 为项目路径。`
+5. 如果当前目录属于羽书项目，可以省略 project 参数；否则传 project 为项目路径。`
 }

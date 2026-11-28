@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type IpcError, type IpcResult, type SkilldeckApi } from '../shared/ipc.js'
+import { IPC, type IpcError, type IpcResult, type WritApi } from '../shared/ipc.js'
 import type {
   AppBootstrap,
   AppConfig,
@@ -53,7 +53,7 @@ function subscribePayload<T>(channel: string, callback: (payload: T) => void): (
   return () => ipcRenderer.removeListener(channel, listener)
 }
 
-const api: SkilldeckApi = {
+const api: WritApi = {
   app: {
     bootstrap: () => invoke<AppBootstrap>(IPC.appBootstrap),
     diagnostics: () => invoke<DiagnosticsInfo>(IPC.appDiagnostics),
@@ -164,4 +164,4 @@ const api: SkilldeckApi = {
   }
 }
 
-contextBridge.exposeInMainWorld('skilldeck', api)
+contextBridge.exposeInMainWorld('writ', api)

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, session, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,12 +8,16 @@ import { startApiServer, stopApiServer } from './api-server.js'
 import { startWatcher, stopWatcher } from './watcher.js'
 import { scheduleStartupUsageScan } from './usage-service.js'
 import { closeAppDb } from '../core/db.js'
+import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { getOpencodeStatus } from '../core/opencode.js'
+import { APP_DATA_DIR } from '../core/paths.js'
 import { logError, logInfo } from './logger.js'
 
 let mainWindow: BrowserWindow | undefined
 
-process.env.SKILLDECK_VERSION = app.getVersion()
+app.setName('羽书')
+app.setPath('userData', APP_DATA_DIR)
+process.env.WRIT_VERSION = app.getVersion()
 
 function preloadPath(): string {
   const mjs = fileURLToPath(new URL('../preload/index.mjs', import.meta.url))
@@ -43,7 +47,7 @@ function createWindow(): BrowserWindow {
     show: false,
     backgroundColor: '#0a0c10',
     autoHideMenuBar: true,
-    title: 'SkillDeck',
+    title: '羽书',
     icon: iconPath(),
     webPreferences: {
       preload: preloadPath(),
@@ -101,8 +105,20 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark'
-    app.setAppUserModelId('com.skilldeck.app')
+    app.setAppUserModelId('com.wingedwrit.app')
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
+
+    try {
+      await ensureLegacyDataMigrated()
+    } catch (error) {
+      logError('旧数据迁移失败', error)
+      dialog.showErrorBox(
+        '羽书数据迁移失败',
+        `未能把旧版数据迁移到：\n${APP_DATA_DIR}\n\n旧数据目录未修改，请关闭其它羽书或旧版进程后重试。\n\n${error instanceof Error ? error.message : String(error)}`
+      )
+      app.quit()
+      return
+    }
 
     registerIpc()
     mainWindow = createWindow()

@@ -31,7 +31,7 @@ async function collectPaths(): Promise<string[]> {
   const projects = await listProjects()
   for (const project of projects) {
     if (!project.exists) continue
-    for (const relative of ['.skilldeck', '.opencode', '.claude', '.agents']) {
+    for (const relative of ['.writ', '.skilldeck', '.opencode', '.claude', '.agents']) {
       const target = path.join(project.path, relative)
       if (await pathExists(target)) paths.add(target)
     }

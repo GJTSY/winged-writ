@@ -45,6 +45,7 @@ import type { ProjectType } from '../shared/types.js'
 import { loadAppConfig } from '../core/config.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import { getGlobalSkillSources, APP_DATA_DIR, CONFIG_PATH, PROJECTS_PATH } from '../core/paths.js'
+import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { toApiError } from '../core/errors.js'
 import { APP_VERSION } from '../shared/version.js'
 import { startMcpServer } from './mcp.js'
@@ -71,7 +72,7 @@ async function resolveProjectArg(value?: string) {
     return project
   }
   const current = await getProject(process.cwd())
-  if (!current) throw new Error('当前目录不是 SkillDeck 项目；请传入项目 ID 或已导入的项目路径')
+  if (!current) throw new Error('当前目录不是羽书项目；请传入项目 ID 或已导入的项目路径')
   return current
 }
 
@@ -154,8 +155,8 @@ function printSkillUsage(result: Awaited<ReturnType<typeof getSkillUsage>>): voi
 
 const program = new Command()
 program
-  .name('skilldeck')
-  .description('SkillDeck - OpenCode 技能与项目管理器')
+  .name('writ')
+  .description('羽书 - OpenCode 技能与项目管理器')
   .version(VERSION)
 
 const skills = program.command('skills').description('技能相关操作')
@@ -400,8 +401,8 @@ projects
 
 projects
   .command('remove [project]')
-  .description('从 SkillDeck 移除项目（不删除源码）')
-  .option('--delete-metadata', '同时把 .skilldeck 移入回收站')
+  .description('从羽书移除项目（不删除源码）')
+  .option('--delete-metadata', '同时把 .writ 移入回收站')
   .option('--confirm', '确认移除')
   .option('--json', '输出 JSON')
   .action(
@@ -806,14 +807,16 @@ program
 
 program
   .command('mcp')
-  .description('启动 SkillDeck MCP stdio 服务器')
+  .description('启动羽书 MCP stdio 服务器')
   .action(async () => {
     await startMcpServer()
   })
 
-program.parseAsync(process.argv).catch((error) => {
-  const apiError = toApiError(error)
-  console.error(`error: ${apiError.message}`)
-  if (process.env.SKILLDECK_DEBUG) console.error(error)
-  process.exit(1)
-})
+ensureLegacyDataMigrated()
+  .then(() => program.parseAsync(process.argv))
+  .catch((error) => {
+    const apiError = toApiError(error)
+    console.error(`error: ${apiError.message}`)
+    if (process.env.WRIT_DEBUG) console.error(error)
+    process.exit(1)
+  })

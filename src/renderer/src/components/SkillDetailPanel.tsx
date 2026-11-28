@@ -76,7 +76,7 @@ export function SkillDetailPanel({
   const load = async () => {
     setLoading(true)
     try {
-      const next = await window.skilldeck.skills.get(skillKey, projectPath)
+      const next = await window.writ.skills.get(skillKey, projectPath)
       setDetail(next)
       setMeta({
         name: next.name,
@@ -116,7 +116,7 @@ export function SkillDetailPanel({
     if (tab !== 'usage' || !detail) return
     let cancelled = false
     setUsageLoading(true)
-    void window.skilldeck.usage
+    void window.writ.usage
       .skill(detail.id)
       .then((result) => {
         if (!cancelled) setUsage(result)
@@ -145,7 +145,7 @@ export function SkillDetailPanel({
     if (!detail) return
     setUsageLoading(true)
     try {
-      setUsage(await window.skilldeck.usage.skill(detail.id, { force: true }))
+      setUsage(await window.writ.usage.skill(detail.id, { force: true }))
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -209,7 +209,7 @@ export function SkillDetailPanel({
     if (!detail) return
     setSaving(true)
     try {
-      const updated = await window.skilldeck.skills.updateMeta(
+      const updated = await window.writ.skills.updateMeta(
         skillKey,
         {
           name: meta.name,
@@ -235,7 +235,7 @@ export function SkillDetailPanel({
     if (!detail) return
     setSaving(true)
     try {
-      const updated = await window.skilldeck.skills.updateBody(skillKey, body, projectPath)
+      const updated = await window.writ.skills.updateBody(skillKey, body, projectPath)
       applySummary(updated)
       setBodyDirty(false)
       notify('提示词已保存', 'success')
@@ -249,7 +249,7 @@ export function SkillDetailPanel({
 
   const refreshFiles = async () => {
     try {
-      const next = await window.skilldeck.skills.get(skillKey, projectPath)
+      const next = await window.writ.skills.get(skillKey, projectPath)
       setDetail((current) =>
         current
           ? {
@@ -272,7 +272,7 @@ export function SkillDetailPanel({
   const saveRaw = async () => {
     setSaving(true)
     try {
-      await window.skilldeck.skills.updateRaw(skillKey, raw, projectPath)
+      await window.writ.skills.updateRaw(skillKey, raw, projectPath)
       setRawDirty(false)
       notify('SKILL.md 原文已保存', 'success')
       await load()
@@ -294,7 +294,7 @@ export function SkillDetailPanel({
     }
     setFileLoading(true)
     try {
-      const result = await window.skilldeck.skills.readFile(skillKey, file.path, projectPath)
+      const result = await window.writ.skills.readFile(skillKey, file.path, projectPath)
       setFileContent(result.content)
       setFileNewline(result.newline)
     } catch (error) {
@@ -308,7 +308,7 @@ export function SkillDetailPanel({
     if (!selectedFile || !selectedFile.isText) return
     setSaving(true)
     try {
-      await window.skilldeck.skills.writeFile(skillKey, selectedFile.path, fileContent, projectPath)
+      await window.writ.skills.writeFile(skillKey, selectedFile.path, fileContent, projectPath)
       setFileDirty(false)
       notify('文件已保存', 'success')
       await refreshFiles()
@@ -324,7 +324,7 @@ export function SkillDetailPanel({
     const relative = newFilePath.trim().replaceAll('\\', '/')
     if (!relative) return
     try {
-      await window.skilldeck.skills.createFile(skillKey, relative, '', projectPath)
+      await window.writ.skills.createFile(skillKey, relative, '', projectPath)
       setNewFileOpen(false)
       setNewFilePath('')
       await refreshFiles()
@@ -337,9 +337,9 @@ export function SkillDetailPanel({
 
   const deleteFile = async () => {
     if (!selectedFile) return
-    if (!window.confirm(`删除文件 ${selectedFile.path}？会移动到 SkillDeck 回收站。`)) return
+    if (!window.confirm(`删除文件 ${selectedFile.path}？会移动到羽书回收站。`)) return
     try {
-      await window.skilldeck.skills.deleteFile(skillKey, selectedFile.path, projectPath)
+      await window.writ.skills.deleteFile(skillKey, selectedFile.path, projectPath)
       setSelectedFile(null)
       setFileContent('')
       await refreshFiles()
@@ -353,7 +353,7 @@ export function SkillDetailPanel({
   const trashSkill = async () => {
     setDeleting(true)
     try {
-      const result = await window.skilldeck.skills.trash(skillKey, projectPath)
+      const result = await window.writ.skills.trash(skillKey, projectPath)
       notify(`技能已移入回收站：${shortPath(result.trashPath ?? '')}`, 'success')
       onChanged?.()
       setNavigationGuard(null)
@@ -438,7 +438,7 @@ export function SkillDetailPanel({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => window.skilldeck.app.showItemInFolder(detail.skillFilePath)}
+            onClick={() => window.writ.app.showItemInFolder(detail.skillFilePath)}
           >
             <FolderOpen /> 打开目录
           </Button>
@@ -446,7 +446,7 @@ export function SkillDetailPanel({
             variant="ghost"
             size="sm"
             onClick={() => {
-              void window.skilldeck.app.copyText(detail.skillFilePath)
+              void window.writ.app.copyText(detail.skillFilePath)
               notify('路径已复制', 'success')
             }}
           >
@@ -725,7 +725,7 @@ export function SkillDetailPanel({
                       title="二进制文件"
                       description="应用内不预览二进制内容，请在文件夹中打开。"
                       action={
-                        <Button size="sm" onClick={() => window.skilldeck.app.showItemInFolder(detail.skillFilePath)}>
+                        <Button size="sm" onClick={() => window.writ.app.showItemInFolder(detail.skillFilePath)}>
                           <FolderOpen /> 打开技能目录
                         </Button>
                       }
@@ -761,7 +761,7 @@ export function SkillDetailPanel({
                       查看
                     </Button>
                   ) : (
-                    <Button size="sm" variant="ghost" onClick={() => window.skilldeck.app.showItemInFolder(detail.skillFilePath)}>
+                    <Button size="sm" variant="ghost" onClick={() => window.writ.app.showItemInFolder(detail.skillFilePath)}>
                       打开目录
                     </Button>
                   )}
@@ -1013,7 +1013,7 @@ export function SkillDetailPanel({
       <Modal
         open={trashOpen}
         title="删除技能"
-        subtitle="技能目录会移动到 SkillDeck 回收站，不会立即永久删除。"
+        subtitle="技能目录会移动到羽书回收站，不会立即永久删除。"
         onClose={() => setTrashOpen(false)}
         footer={
           <>

@@ -133,7 +133,7 @@ export function SkillsPage(): ReactNode {
     }
     setCreating(true)
     try {
-      const result = await window.skilldeck.skills.create({
+      const result = await window.writ.skills.create({
         id: newSkill.id.trim(),
         name: newSkill.name.trim(),
         description: newSkill.description.trim(),
@@ -336,7 +336,7 @@ export function SkillsPage(): ReactNode {
           <div className="mt-3 text-[12px] text-[var(--muted)]">还没有项目，请先在“项目”页导入或创建项目。</div>
         ) : null}
         <div className="mt-4">
-          <Badge tone="slate">提示：全局技能会影响所有项目，修改前 SkillDeck 会备份原文件。</Badge>
+          <Badge tone="slate">提示：全局技能会影响所有项目，修改前羽书会备份原文件。</Badge>
         </div>
       </Modal>
     </div>

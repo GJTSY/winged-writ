@@ -3,7 +3,7 @@ import path from 'node:path'
 import { assertWithin, isSubPath, resolveUserPath, safeRelativePath, toPosix } from '../../src/core/paths'
 
 describe('path safety', () => {
-  const root = path.resolve('D:/tmp/skilldeck-root')
+  const root = path.resolve('D:/tmp/writ-root')
 
   it('accepts descendants and rejects escapes', () => {
     expect(isSubPath(root, path.join(root, 'a', 'b'))).toBe(true)

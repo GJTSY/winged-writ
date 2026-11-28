@@ -1,8 +1,8 @@
-import type { SkilldeckApi } from '../../shared/ipc'
+import type { WritApi } from '../../shared/ipc'
 
 declare global {
   interface Window {
-    skilldeck: SkilldeckApi
+    writ: WritApi
   }
 }
 

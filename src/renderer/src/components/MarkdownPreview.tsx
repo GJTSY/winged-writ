@@ -18,7 +18,7 @@ export function MarkdownPreview({ content }: { content: string }): ReactNode {
                 onClick={(event) => {
                   if (external && href) {
                     event.preventDefault()
-                    void window.skilldeck.app.openExternal(href)
+                    void window.writ.app.openExternal(href)
                   }
                 }}
               >

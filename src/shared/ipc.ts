@@ -78,7 +78,7 @@ export interface ProjectSettingsPatch {
   injectIntro?: boolean
 }
 
-export interface SkilldeckApi {
+export interface WritApi {
   app: {
     bootstrap(): Promise<AppBootstrap>
     diagnostics(): Promise<DiagnosticsInfo>

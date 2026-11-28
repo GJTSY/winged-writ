@@ -14,7 +14,7 @@ import {
   writeProjectMarkdown
 } from '../../src/core/intro'
 
-const root = path.join(os.tmpdir(), `skilldeck-intro-${randomUUID()}`)
+const root = path.join(os.tmpdir(), `writ-intro-${randomUUID()}`)
 const project = path.join(root, 'project')
 
 beforeAll(async () => {
@@ -94,7 +94,7 @@ describe('project intro', () => {
     expect(markdown).toContain('React')
     expect(markdown).toContain('真实软件项目')
     await writeProjectMarkdown(project, saved, 'real')
-    const projectMd = await fs.readFile(path.join(project, '.skilldeck', 'PROJECT.md'), 'utf8')
+    const projectMd = await fs.readFile(path.join(project, '.writ', 'PROJECT.md'), 'utf8')
     expect(projectMd).toContain('Demo')
   })
 })

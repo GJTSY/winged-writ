@@ -81,8 +81,8 @@ async function resolveWindowsBin(detected: string): Promise<string | null> {
 export async function resolveOpencodeBin(force = false): Promise<string | null> {
   if (!force && binCache && Date.now() - binCache.at < CACHE_MS) return binCache.value
   let value: string | null = null
-  if (process.env.SKILLDECK_OPENCODE_BIN) {
-    value = process.env.SKILLDECK_OPENCODE_BIN
+  if (process.env.WRIT_OPENCODE_BIN) {
+    value = process.env.WRIT_OPENCODE_BIN
   } else {
     const detected = await whereOpencode()
     if (detected) {
@@ -297,7 +297,7 @@ function parseModelSkillList(output: string): string[] {
 
 export async function listVisibleSkillsWithModel(
   projectPath: string,
-  model = process.env.SKILLDECK_VERIFY_MODEL || 'opencode-go/hy4-flash-free'
+  model = process.env.WRIT_VERIFY_MODEL || 'opencode-go/hy4-flash-free'
 ): Promise<{ model: string; skillIds: string[]; raw: string }> {
   const output = await runOpencode(
     [

@@ -64,12 +64,12 @@ describe('usage database', () => {
   let previousXdg: string | undefined
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'skilldeck-usage-db-'))
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'writ-usage-db-'))
     opencodePath = path.join(root, 'opencode.db')
-    appDbPath = path.join(root, 'skilldeck.db')
-    previousDb = process.env.SKILLDECK_DB
+    appDbPath = path.join(root, 'writ.db')
+    previousDb = process.env.WRIT_DB
     previousXdg = process.env.XDG_CONFIG_HOME
-    process.env.SKILLDECK_DB = appDbPath
+    process.env.WRIT_DB = appDbPath
     process.env.XDG_CONFIG_HOME = path.join(root, 'config')
 
     const skillDir = path.join(root, 'config', 'opencode', 'skills', 'demo-skill')
@@ -83,8 +83,8 @@ describe('usage database', () => {
 
   afterEach(() => {
     closeAppDb()
-    if (previousDb === undefined) delete process.env.SKILLDECK_DB
-    else process.env.SKILLDECK_DB = previousDb
+    if (previousDb === undefined) delete process.env.WRIT_DB
+    else process.env.WRIT_DB = previousDb
     if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = previousXdg
     fs.rmSync(root, { recursive: true, force: true })

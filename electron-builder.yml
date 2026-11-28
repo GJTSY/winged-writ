@@ -1,5 +1,6 @@
-appId: com.skilldeck.app
-productName: SkillDeck
+appId: com.wingedwrit.app
+productName: 羽书
+executableName: 羽书
 directories:
   output: release
   buildResources: build
@@ -7,8 +8,8 @@ files:
   - out/**/*
   - package.json
 extraResources:
-  - from: dist/cli/skilldeck.cjs
-    to: cli/skilldeck.cjs
+  - from: dist/cli/writ.cjs
+    to: cli/writ.cjs
   - from: resources/templates
     to: templates
   - from: build/icon.png
@@ -29,7 +30,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: SkillDeck
-  artifactName: SkillDeck-Setup-${version}.${ext}
+  shortcutName: 羽书
+  artifactName: 羽书-Setup-${version}.${ext}
 portable:
-  artifactName: SkillDeck-Portable-${version}.${ext}
+  artifactName: 羽书-Portable-${version}.${ext}

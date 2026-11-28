@@ -39,10 +39,10 @@ function Sidebar(): ReactNode {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-mark">S</div>
+        <div className="brand-mark">羽</div>
         <div>
-          <div className="brand-title">SkillDeck</div>
-          <div className="brand-subtitle">技能甲板</div>
+          <div className="brand-title">羽书</div>
+          <div className="brand-subtitle">OpenCode 技能与项目管理</div>
         </div>
       </div>
 
@@ -182,16 +182,16 @@ export default function App(): ReactNode {
   }, [])
 
   useEffect(() => {
-    const offSkills = window.skilldeck.events.onSkillsChanged(() => {
+    const offSkills = window.writ.events.onSkillsChanged(() => {
       void refreshSkills()
     })
-    const offProjects = window.skilldeck.events.onProjectsChanged(() => {
+    const offProjects = window.writ.events.onProjectsChanged(() => {
       void refreshProjects()
     })
-    const offUsage = window.skilldeck.events.onUsageChanged(() => {
+    const offUsage = window.writ.events.onUsageChanged(() => {
       void refreshUsage()
     })
-    const offOpencode = window.skilldeck.events.onOpencodeChanged(() => {
+    const offOpencode = window.writ.events.onOpencodeChanged(() => {
       void refreshOpencode()
     })
     return () => {
@@ -204,8 +204,8 @@ export default function App(): ReactNode {
   }, [])
 
   useEffect(() => {
-    const offBack = window.skilldeck.events.onNavigateBack(() => navigateHistory('back'))
-    const offForward = window.skilldeck.events.onNavigateForward(() => navigateHistory('forward'))
+    const offBack = window.writ.events.onNavigateBack(() => navigateHistory('back'))
+    const offForward = window.writ.events.onNavigateForward(() => navigateHistory('forward'))
     return () => {
       offBack()
       offForward()

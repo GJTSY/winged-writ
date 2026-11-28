@@ -72,9 +72,9 @@ export function DataPage(): ReactNode {
     setError(null)
     try {
       const [nextInfo, nextUsage, nextBackups] = await Promise.all([
-        window.skilldeck.data.info(),
-        window.skilldeck.usage.status(),
-        window.skilldeck.data.listSkillBackups()
+        window.writ.data.info(),
+        window.writ.usage.status(),
+        window.writ.data.listSkillBackups()
       ])
       setInfo(nextInfo)
       setUsage(nextUsage)
@@ -88,8 +88,8 @@ export function DataPage(): ReactNode {
 
   useEffect(() => {
     void load()
-    const off = window.skilldeck.events.onUsageChanged(() => {
-      void window.skilldeck.usage.status().then(setUsage)
+    const off = window.writ.events.onUsageChanged(() => {
+      void window.writ.usage.status().then(setUsage)
     })
     return off
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -109,7 +109,7 @@ export function DataPage(): ReactNode {
         includeCompat,
         note: note.trim() || undefined
       }
-      const created = await window.skilldeck.data.createSkillBackup(input)
+      const created = await window.writ.data.createSkillBackup(input)
       setCreateOpen(false)
       setNote('')
       notify(`技能备份已创建：${created.skillCount} 个技能，${formatBytes(created.archiveSize)}`, 'success')
@@ -123,10 +123,10 @@ export function DataPage(): ReactNode {
 
   const importBackup = async () => {
     try {
-      const file = await window.skilldeck.data.chooseBackupFile()
+      const file = await window.writ.data.chooseBackupFile()
       if (!file) return
       setBusy('import')
-      const imported = await window.skilldeck.data.importSkillBackup({ archivePath: file })
+      const imported = await window.writ.data.importSkillBackup({ archivePath: file })
       notify(`已导入备份：${imported.skillCount} 个技能`, 'success')
       await load()
     } catch (caught) {
@@ -138,10 +138,10 @@ export function DataPage(): ReactNode {
 
   const exportBackup = async (backup: SkillBackupSummary) => {
     try {
-      const target = await window.skilldeck.data.chooseExportPath(`${backup.id}.zip`)
+      const target = await window.writ.data.chooseExportPath(`${backup.id}.zip`)
       if (!target) return
       setBusy(`export:${backup.id}`)
-      const path = await window.skilldeck.data.exportSkillBackup(backup.id, target)
+      const path = await window.writ.data.exportSkillBackup(backup.id, target)
       notify(`备份已导出：${path}`, 'success')
     } catch (caught) {
       notify(caught instanceof Error ? caught.message : String(caught), 'error')
@@ -154,7 +154,7 @@ export function DataPage(): ReactNode {
     if (!window.confirm(`删除技能备份 ${backup.id}？归档会移动到回收站。`)) return
     setBusy(`delete:${backup.id}`)
     try {
-      await window.skilldeck.data.deleteSkillBackup(backup.id)
+      await window.writ.data.deleteSkillBackup(backup.id)
       notify('技能备份已删除', 'success')
       await load()
     } catch (caught) {
@@ -185,7 +185,7 @@ export function DataPage(): ReactNode {
     if (!restoring) return
     setBusy('restore-plan')
     try {
-      setRestorePlan(await window.skilldeck.data.restoreSkillBackup(restoreInput(true)))
+      setRestorePlan(await window.writ.data.restoreSkillBackup(restoreInput(true)))
     } catch (caught) {
       notify(caught instanceof Error ? caught.message : String(caught), 'error')
     } finally {
@@ -199,7 +199,7 @@ export function DataPage(): ReactNode {
     if (!window.confirm(`${label}？`)) return
     setBusy('restore')
     try {
-      const result = await window.skilldeck.data.restoreSkillBackup(restoreInput(false))
+      const result = await window.writ.data.restoreSkillBackup(restoreInput(false))
       setRestorePlan(result)
       notify(
         `恢复完成：新增 ${result.added}，覆盖 ${result.overwritten}，跳过 ${result.skipped}`,
@@ -218,13 +218,13 @@ export function DataPage(): ReactNode {
     setBusy(action)
     try {
       if (action === 'backup') {
-        const result = await window.skilldeck.data.backupDatabase()
+        const result = await window.writ.data.backupDatabase()
         notify(`数据库已备份：${result.path}`, 'success')
       } else if (action === 'check') {
-        const result = await window.skilldeck.data.check()
+        const result = await window.writ.data.check()
         notify(result.ok ? '数据库检查通过' : `数据库检查发现问题：${result.messages.join('; ')}`, result.ok ? 'success' : 'error')
       } else {
-        const result = await window.skilldeck.data.vacuum()
+        const result = await window.writ.data.vacuum()
         notify(`VACUUM 完成：${formatBytes(result.before)} → ${formatBytes(result.after)}`, 'success')
       }
       await load()
@@ -238,8 +238,8 @@ export function DataPage(): ReactNode {
   const scanUsage = async (rebuild = false) => {
     setBusy(rebuild ? 'rebuild' : 'scan')
     try {
-      await window.skilldeck.usage.scan({ force: true, rebuild })
-      const status = await window.skilldeck.usage.status()
+      await window.writ.usage.scan({ force: true, rebuild })
+      const status = await window.writ.usage.status()
       setUsage(status)
       notify(rebuild ? '正在重建用量索引' : '正在增量更新用量索引', 'success')
     } catch (caught) {
@@ -253,9 +253,9 @@ export function DataPage(): ReactNode {
     if (!window.confirm('清除本地用量历史？不会影响 OpenCode 会话库和技能文件。')) return
     setBusy('clear-usage')
     try {
-      await window.skilldeck.data.clearUsage()
+      await window.writ.data.clearUsage()
       useAppStore.getState().clearUsage()
-      setUsage(await window.skilldeck.usage.status())
+      setUsage(await window.writ.usage.status())
       notify('本地用量历史已清除', 'success')
       await load()
     } catch (caught) {
@@ -523,7 +523,7 @@ export function DataPage(): ReactNode {
           </label>
         </div>
         <div className="mt-3 text-[11px] leading-relaxed text-[var(--muted-2)]">
-          备份归档保存在 SkillDeck 数据目录，不写入技能目录。需要分享或迁移时使用“导出备份”。
+          备份归档保存在羽书数据目录，不写入技能目录。需要分享或迁移时使用“导出备份”。
         </div>
       </Modal>
 

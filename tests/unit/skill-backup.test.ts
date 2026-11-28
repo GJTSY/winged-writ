@@ -4,7 +4,7 @@ import path from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skilldeck-backup-test-'))
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'writ-backup-test-'))
 const configDir = path.join(root, 'config')
 const appData = path.join(root, 'appdata')
 const skillDir = path.join(configDir, 'opencode', 'skills', 'demo-skill')
@@ -15,7 +15,7 @@ fs.writeFileSync(
 )
 fs.writeFileSync(path.join(skillDir, 'scripts', 'run.ps1'), 'Write-Output demo\n')
 
-process.env.SKILLDECK_HOME = appData
+process.env.WRIT_HOME = appData
 process.env.XDG_CONFIG_HOME = configDir
 
 let backupModule: typeof import('../../src/core/skill-backup.js')
@@ -28,7 +28,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   dbModule.closeAppDb()
-  delete process.env.SKILLDECK_HOME
+  delete process.env.WRIT_HOME
   delete process.env.XDG_CONFIG_HOME
   fs.rmSync(root, { recursive: true, force: true })
 })

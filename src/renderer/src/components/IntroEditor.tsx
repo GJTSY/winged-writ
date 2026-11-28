@@ -69,13 +69,13 @@ export function IntroEditor({
           roadmap: draft.roadmap.filter((item) => item.trim())
         }
       }
-      const validation = await window.skilldeck.projects.introValidate(parsed)
+      const validation = await window.writ.projects.introValidate(parsed)
       if (!validation.ok) {
         setIssues(validation.issues)
         notify('项目介绍校验失败', 'error')
         return
       }
-      const saved = await window.skilldeck.projects.introSet(project.id, validation.data)
+      const saved = await window.writ.projects.introSet(project.id, validation.data)
       notify('项目介绍已保存', 'success')
       onSaved(saved)
       onClose()
@@ -89,7 +89,7 @@ export function IntroEditor({
   const detect = async () => {
     setDetecting(true)
     try {
-      const detected = await window.skilldeck.projects.introDetect(project.id)
+      const detected = await window.writ.projects.introDetect(project.id)
       setDraft(detected)
       setJsonText(JSON.stringify(detected, null, 2))
       setIssues([])
@@ -105,7 +105,7 @@ export function IntroEditor({
     <Modal
       open={open}
       title="编辑项目介绍"
-      subtitle="统一格式，保存后项目首页和 .skilldeck/PROJECT.md 会一起更新。"
+      subtitle="统一格式，保存后项目首页和 .writ/PROJECT.md 会一起更新。"
       onClose={onClose}
       wide
       footer={
@@ -145,7 +145,7 @@ export function IntroEditor({
           size="sm"
           variant="ghost"
           onClick={() => {
-            void window.skilldeck.app.copyText(aiIntroPrompt(project.name, project.path))
+            void window.writ.app.copyText(aiIntroPrompt(project.name, project.path))
             notify('AI 生成提示词已复制', 'success')
           }}
         >

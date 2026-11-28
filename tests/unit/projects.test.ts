@@ -4,8 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-const root = path.join(os.tmpdir(), `skilldeck-projects-${randomUUID()}`)
-process.env.SKILLDECK_HOME = path.join(root, 'appdata')
+const root = path.join(os.tmpdir(), `writ-projects-${randomUUID()}`)
+process.env.WRIT_HOME = path.join(root, 'appdata')
 process.env.XDG_CONFIG_HOME = path.join(root, 'xdg')
 process.env.USERPROFILE = path.join(root, 'home')
 process.env.HOME = path.join(root, 'home')
@@ -36,8 +36,8 @@ describe('projects', () => {
       projectType: 'real'
     })
     expect(project.name).toBe('new-demo')
-    expect(await fs.stat(path.join(project.path, '.skilldeck', 'project.json'))).toBeTruthy()
-    expect(await fs.stat(path.join(project.path, '.skilldeck', 'intro.json'))).toBeTruthy()
+    expect(await fs.stat(path.join(project.path, '.writ', 'project.json'))).toBeTruthy()
+    expect(await fs.stat(path.join(project.path, '.writ', 'intro.json'))).toBeTruthy()
     const list = await projects.listProjects()
     expect(list.some((item) => item.id === project.id)).toBe(true)
   })
@@ -58,7 +58,40 @@ describe('projects', () => {
     const project = await projects.importProject({ path: existing, projectType: 'real' })
     expect(project.path).toBe(path.resolve(existing))
     expect(await fs.stat(path.join(existing, 'package.json'))).toBeTruthy()
-    expect(await fs.stat(path.join(existing, '.skilldeck', 'intro.json'))).toBeTruthy()
+    expect(await fs.stat(path.join(existing, '.writ', 'intro.json'))).toBeTruthy()
+  })
+
+  it('reads legacy .skilldeck metadata and writes .writ on update', async () => {
+    const legacyProject = path.join(root, 'legacy-project')
+    const meta = path.join(legacyProject, '.skilldeck')
+    await fs.mkdir(meta, { recursive: true })
+    const now = new Date().toISOString()
+    await fs.writeFile(
+      path.join(meta, 'project.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'prj_legacy',
+        name: 'legacy',
+        path: legacyProject,
+        projectType: 'real',
+        activeSkillIds: ['skilldeck-dev'],
+        includeBuiltins: true,
+        strictSkills: false,
+        syncEnabled: true,
+        injectIntro: true,
+        createdAt: now,
+        updatedAt: now
+      })
+    )
+
+    const read = await projects.getProject(legacyProject)
+    expect(read?.name).toBe('legacy')
+    expect(read?.activeSkillIds).toEqual(['winged-writ-dev'])
+
+    const updated = await projects.updateProject(legacyProject, { name: 'legacy-renamed' })
+    expect(updated.name).toBe('legacy-renamed')
+    expect(await fs.stat(path.join(legacyProject, '.writ', 'project.json'))).toBeTruthy()
+    expect(await fs.stat(path.join(meta, 'project.json'))).toBeTruthy()
   })
 
   it('removes only the registry entry by default', async () => {
@@ -67,7 +100,7 @@ describe('projects', () => {
     const result = await projects.removeProject(target.id, false)
     expect(result.removed).toBe(true)
     expect(await fs.stat(path.join(existing, 'package.json'))).toBeTruthy()
-    expect(await fs.stat(path.join(existing, '.skilldeck', 'project.json'))).toBeTruthy()
+    expect(await fs.stat(path.join(existing, '.writ', 'project.json'))).toBeTruthy()
     const after = await projects.listProjects()
     expect(after.some((item) => item.id === target.id)).toBe(false)
   })
