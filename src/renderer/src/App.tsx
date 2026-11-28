@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
   Boxes,
   ChevronLeft,
@@ -135,6 +135,17 @@ export default function App(): ReactNode {
   const goForward = useAppStore((state) => state.goForward)
   const refreshSkills = useAppStore((state) => state.refreshSkills)
   const refreshProjects = useAppStore((state) => state.refreshProjects)
+  const lastHistoryNav = useRef(0)
+  const navigateHistory = useCallback(
+    (direction: 'back' | 'forward') => {
+      const now = Date.now()
+      if (now - lastHistoryNav.current < 300) return
+      lastHistoryNav.current = now
+      if (direction === 'back') void goBack()
+      else void goForward()
+    },
+    [goBack, goForward]
+  )
 
   useEffect(() => {
     void load()
@@ -148,20 +159,56 @@ export default function App(): ReactNode {
     const offProjects = window.skilldeck.events.onProjectsChanged(() => {
       void refreshProjects()
     })
-    const offBack = window.skilldeck.events.onNavigateBack(() => {
-      void useAppStore.getState().goBack()
-    })
-    const offForward = window.skilldeck.events.onNavigateForward(() => {
-      void useAppStore.getState().goForward()
-    })
     return () => {
       offSkills()
       offProjects()
-      offBack()
-      offForward()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    const offBack = window.skilldeck.events.onNavigateBack(() => navigateHistory('back'))
+    const offForward = window.skilldeck.events.onNavigateForward(() => navigateHistory('forward'))
+    return () => {
+      offBack()
+      offForward()
+    }
+  }, [navigateHistory])
+
+  useEffect(() => {
+    const isSideButton = (event: MouseEvent) => event.button === 3 || event.button === 4
+
+    const onMouseDown = (event: MouseEvent) => {
+      if (!isSideButton(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+
+    const onMouseUp = (event: MouseEvent) => {
+      if (!isSideButton(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (document.querySelector('.modal-backdrop')) return
+      navigateHistory(event.button === 3 ? 'back' : 'forward')
+    }
+
+    const onAuxClick = (event: MouseEvent) => {
+      if (!isSideButton(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (document.querySelector('.modal-backdrop')) return
+      navigateHistory(event.button === 3 ? 'back' : 'forward')
+    }
+
+    window.addEventListener('mousedown', onMouseDown, true)
+    window.addEventListener('mouseup', onMouseUp, true)
+    window.addEventListener('auxclick', onAuxClick, true)
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true)
+      window.removeEventListener('mouseup', onMouseUp, true)
+      window.removeEventListener('auxclick', onAuxClick, true)
+    }
+  }, [navigateHistory])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -185,8 +232,7 @@ export default function App(): ReactNode {
         const target = event.target as HTMLElement | null
         if (target?.closest('.cm-editor')) return
         event.preventDefault()
-        if (event.key === 'ArrowLeft') void goBack()
-        else void goForward()
+        navigateHistory(event.key === 'ArrowLeft' ? 'back' : 'forward')
         return
       }
 
@@ -215,7 +261,7 @@ export default function App(): ReactNode {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [goBack, goForward, refreshSkills, setView])
+  }, [navigateHistory, refreshSkills, setView])
 
   if (!ready) {
     return (
