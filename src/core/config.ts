@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { AppConfig } from '../shared/types.js'
+import { getAppDb } from './db.js'
 import {
   APP_DATA_DIR,
   BACKUPS_DIR,
@@ -70,21 +71,53 @@ export async function ensureAppDirs(): Promise<void> {
   ])
 }
 
+async function readConfigFromDb(): Promise<AppConfig | null> {
+  try {
+    const db = await getAppDb()
+    const row = db.prepare('SELECT data FROM app_settings WHERE id = 1').get() as { data?: string } | undefined
+    if (!row?.data) return null
+    const parsed = AppConfigSchema.safeParse(JSON.parse(row.data))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+async function writeConfigToDb(config: AppConfig): Promise<void> {
+  try {
+    const db = await getAppDb()
+    db.prepare(
+      `INSERT INTO app_settings (id, data, updated_at) VALUES (1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(config), Date.now())
+  } catch {
+    // JSON mirror remains the fallback.
+  }
+}
+
 export async function loadAppConfig(): Promise<AppConfig> {
   await ensureAppDirs()
+  const existing = await readConfigFromDb()
+  if (existing) {
+    let config = existing
+    let changed = false
+    if (!config.api.token) {
+      config = { ...config, api: { ...config.api, token: newToken() } }
+      changed = true
+    }
+    if (changed) {
+      await writeConfigToDb(config)
+      await writeJsonFile(CONFIG_PATH, config)
+    }
+    return config
+  }
+
   const raw = await readJsonFile<unknown>(CONFIG_PATH, null)
   const parsed = AppConfigSchema.safeParse(raw ?? {})
   let config = parsed.success ? parsed.data : DEFAULT_CONFIG
-  let changed = !parsed.success || !(await pathExists(CONFIG_PATH))
-
-  if (!config.api.token) {
-    config = { ...config, api: { ...config.api, token: newToken() } }
-    changed = true
-  }
-
-  if (changed) {
-    await writeJsonFile(CONFIG_PATH, config)
-  }
+  if (!config.api.token) config = { ...config, api: { ...config.api, token: newToken() } }
+  await writeConfigToDb(config)
+  await writeJsonFile(CONFIG_PATH, config)
   return config
 }
 
@@ -92,6 +125,7 @@ export async function saveAppConfig(next: AppConfig): Promise<AppConfig> {
   const parsed = AppConfigSchema.parse(next)
   if (!parsed.api.token) parsed.api.token = newToken()
   await ensureAppDirs()
+  await writeConfigToDb(parsed)
   await writeJsonFile(CONFIG_PATH, parsed)
   return parsed
 }

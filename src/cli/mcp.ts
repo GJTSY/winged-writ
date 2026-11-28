@@ -15,13 +15,23 @@ import {
 } from '../core/skills.js'
 import {
   createProjectAndPreset,
+  createSkillBackup,
+  deleteSkillBackup,
+  exportSkillBackup,
+  getDatabaseInfo,
   getProjectIntroData,
   getProjectOverview,
+  getSkillBackup,
   getSkillUsage,
   getUsageOverview,
+  getUsageStatus,
   importProjectAndPreset,
+  importSkillBackup,
   listProjects,
+  listSkillBackups,
+  restoreSkillBackup,
   scanProjectSkills,
+  scanUsage,
   setProjectActiveSkills,
   setProjectIntro,
   setProjectSettings,
@@ -522,6 +532,190 @@ export async function startMcpServer(): Promise<void> {
           ...overview,
           skills: overview.skills.map((item) => ({ ...item, files: item.files.slice(0, limitFiles) }))
         })
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'get_usage_status',
+    {
+      title: 'Get usage status',
+      description: '读取 SkillDeck 本地用量索引状态，包括事件数、待回查行和上次扫描时间。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        return ok(await getUsageStatus())
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'scan_usage',
+    {
+      title: 'Scan usage',
+      description: '增量扫描 OpenCode 会话库到 SkillDeck 本地数据库。首次全量扫描可能较慢。',
+      inputSchema: {
+        rebuild: z.boolean().optional().default(false).describe('是否清空并重建索引'),
+        days: z.number().int().min(0).max(3650).optional().default(0)
+      }
+    },
+    async ({ rebuild, days }) => {
+      try {
+        const result = await scanUsage({ force: true, rebuild })
+        return ok({ ...result, overview: await getUsageOverview({ days }) })
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'get_database_info',
+    {
+      title: 'Get database info',
+      description: '读取 SkillDeck 本地数据库的路径、大小、表行数和最近备份信息。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        return ok(await getDatabaseInfo())
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'list_skill_backups',
+    {
+      title: 'List skill backups',
+      description: '列出 SkillDeck 本地技能备份归档。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        return ok(await listSkillBackups())
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'create_skill_backup',
+    {
+      title: 'Create skill backup',
+      description: '创建全局或项目技能备份。备份归档保存在 SkillDeck 数据目录。',
+      inputSchema: {
+        scope: z.enum(['global', 'project']).optional().default('global'),
+        project: z.string().optional().describe('项目备份时的项目 ID 或路径'),
+        includeCompat: z.boolean().optional().default(false),
+        note: z.string().optional()
+      }
+    },
+    async ({ scope, project, includeCompat, note }) => {
+      try {
+        const resolved = scope === 'project' ? await resolveProject(project) : undefined
+        return ok(await createSkillBackup({ scope, projectId: resolved?.id, includeCompat, note }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'restore_skill_backup',
+    {
+      title: 'Restore skill backup',
+      description: '把技能备份恢复到全局或项目 OpenCode 技能目录。覆盖会先自动备份；默认 dryRun。',
+      inputSchema: {
+        id: z.string().describe('备份 ID'),
+        target: z.enum(['original', 'global', 'project']).optional().default('original'),
+        project: z.string().optional().describe('目标项目 ID 或路径'),
+        conflict: z.enum(['skip', 'overwrite', 'rename']).optional().default('skip'),
+        dryRun: z.boolean().optional().default(true),
+        confirm: z.boolean().optional().default(false)
+      }
+    },
+    async ({ id, target, project, conflict, dryRun, confirm }) => {
+      try {
+        const resolved = project ? await resolveProject(project) : undefined
+        const backup = await getSkillBackup(id)
+        if (!backup) throw new Error('备份不存在')
+        return ok(
+          await restoreSkillBackup({
+            backupId: id,
+            target,
+            projectId: resolved?.id ?? backup.projectId,
+            conflict,
+            dryRun,
+            confirm
+          })
+        )
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'export_skill_backup',
+    {
+      title: 'Export skill backup',
+      description: '把技能备份复制到指定 zip 路径。',
+      inputSchema: {
+        id: z.string(),
+        path: z.string().describe('目标 zip 路径')
+      }
+    },
+    async ({ id, path: target }) => {
+      try {
+        return ok({ path: await exportSkillBackup(id, target) })
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'import_skill_backup',
+    {
+      title: 'Import skill backup',
+      description: '把外部技能备份 zip 导入 SkillDeck 备份仓库（不直接写入技能目录）。',
+      inputSchema: {
+        path: z.string().describe('zip 路径'),
+        note: z.string().optional()
+      }
+    },
+    async ({ path: file, note }) => {
+      try {
+        return ok(await importSkillBackup({ archivePath: file, note }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'delete_skill_backup',
+    {
+      title: 'Delete skill backup',
+      description: '删除技能备份归档（移动到回收站）。需要 confirm=true。',
+      inputSchema: {
+        id: z.string(),
+        confirm: z.boolean().optional().default(false)
+      }
+    },
+    async ({ id, confirm }) => {
+      try {
+        if (!confirm) throw new Error('删除备份需要 confirm=true')
+        await deleteSkillBackup(id)
+        return ok({ removed: true })
       } catch (error) {
         return fail(error)
       }

@@ -6,6 +6,9 @@ import { IPC } from '../shared/ipc.js'
 import { registerIpc } from './ipc.js'
 import { startApiServer, stopApiServer } from './api-server.js'
 import { startWatcher, stopWatcher } from './watcher.js'
+import { scheduleStartupUsageScan } from './usage-service.js'
+import { closeAppDb } from '../core/db.js'
+import { getOpencodeStatus } from '../core/opencode.js'
 import { logError, logInfo } from './logger.js'
 
 let mainWindow: BrowserWindow | undefined
@@ -120,6 +123,20 @@ if (!gotLock) {
       logError('文件监听启动失败', error)
     }
 
+    scheduleStartupUsageScan()
+
+    setTimeout(() => {
+      void (async () => {
+        try {
+          await getOpencodeStatus(true)
+          broadcast(IPC.eventOpencodeChanged)
+          broadcast(IPC.eventSkillsChanged)
+        } catch (error) {
+          logError('后台刷新 OpenCode 状态失败', error)
+        }
+      })()
+    }, 1200).unref?.()
+
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow()
     })
@@ -132,6 +149,7 @@ if (!gotLock) {
   app.on('before-quit', () => {
     void stopWatcher()
     void stopApiServer()
+    closeAppDb()
   })
 }
 

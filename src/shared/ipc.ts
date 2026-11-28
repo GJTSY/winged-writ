@@ -5,6 +5,7 @@ import type {
   AppConfig,
   CreateProjectInput,
   CreateSkillInput,
+  DatabaseInfo,
   DiagnosticsInfo,
   ImportProjectInput,
   IntroValidationResult,
@@ -14,14 +15,22 @@ import type {
   ProjectOverview,
   ProjectSummary,
   SetActiveSkillsInput,
+  SkillBackupCreateInput,
+  SkillBackupImportInput,
+  SkillBackupRestoreInput,
+  SkillBackupRestoreResult,
+  SkillBackupSummary,
   SkillDetail,
   SkillFileContent,
   SkillSummary,
   SkillUsageResult,
   SkillSourceInfo,
   UpdateSkillMetaInput,
+  UsageDbStatus,
   UsageOverview,
-  UsageQuery
+  UsageQuery,
+  UsageScanProgress,
+  UsageScanState
 } from './types.js'
 
 export interface IpcError {
@@ -129,7 +138,26 @@ export interface SkilldeckApi {
     overview(query?: UsageQuery): Promise<UsageOverview>
     skill(skillId: string, query?: UsageQuery): Promise<SkillUsageResult>
     refresh(): Promise<UsageOverview>
+    scan(options?: { force?: boolean; rebuild?: boolean; dbPath?: string }): Promise<UsageScanState>
+    status(): Promise<UsageDbStatus>
+    cancel(): Promise<void>
     openDataDir(): Promise<void>
+  }
+  data: {
+    info(): Promise<DatabaseInfo>
+    backupDatabase(): Promise<{ path: string; size: number }>
+    check(): Promise<{ ok: boolean; messages: string[] }>
+    vacuum(): Promise<{ before: number; after: number }>
+    clearUsage(): Promise<void>
+    listSkillBackups(): Promise<SkillBackupSummary[]>
+    createSkillBackup(input: SkillBackupCreateInput): Promise<SkillBackupSummary>
+    getSkillBackup(id: string): Promise<SkillBackupSummary | null>
+    importSkillBackup(input: SkillBackupImportInput): Promise<SkillBackupSummary>
+    exportSkillBackup(id: string, targetPath: string): Promise<string>
+    deleteSkillBackup(id: string): Promise<void>
+    restoreSkillBackup(input: SkillBackupRestoreInput): Promise<SkillBackupRestoreResult>
+    chooseBackupFile(): Promise<string | null>
+    chooseExportPath(defaultName?: string): Promise<string | null>
   }
   events: {
     onSkillsChanged(callback: () => void): () => void
@@ -137,6 +165,8 @@ export interface SkilldeckApi {
     onOpencodeChanged(callback: () => void): () => void
     onNavigateBack(callback: () => void): () => void
     onNavigateForward(callback: () => void): () => void
+    onUsageChanged(callback: () => void): () => void
+    onUsageProgress(callback: (progress: UsageScanProgress) => void): () => void
   }
 }
 
@@ -195,11 +225,32 @@ export const IPC = {
   usageOverview: 'usage:overview',
   usageSkill: 'usage:skill',
   usageRefresh: 'usage:refresh',
+  usageScan: 'usage:scan',
+  usageStatus: 'usage:status',
+  usageCancel: 'usage:cancel',
   usageOpenDataDir: 'usage:open-data-dir',
+
+  dataInfo: 'data:info',
+  dataBackup: 'data:backup',
+  dataCheck: 'data:check',
+  dataVacuum: 'data:vacuum',
+  dataClearUsage: 'data:clear-usage',
+  dataChooseBackupFile: 'data:choose-backup-file',
+  dataChooseExportPath: 'data:choose-export-path',
+
+  skillBackups: 'skill-backups:list',
+  skillBackupCreate: 'skill-backups:create',
+  skillBackupGet: 'skill-backups:get',
+  skillBackupImport: 'skill-backups:import',
+  skillBackupExport: 'skill-backups:export',
+  skillBackupDelete: 'skill-backups:delete',
+  skillBackupRestore: 'skill-backups:restore',
 
   eventSkillsChanged: 'event:skills-changed',
   eventProjectsChanged: 'event:projects-changed',
   eventOpencodeChanged: 'event:opencode-changed',
   eventNavigateBack: 'event:navigate-back',
-  eventNavigateForward: 'event:navigate-forward'
+  eventNavigateForward: 'event:navigate-forward',
+  eventUsageChanged: 'event:usage-changed',
+  eventUsageProgress: 'event:usage-progress'
 } as const

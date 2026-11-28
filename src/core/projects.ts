@@ -11,6 +11,7 @@ import type {
   SyncState
 } from '../shared/types.js'
 import { PROJECTS_PATH } from './paths.js'
+import { getAppDb, transaction } from './db.js'
 import {
   atomicWriteText,
   ensureDir,
@@ -97,12 +98,110 @@ export async function writeProjectSidecar(projectPath: string, sidecar: ConfigSy
 async function loadRegistry(): Promise<Registry> {
   const raw = await readJsonFile<unknown>(PROJECTS_PATH, { schemaVersion: 1, projects: [] })
   const parsed = RegistrySchema.safeParse(raw)
-  if (parsed.success) return parsed.data
-  return { schemaVersion: 1, projects: [] }
+  if (parsed.success && parsed.data.projects.length) return parsed.data
+  try {
+    const db = await getAppDb()
+    const rows = db
+      .prepare('SELECT id, path, name, last_opened_at FROM projects WHERE missing = 0 ORDER BY last_opened_at DESC')
+      .all() as Array<{ id: string; path: string; name: string; last_opened_at?: string | null }>
+    if (rows.length) {
+      return {
+        schemaVersion: 1,
+        projects: rows.map((row) => ({
+          id: row.id,
+          path: row.path,
+          name: row.name,
+          lastOpenedAt: row.last_opened_at ?? now()
+        }))
+      }
+    }
+  } catch {
+    // Fall back to the JSON registry.
+  }
+  return parsed.success ? parsed.data : { schemaVersion: 1, projects: [] }
+}
+
+async function syncRegistryToDb(registry: Registry): Promise<void> {
+  try {
+    const db = await getAppDb()
+    transaction(db, () => {
+      const upsert = db.prepare(
+        `INSERT INTO projects
+           (id, path, path_key, name, created_at, updated_at, last_opened_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           path = excluded.path,
+           path_key = excluded.path_key,
+           name = excluded.name,
+           last_opened_at = excluded.last_opened_at,
+           missing = 0`
+      )
+      const timestamp = now()
+      for (const entry of registry.projects) {
+        upsert.run(entry.id, entry.path, normalizeForCompare(entry.path), entry.name, timestamp, timestamp, entry.lastOpenedAt)
+      }
+    })
+  } catch {
+    // The JSON registry remains authoritative if the database is unavailable.
+  }
 }
 
 async function saveRegistry(registry: Registry): Promise<void> {
   await writeJsonFile(PROJECTS_PATH, registry)
+  await syncRegistryToDb(registry)
+}
+
+async function syncProjectToDb(project: Project): Promise<void> {
+  try {
+    const db = await getAppDb()
+    transaction(db, () => {
+      db.prepare(
+        `INSERT INTO projects
+           (id, path, path_key, name, project_type, include_builtins, strict_skills, sync_enabled,
+            inject_intro, created_at, updated_at, last_opened_at, intro_updated_at, missing)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT last_opened_at FROM projects WHERE id = ?), ?), ?, 0)
+         ON CONFLICT(id) DO UPDATE SET
+           path = excluded.path,
+           path_key = excluded.path_key,
+           name = excluded.name,
+           project_type = excluded.project_type,
+           include_builtins = excluded.include_builtins,
+           strict_skills = excluded.strict_skills,
+           sync_enabled = excluded.sync_enabled,
+           inject_intro = excluded.inject_intro,
+           updated_at = excluded.updated_at,
+           intro_updated_at = excluded.intro_updated_at,
+           missing = 0`
+      ).run(
+        project.id,
+        project.path,
+        normalizeForCompare(project.path),
+        project.name,
+        project.projectType,
+        project.includeBuiltins ? 1 : 0,
+        project.strictSkills ? 1 : 0,
+        project.syncEnabled ? 1 : 0,
+        project.injectIntro ? 1 : 0,
+        project.createdAt,
+        project.updatedAt,
+        project.id,
+        project.createdAt,
+        project.introUpdatedAt ?? null
+      )
+      db.prepare('DELETE FROM project_active_skills WHERE project_id = ?').run(project.id)
+      const insert = db.prepare(
+        'INSERT INTO project_active_skills (project_id, skill_id) VALUES (?, ?) ON CONFLICT DO NOTHING'
+      )
+      for (const skillId of project.activeSkillIds) insert.run(project.id, skillId)
+      db.prepare(
+        `INSERT INTO project_paths (project_id, path_key, path, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, path_key) DO UPDATE SET last_seen_at = excluded.last_seen_at`
+      ).run(project.id, normalizeForCompare(project.path), project.path, Date.now(), Date.now())
+    })
+  } catch {
+    // Project files remain the source of truth.
+  }
 }
 
 function fallbackProject(id: string, name: string, projectPath: string): Project {
@@ -139,6 +238,7 @@ export async function readProjectManifest(projectPath: string): Promise<Project 
 async function writeProjectManifest(project: Project): Promise<Project> {
   await ensureDir(path.join(project.path, '.skilldeck'))
   await writeJsonFile(projectManifestPath(project.path), project)
+  await syncProjectToDb(project)
   return project
 }
 
@@ -265,6 +365,15 @@ async function toSummary(project: Project): Promise<ProjectSummary> {
   }
 }
 
+const projectSyncCache = new Set<string>()
+
+async function syncProjectToDbOnce(project: Project): Promise<void> {
+  const key = `${project.id}:${project.updatedAt}`
+  if (projectSyncCache.has(key)) return
+  await syncProjectToDb(project)
+  projectSyncCache.add(key)
+}
+
 export async function listProjects(): Promise<ProjectSummary[]> {
   const registry = await loadRegistry()
   const result: ProjectSummary[] = []
@@ -276,6 +385,7 @@ export async function listProjects(): Promise<ProjectSummary[]> {
       project = null
     }
     const base = project ?? fallbackProject(entry.id, entry.name, entry.path)
+    if (project) await syncProjectToDbOnce(base)
     result.push(await toSummary(base))
   }
   return result.sort((a, b) => {
@@ -338,6 +448,12 @@ export async function removeProject(idOrPath: string, deleteMetadata = false): P
   const registry = await loadRegistry()
   registry.projects = registry.projects.filter((item) => item.id !== project.id)
   await saveRegistry(registry)
+  try {
+    const db = await getAppDb()
+    db.prepare('UPDATE projects SET missing = 1 WHERE id = ?').run(project.id)
+  } catch {
+    // The JSON registry is enough.
+  }
   let trashPath: string | undefined
   if (deleteMetadata && (await pathExists(path.join(project.path, '.skilldeck')))) {
     trashPath = await moveToTrash(path.join(project.path, '.skilldeck'), 'project-metadata')

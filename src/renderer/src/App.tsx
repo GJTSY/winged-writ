@@ -4,6 +4,7 @@ import {
   Boxes,
   ChevronLeft,
   ChevronRight,
+  Database,
   FolderKanban,
   RefreshCw,
   Settings,
@@ -15,6 +16,7 @@ import { SkillDetailPage } from './pages/SkillDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ProjectPage } from './pages/ProjectPage'
 import { UsagePage } from './pages/UsagePage'
+import { DataPage } from './pages/DataPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { IconButton, ToastHost } from './components/ui'
 import { cn } from './lib/format'
@@ -87,6 +89,15 @@ function Sidebar(): ReactNode {
         </button>
         <button
           type="button"
+          className={cn('nav-item', view.name === 'data' && 'active')}
+          onClick={() => setView({ name: 'data' })}
+          title="数据管理 (Ctrl+5)"
+        >
+          <Database />
+          <span>数据管理</span>
+        </button>
+        <button
+          type="button"
           className={cn('nav-item', view.name === 'settings' && 'active')}
           onClick={() => setView({ name: 'settings' })}
           title="设置 (Ctrl+3 / Ctrl+,)"
@@ -124,7 +135,10 @@ function Sidebar(): ReactNode {
             )}
           />
           <span className="truncate">
-            OpenCode {opencode?.version ?? (opencode?.installed ? '未连接' : '未安装')}
+            OpenCode{' '}
+            {opencode?.error === '正在检测 OpenCode'
+              ? '检测中'
+              : (opencode?.version ?? (opencode?.installed ? '未连接' : '未安装'))}
           </span>
         </div>
         <div className="px-2 text-[10px] leading-relaxed text-[var(--muted-2)]">
@@ -148,6 +162,8 @@ export default function App(): ReactNode {
   const goForward = useAppStore((state) => state.goForward)
   const refreshSkills = useAppStore((state) => state.refreshSkills)
   const refreshProjects = useAppStore((state) => state.refreshProjects)
+  const refreshOpencode = useAppStore((state) => state.refreshOpencode)
+  const refreshUsage = useAppStore((state) => state.refreshUsage)
   const lastHistoryNav = useRef(0)
   const navigateHistory = useCallback(
     (direction: 'back' | 'forward') => {
@@ -172,9 +188,17 @@ export default function App(): ReactNode {
     const offProjects = window.skilldeck.events.onProjectsChanged(() => {
       void refreshProjects()
     })
+    const offUsage = window.skilldeck.events.onUsageChanged(() => {
+      void refreshUsage()
+    })
+    const offOpencode = window.skilldeck.events.onOpencodeChanged(() => {
+      void refreshOpencode()
+    })
     return () => {
       offSkills()
       offProjects()
+      offUsage()
+      offOpencode()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -270,6 +294,11 @@ export default function App(): ReactNode {
           setView({ name: 'usage' })
           return
         }
+        if (!event.shiftKey && !event.altKey && event.key === '5') {
+          event.preventDefault()
+          setView({ name: 'data' })
+          return
+        }
         if (!event.shiftKey && !event.altKey && event.key === ',') {
           event.preventDefault()
           setView({ name: 'settings' })
@@ -320,6 +349,7 @@ export default function App(): ReactNode {
         {view.name === 'projects' ? <ProjectsPage /> : null}
         {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
         {view.name === 'usage' ? <UsagePage /> : null}
+        {view.name === 'data' ? <DataPage /> : null}
         {view.name === 'settings' ? <SettingsPage /> : null}
       </main>
       <ToastHost />

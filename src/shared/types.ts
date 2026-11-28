@@ -81,6 +81,149 @@ export interface UsageQuery {
   force?: boolean
 }
 
+export type UsageScanMode = 'initial' | 'incremental' | 'rebuild'
+export type UsageScanPhase = 'sessions' | 'parts' | 'messages' | 'aggregating' | 'done'
+
+export interface UsageScanProgress {
+  sourcePath?: string
+  mode: UsageScanMode
+  phase: UsageScanPhase
+  processedRows: number
+  totalRows: number
+  percent: number
+  etaMs?: number
+  startedAt: number
+  message?: string
+}
+
+export interface UsageScanState {
+  running: boolean
+  mode?: UsageScanMode
+  progress?: UsageScanProgress
+  startedAt?: number
+  lastFinishedAt?: number
+  lastError?: string
+}
+
+export interface UsageDbStatus {
+  available: boolean
+  reason?: UsageUnavailableReason
+  message?: string
+  sourcePath?: string
+  appDbPath: string
+  lastScanAt?: number
+  events: number
+  fileTouches: number
+  skills: number
+  pendingRows: number
+  sources: number
+  running: boolean
+  progress?: UsageScanProgress
+  error?: string
+}
+
+export type SkillBackupKind = 'manual' | 'auto' | 'pre-restore' | 'pre-delete'
+export type SkillBackupScope = 'global' | 'project'
+export type SkillBackupStatus = 'creating' | 'ready' | 'missing' | 'corrupt'
+
+export interface SkillBackupFileEntry {
+  path: string
+  size: number
+  sha256: string
+}
+
+export interface SkillBackupManifestSkill {
+  id: string
+  name: string
+  scope: SkillScope
+  source: string
+  flat: boolean
+  archivePath: string
+  fileCount: number
+  totalBytes: number
+  files: SkillBackupFileEntry[]
+}
+
+export interface SkillBackupManifest {
+  schemaVersion: 1
+  appVersion: string
+  createdAt: string
+  scope: SkillBackupScope
+  projectName?: string
+  skills: SkillBackupManifestSkill[]
+}
+
+export interface SkillBackupSummary {
+  id: string
+  createdAt: number
+  kind: SkillBackupKind
+  scope: SkillBackupScope
+  projectId?: string
+  note?: string
+  archivePath: string
+  archiveSize: number
+  skillCount: number
+  fileCount: number
+  totalBytes: number
+  status: SkillBackupStatus
+  manifest?: SkillBackupManifest
+}
+
+export interface SkillBackupCreateInput {
+  scope: SkillBackupScope
+  projectId?: string
+  includeCompat?: boolean
+  note?: string
+  kind?: SkillBackupKind
+}
+
+export interface SkillBackupRestoreInput {
+  backupId: string
+  target?: 'original' | 'global' | 'project'
+  projectId?: string
+  conflict?: 'skip' | 'overwrite' | 'rename'
+  dryRun?: boolean
+  confirm?: boolean
+}
+
+export interface SkillBackupRestoreItem {
+  skillId: string
+  name: string
+  targetPath: string
+  action: 'create' | 'overwrite' | 'skip' | 'rename'
+}
+
+export interface SkillBackupRestoreResult {
+  dryRun: boolean
+  backupId: string
+  targetPath: string
+  items: SkillBackupRestoreItem[]
+  added: number
+  overwritten: number
+  skipped: number
+  errors: string[]
+}
+
+export interface SkillBackupImportInput {
+  archivePath: string
+  note?: string
+}
+
+export interface DatabaseInfo {
+  path: string
+  size: number
+  walSize: number
+  pageCount: number
+  pageSize: number
+  freelistCount: number
+  schemaVersion: number
+  appVersion: string
+  lastScanAt?: number
+  lastBackupAt?: number
+  backups: Array<{ name: string; size: number; createdAt: number }>
+  tables: Array<{ name: string; rows: number }>
+}
+
 export interface UsageFileStats {
   path: string
   kind: 'file' | 'directory'

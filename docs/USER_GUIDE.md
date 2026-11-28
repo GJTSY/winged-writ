@@ -1,6 +1,6 @@
 # SkillDeck 使用指南
 
-SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.1.5。
+SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.2.0。
 
 > 安全边界：**扫描技能和用量统计不会调用模型**，只读本地技能目录、本机 OpenCode API 和 OpenCode 会话库；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
 
@@ -100,7 +100,7 @@ SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管
 
 ## 8. 用量统计
 
-侧边栏“用量统计”（`Ctrl+4`）读取本机 OpenCode 的 SQLite 会话库，展示：
+侧边栏“用量统计”（`Ctrl+4`）读取本机 OpenCode 的 SQLite 会话库，并把结果写入 SkillDeck 自己的本地数据库，展示：
 
 - **技能调用**：模型通过 `skill` 工具成功加载，或用户在提示词里 `@技能`；仅出现在可用列表不算调用。
 - **来源拆分**：模型加载 / 用户 @ 提及。
@@ -108,18 +108,33 @@ SkillDeck 是一个 Windows 桌面应用（Electron + React），用于统一管
 - **筛选**：全部 / 7 天 / 30 天 / 90 天；按项目过滤；按调用次数、文件数或最近使用排序。
 - **项目分布**：每个技能主要被哪些项目使用。
 
+首次打开会建立本地索引，界面显示扫描阶段、已处理行数、百分比和预计剩余时间；之后只按 `rowid` 增量扫描新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。扫描分页执行，窗口保持可操作；可以取消，下次从最后提交的位置继续。
+
 技能详情页的“用量”标签展示单个技能的总调用、来源、文件明细和最近使用时间；打开过用量统计后，技能卡片会显示累计调用次数徽标。
 
 数据来源与边界：
 
 - 默认读取 `~/.local/share/opencode/opencode.db`（可用 `OPENCODE_DB` 覆盖；也支持 channel 数据库）。
-- 以 SQLite 只读模式打开，不写 OpenCode 数据库，不修改技能文件，不上传数据。
+- OpenCode 数据库始终以 SQLite 只读模式打开；SkillDeck 只写自己的 `data/skilldeck.db`，不修改技能文件，不上传数据。
 - 只提取技能 ID、文件路径、时间、会话目录和项目；**不读取提示词正文或工具输出**。
 - fork 会话复制的同一 `call_id` 会去重。
 - 内置技能只有调用次数，没有文件明细。
 - 技能正文直接内嵌的文件内容不会产生文件级记录；只有实际工具访问才算。
 - OpenCode 升级导致表结构变化时，页面会显示“不支持”，不影响其他功能。
-- 设置页可关闭“允许读取 OpenCode 会话数据库”，默认开启。
+- 设置页可关闭“允许读取 OpenCode 会话数据库”，默认开启；数据管理页可清除本地用量历史。
+
+## 8.1 数据管理与技能备份
+
+侧边栏“数据管理”（`Ctrl+5`）展示本地数据库大小、WAL、表行数、用量索引状态和技能备份列表。
+
+技能备份：
+
+- **备份技能**：把全局或指定项目的文件技能打包到 `%APPDATA%\SkillDeck\backups\skills`；不含 OpenCode 内置技能。
+- **导出备份**：把归档另存为 `.zip`。
+- **导入备份**：选择外部 zip，先进入备份仓库，不直接写技能目录。
+- **恢复备份**：恢复到全局或项目 `.opencode/skills`；支持跳过、覆盖或重命名。
+- 覆盖前自动创建“恢复前”备份；删除技能前自动创建“删除前”备份。
+- 恢复前可先“预览”，只显示将新增/覆盖/跳过的技能，不写文件。
 
 ## 9. API / CLI / MCP
 
@@ -150,19 +165,28 @@ skilldeck intro detect [project] [--save]
 skilldeck preview [project]                # 查看配置 diff
 skilldeck sync [project]
 skilldeck verify [project] [--deep] [--model <模型>]
-skilldeck usage [--days 30] [--project <idOrPath>] [--skill <id>] [--json]
+skilldeck usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebuild] [--json]
+skilldeck usage-status [--json]
+skilldeck backup create [--scope global|project] [--project <idOrPath>] [--include-compat]
+skilldeck backup list [--json]
+skilldeck backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
+skilldeck backup export <id> <path>
+skilldeck backup import <path>
+skilldeck db info|backup|check|vacuum|clear-usage
 skilldeck doctor                           # 环境诊断
 skilldeck mcp                              # 启动 MCP stdio 服务器
 ```
 
-MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`；项目类 `list_projects` / `get_project` / `create_project` / `import_project` / `update_project_settings` / `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；激活类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills`；用量类 `get_skill_usage`。破坏性操作（删除/移入回收站）需要用户明确确认。
+MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`；项目类 `list_projects` / `get_project` / `create_project` / `import_project` / `update_project_settings` / `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；激活类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills`；用量与数据类 `get_skill_usage` / `get_usage_status` / `scan_usage` / `get_database_info` / `list_skill_backups` / `create_skill_backup` / `restore_skill_backup` / `export_skill_backup` / `import_skill_backup` / `delete_skill_backup`。破坏性操作（删除/移入回收站/恢复覆盖）需要用户明确确认。
 
 ## 10. 备份与恢复
 
 - 每次修改技能文件、创建/覆盖技能文件或写入 OpenCode 配置前，都会把原文件备份到数据目录的 `backups/`。
 - “设置 → 数据与备份”可配置“备份保留天数”（默认 14）和“每个文件最大版本数”（默认 30），点“清理过期备份”按策略清理；也可“打开数据目录”手动查看。
+- “数据管理 → 技能备份”提供整技能归档：备份技能、导出 zip、导入 zip、恢复到全局/项目技能目录；覆盖前会自动创建恢复前备份。
+- “数据管理 → 数据库维护”可备份 `skilldeck.db`、快速检查、VACUUM；数据库备份在 `backups/db`。
 - 删除文件/技能走 `trash/`，不是直接永久删除。
-- 需要恢复时，从 `backups/` 或 `trash/` 找到对应文件复制回原路径，然后在应用里“重新扫描”刷新状态。
+- 需要恢复单个文件时，从 `backups/` 或 `trash/` 找到对应文件复制回原路径，然后在应用里“重新扫描”刷新状态。
 
 ## 11. 故障排查
 
@@ -170,7 +194,9 @@ MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `update_skil
 - **技能仍可见**：先用“策略检查”看是否有全局 policy 覆盖或项目其它配置里的 `allow`；再用“深度验证”看模型真实列表。也可能是 OpenCode 尚未重载配置。
 - **技能没有被模型列出**：检查 description 是否为空或过于宽泛、`autoinvoke` 是否被关闭，以及技能是否处于“未注册 / 被覆盖”状态。
 - **介绍显示不完整 / 有校验提示**：项目页会提示 `intro.json` 的校验问题；按 `docs/INTRO_FORMAT.md` 修正字段（尤其 `name` 非空、枚举取值、数组元素必填字段）。
-- **用量统计显示“不可用”**：确认 OpenCode 至少运行过一次并生成了会话库；设置页“用量统计 → 检查数据源”会显示识别到的路径。若提示“不支持”，通常是 OpenCode 升级改了内部表结构，可先用 `skilldeck usage --json` 确认。
+- **用量统计显示“不可用”**：确认 OpenCode 至少运行过一次并生成了会话库；设置页“用量统计 → 检查数据源”会显示识别到的路径。若提示“不支持”，通常是 OpenCode 升级改了内部表结构，可先用 `skilldeck usage --json` 确认；也可以到“数据管理 → 用量索引”点“重建索引”。
+- **技能备份恢复失败**：先点“预览”确认目标目录和冲突策略；覆盖已有技能会自动创建恢复前备份。恢复只写 OpenCode 技能目录，不会修改项目配置或 `intro.json`。
+- **数据库异常**：在“数据管理 → 数据库维护”先备份数据库，再点“检查”。需要压缩空间时用 VACUUM；不要直接删除 `data/skilldeck.db`，否则会丢失本地用量索引和备份索引（技能文件仍在原目录）。
 - **API 连不上**：确认 API 已启用，查看“实际监听”地址；请求 `/api/v1/*` 必须带 `Authorization: Bearer <token>`，且不能带 `Origin` 头。轮换 token 后旧 token 立即失效。
 - **配置写入失败 / 解析错误**：目标 `opencode.json(c)` 若格式有误会报解析失败并给出偏移；先修正 JSON/JSONC 再重试同步。可用“预览 diff”确认改动内容。
 - **路径丢失**：项目源码目录被移动或删除。更新项目路径或移除注册信息；从列表移除不会删除源码。
@@ -188,5 +214,6 @@ MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `update_skil
 | 重新扫描技能 | `F5` 或 `Ctrl+R`（不会整页重载） |
 | 技能矩阵 / 项目 / 设置 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` |
 | 用量统计 | `Ctrl+4` |
+| 数据管理 | `Ctrl+5` |
 | 打开设置 | `Ctrl+,` |
 | 关闭详情 / 返回技能矩阵 | `Esc` |

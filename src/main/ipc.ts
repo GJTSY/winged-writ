@@ -30,26 +30,40 @@ import {
 import { getProject, removeProject } from '../core/projects.js'
 import {
   applyProjectTypePreset,
+  backupDatabase,
+  checkDatabase,
+  clearUsageHistory,
   createProjectAndPreset,
+  createSkillBackup,
+  deleteSkillBackup,
+  exportSkillBackup,
   getBootstrap,
+  getDatabaseInfo,
   getProjectIntroData,
   getProjectOverview,
+  getSkillBackup,
   getSkillUsage,
   getUsageDbInfo,
   getUsageOverview,
+  getUsageStatus,
   importProjectAndPreset,
+  importSkillBackup,
   listProjects,
+  listSkillBackups,
   refreshUsage,
+  restoreSkillBackup,
   scanAllSkills,
   scanProjectSkills,
   setProjectActiveSkills,
   setProjectIntro,
   setProjectSettings,
   syncProject,
+  vacuumDatabase,
   previewProject,
   verifyProject,
   touchProjectById
 } from '../core/services.js'
+import { cancelUsageScan, getUsageScanState, startUsageScan } from './usage-service.js'
 import { detectProjectIntro, validateIntro } from '../core/intro.js'
 import { toApiError } from '../core/errors.js'
 import { installCli, installMcp } from './cli-install.js'
@@ -228,10 +242,58 @@ export function registerIpc(): void {
   handle(IPC.usageOverview, (query?: UsageQuery) => getUsageOverview(query ?? {}))
   handle(IPC.usageSkill, (skillId: string, query?: UsageQuery) => getSkillUsage(skillId, query ?? {}))
   handle(IPC.usageRefresh, () => refreshUsage())
+  handle(IPC.usageScan, (options?: { force?: boolean; rebuild?: boolean; dbPath?: string }) =>
+    startUsageScan(options ?? {})
+  )
+  handle(IPC.usageStatus, async () => {
+    const persisted = await getUsageStatus()
+    const current = getUsageScanState()
+    return {
+      ...persisted,
+      running: current.running,
+      progress: current.progress,
+      error: persisted.error ?? current.lastError
+    }
+  })
+  handle(IPC.usageCancel, () => cancelUsageScan())
   handle(IPC.usageOpenDataDir, async () => {
     const info = await getUsageDbInfo()
     if (!info.path) throw new Error(`未找到 OpenCode 会话数据库（${info.dataDir}）`)
     const result = await shell.openPath(path.dirname(info.path))
     if (result) throw new Error(result)
+  })
+
+  handle(IPC.dataInfo, () => getDatabaseInfo())
+  handle(IPC.dataBackup, () => backupDatabase())
+  handle(IPC.dataCheck, () => checkDatabase())
+  handle(IPC.dataVacuum, () => vacuumDatabase())
+  handle(IPC.dataClearUsage, () => clearUsageHistory())
+  handle(IPC.dataChooseBackupFile, async () => {
+    const result = await dialog.showOpenDialog({
+      title: '选择技能备份',
+      filters: [{ name: 'SkillDeck 技能备份', extensions: ['zip'] }],
+      properties: ['openFile']
+    })
+    return result.canceled ? null : result.filePaths[0] ?? null
+  })
+  handle(IPC.dataChooseExportPath, async (defaultName?: string) => {
+    const result = await dialog.showSaveDialog({
+      title: '导出技能备份',
+      defaultPath: defaultName,
+      filters: [{ name: 'SkillDeck 技能备份', extensions: ['zip'] }]
+    })
+    return result.canceled ? null : result.filePath ?? null
+  })
+
+  handle(IPC.skillBackups, () => listSkillBackups())
+  handle(IPC.skillBackupCreate, (input) => createSkillBackup(input))
+  handle(IPC.skillBackupGet, (id: string) => getSkillBackup(id))
+  handle(IPC.skillBackupImport, (input) => importSkillBackup(input))
+  handle(IPC.skillBackupExport, (id: string, targetPath: string) => exportSkillBackup(id, targetPath))
+  handle(IPC.skillBackupDelete, (id: string) => deleteSkillBackup(id))
+  handle(IPC.skillBackupRestore, async (input) => {
+    const result = await restoreSkillBackup(input)
+    if (!result.dryRun) requestWatcherRefresh()
+    return result
   })
 }

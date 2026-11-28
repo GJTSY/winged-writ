@@ -1,6 +1,6 @@
 {
   "name": "skilldeck",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "SkillDeck - OpenCode skill and project manager for Windows",
   "type": "module",
   "main": "./out/main/index.js",
@@ -33,6 +33,7 @@
     "chokidar": "^6.0.0",
     "commander": "^15.1.0",
     "diff": "^9.0.0",
+    "fflate": "^0.8.3",
     "hono": "^4.13.23",
     "jsonc-parser": "^3.3.1",
     "lucide-react": "^1.82.0",

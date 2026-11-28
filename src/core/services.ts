@@ -14,9 +14,10 @@ import type {
   UsageQuery
 } from '../shared/types.js'
 import { loadAppConfig } from './config.js'
-import { getOpencodeStatus } from './opencode.js'
+import { getCachedOpencodeStatus } from './opencode.js'
 import { APP_DATA_DIR } from './paths.js'
-import { scanSkills } from './scanner.js'
+import { discoverSources, scanSkills } from './scanner.js'
+import { readSkillCache } from './skill-cache.js'
 import { APP_VERSION } from '../shared/version.js'
 import {
   createProject,
@@ -40,12 +41,17 @@ import {
   readProjectIntro,
   writeProjectIntro
 } from './intro.js'
+import { findOpencodeDb } from './opencode-usage.js'
 import {
-  clearUsageCache,
-  findOpencodeDb,
-  getSkillUsage as readSkillUsage,
-  getUsageOverview as readUsageOverview
-} from './opencode-usage.js'
+  clearUsageDb,
+  getSkillUsageFromDb,
+  getUsageDbStatus,
+  getUsageOverviewFromDb,
+  rebuildUsageDb,
+  syncUsageDb,
+  type UsageSyncOptions,
+  type UsageSyncResult
+} from './usage-db.js'
 
 const PRESET_PATTERN =
   /assignment|delivery|exam|docx|pdf|ppt|report|homework|coursework|作业|实验|报告|交付|展板|课程|竞赛|文创/i
@@ -99,11 +105,21 @@ export async function scanProjectSkills(projectIdOrPath: string): Promise<{
 }
 
 export async function getBootstrap(): Promise<AppBootstrap> {
-  const [config, projects, scan, opencode] = await Promise.all([
+  const cachedSkills = await readSkillCache()
+  const scan = cachedSkills.length
+    ? {
+        skills: cachedSkills,
+        sources: await discoverSources({ includeBuiltins: true }),
+        registered: [],
+        scannedAt: new Date().toISOString()
+      }
+    : await scanSkills({ includeBuiltins: true, queryOpencode: false })
+  const [config, projects, cachedOpencode] = await Promise.all([
     loadAppConfig(),
     listProjects(),
-    scanSkills({ includeBuiltins: true, queryOpencode: true }),
-    getOpencodeStatus()
+    // Do not spawn the OpenCode CLI on the startup critical path. Builtins are
+    // refreshed in the background and arrive through the skills-changed event.
+    getCachedOpencodeStatus()
   ])
   return {
     appVersion: process.env.SKILLDECK_VERSION || APP_VERSION,
@@ -111,7 +127,11 @@ export async function getBootstrap(): Promise<AppBootstrap> {
     projects,
     skills: withActiveProjects(scan.skills, projects),
     sources: scan.sources,
-    opencode,
+    opencode: cachedOpencode ?? {
+      installed: false,
+      serviceRunning: false,
+      error: '正在检测 OpenCode'
+    },
     dataDir: APP_DATA_DIR
   }
 }
@@ -262,7 +282,7 @@ export async function touchProjectById(idOrPath: string): Promise<void> {
 
 export async function getUsageOverview(query: UsageQuery = {}): Promise<UsageOverview> {
   const config = await loadAppConfig()
-  return readUsageOverview(query, { enabled: config.usage.enabled })
+  return getUsageOverviewFromDb(query, { enabled: config.usage.enabled })
 }
 
 export async function getSkillUsage(
@@ -270,12 +290,42 @@ export async function getSkillUsage(
   query: UsageQuery = {}
 ): Promise<SkillUsageResult> {
   const config = await loadAppConfig()
-  return readSkillUsage(skillId, query, { enabled: config.usage.enabled })
+  return getSkillUsageFromDb(skillId, query, { enabled: config.usage.enabled })
 }
 
 export async function refreshUsage(): Promise<UsageOverview> {
-  clearUsageCache()
+  const config = await loadAppConfig()
+  if (!config.usage.enabled) return getUsageOverview({ force: true })
+  await syncUsageDb({ force: true })
   return getUsageOverview({ force: true })
+}
+
+export async function scanUsage(options: UsageSyncOptions = {}): Promise<UsageSyncResult> {
+  const config = await loadAppConfig()
+  if (!config.usage.enabled) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: '用量统计已在设置中关闭',
+      events: 0,
+      fileTouches: 0,
+      processedRows: 0,
+      durationMs: 0
+    }
+  }
+  return syncUsageDb(options)
+}
+
+export async function rebuildUsage(options: Omit<UsageSyncOptions, 'rebuild'> = {}): Promise<UsageSyncResult> {
+  return rebuildUsageDb(options)
+}
+
+export async function getUsageStatus() {
+  return getUsageDbStatus()
+}
+
+export async function clearUsageHistory(): Promise<void> {
+  await clearUsageDb()
 }
 
 export async function getUsageDbInfo() {
@@ -283,3 +333,22 @@ export async function getUsageDbInfo() {
 }
 
 export { getProject, getProjectSummary, listProjects, updateProject }
+
+export {
+  createSkillBackup,
+  listSkillBackups,
+  getSkillBackup,
+  exportSkillBackup,
+  deleteSkillBackup,
+  importSkillBackup,
+  restoreSkillBackup,
+  latestSkillBackupAt
+} from './skill-backup.js'
+
+export {
+  getDatabaseInfo,
+  backupDatabase,
+  checkDatabase,
+  vacuumDatabase,
+  listDatabaseBackups
+} from './database-info.js'

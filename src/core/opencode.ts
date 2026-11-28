@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { OpencodeStatus } from '../shared/types.js'
+import { getAppDb } from './db.js'
 import { pathExists } from './fs-utils.js'
 
 const execFileAsync = promisify(execFile)
@@ -171,6 +172,7 @@ export async function getOpencodeStatus(force = false): Promise<OpencodeStatus> 
       error: '未找到 opencode 可执行文件'
     }
     statusCache = { value: status, at: Date.now() }
+    await cacheOpencodeStatus(status)
     return status
   }
 
@@ -202,7 +204,33 @@ export async function getOpencodeStatus(force = false): Promise<OpencodeStatus> 
     error: serviceRunning ? undefined : serviceError
   }
   statusCache = { value: status, at: Date.now() }
+  await cacheOpencodeStatus(status)
   return status
+}
+
+async function cacheOpencodeStatus(status: OpencodeStatus): Promise<void> {
+  try {
+    const db = await getAppDb()
+    db.prepare(
+      `INSERT INTO meta (key, value, updated_at) VALUES ('opencode.status', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(status), Date.now())
+  } catch {
+    // Status caching is best effort.
+  }
+}
+
+export async function getCachedOpencodeStatus(): Promise<OpencodeStatus | null> {
+  try {
+    const db = await getAppDb()
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'opencode.status'").get() as
+      | { value?: string }
+      | undefined
+    if (!row?.value) return null
+    return JSON.parse(row.value) as OpencodeStatus
+  } catch {
+    return null
+  }
 }
 
 export async function listRegisteredSkills(projectPath: string): Promise<RegisteredSkill[]> {

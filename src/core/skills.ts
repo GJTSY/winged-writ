@@ -19,6 +19,7 @@ import {
 } from './fs-utils.js'
 import { getOpencodeConfigDir, isSubPath, toPosix } from './paths.js'
 import { scanSkills, type ScanOptions } from './scanner.js'
+import { createSkillBackup } from './skill-backup.js'
 
 export interface SkillMutationOptions extends ScanOptions {}
 
@@ -257,6 +258,17 @@ export async function trashSkill(
   options: SkillMutationOptions = {}
 ): Promise<{ trashPath: string }> {
   const skill = await resolveSkill(key, options)
+  try {
+    await createSkillBackup({
+      scope: options.projectPath ? 'project' : 'global',
+      projectId: options.projectPath,
+      includeCompat: true,
+      kind: 'pre-delete',
+      note: `删除技能 ${skill.id} 前自动备份`
+    })
+  } catch {
+    // A backup failure must not block moving the skill to trash.
+  }
   const target = skill.flat ? skill.skillFilePath : path.dirname(skill.skillFilePath)
   const trashPath = await moveToTrash(target, `skills/${skill.sourceId}-${skill.id}`)
   return { trashPath }

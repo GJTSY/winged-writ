@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
+  Archive,
   BarChart3,
   Cable,
   CheckCircle2,
@@ -15,7 +16,7 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react'
-import type { AppConfig, DiagnosticsInfo, OpencodeStatus, UsageOverview } from '../../../shared/types'
+import type { AppConfig, DiagnosticsInfo, OpencodeStatus, UsageDbStatus } from '../../../shared/types'
 import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, Field, SectionTitle, Stat } from '../components/ui'
@@ -25,6 +26,7 @@ export function SettingsPage(): ReactNode {
   const config = useAppStore((state) => state.config)
   const setConfig = useAppStore((state) => state.setConfig)
   const sources = useAppStore((state) => state.sources)
+  const setView = useAppStore((state) => state.setView)
   const notify = useAppStore((state) => state.notify)
   const [form, setForm] = useState<AppConfig | null>(config)
   const [opencode, setOpencode] = useState<OpencodeStatus | null>(null)
@@ -36,7 +38,7 @@ export function SettingsPage(): ReactNode {
   const [cliPath, setCliPath] = useState('')
   const [mcpConfigPath, setMcpConfigPath] = useState('')
   const [cleaning, setCleaning] = useState(false)
-  const [usageStatus, setUsageStatus] = useState<UsageOverview | null>(null)
+  const [usageStatus, setUsageStatus] = useState<UsageDbStatus | null>(null)
   const [checkingUsage, setCheckingUsage] = useState(false)
 
   useEffect(() => {
@@ -150,7 +152,7 @@ export function SettingsPage(): ReactNode {
   const checkUsage = async () => {
     setCheckingUsage(true)
     try {
-      setUsageStatus(await window.skilldeck.usage.overview())
+      setUsageStatus(await window.skilldeck.usage.status())
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -466,6 +468,9 @@ export function SettingsPage(): ReactNode {
               <Button size="sm" variant="ghost" onClick={() => void window.skilldeck.app.openDataDir()}>
                 <FolderOpen /> 打开数据目录
               </Button>
+              <Button size="sm" variant="ghost" onClick={() => setView({ name: 'data' })}>
+                <Archive /> 管理技能备份
+              </Button>
               <Button size="sm" variant="ghost" loading={cleaning} onClick={() => void cleanup()}>
                 <Trash2 /> 清理过期备份
               </Button>
@@ -513,12 +518,13 @@ export function SettingsPage(): ReactNode {
                 {usageStatus.available ? (
                   <>
                     <div>
-                      状态：<span className="text-[var(--green)]">可用</span> · 已记录 {usageStatus.totals.calls} 次调用
+                      状态：<span className="text-[var(--green)]">可用</span> · 已记录 {usageStatus.events} 次调用 · {usageStatus.fileTouches} 次文件访问
                     </div>
-                    <div className="mono mt-1 break-all">{usageStatus.dbPath}</div>
+                    <div className="mono mt-1 break-all">{usageStatus.sourcePath}</div>
+                    <div className="mt-1">扫描于 {formatDate(usageStatus.lastScanAt)}</div>
                   </>
                 ) : (
-                  <div className="text-[var(--amber)]">{usageStatus.message ?? '不可用'}</div>
+                  <div className="text-[var(--amber)]">{usageStatus.message ?? '尚未建立用量索引'}</div>
                 )}
               </div>
             ) : null}

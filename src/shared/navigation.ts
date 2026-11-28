@@ -4,6 +4,7 @@ export type View =
   | { name: 'projects' }
   | { name: 'project'; id: string }
   | { name: 'usage' }
+  | { name: 'data' }
   | { name: 'settings' }
 
 export interface HistoryState {

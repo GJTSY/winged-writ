@@ -11,18 +11,33 @@ import {
   updateSkillMeta
 } from '../core/skills.js'
 import {
+  applyProjectTypePreset,
+  backupDatabase,
+  checkDatabase,
+  clearUsageHistory,
   createProjectAndPreset,
+  createSkillBackup,
+  deleteSkillBackup,
+  exportSkillBackup,
+  getDatabaseInfo,
   getProjectIntroData,
   getProjectOverview,
+  getSkillBackup,
   getSkillUsage,
   getUsageDbInfo,
   getUsageOverview,
+  getUsageStatus,
   importProjectAndPreset,
+  importSkillBackup,
+  listSkillBackups,
   previewProject,
+  restoreSkillBackup,
+  scanUsage,
   setProjectActiveSkills,
   setProjectIntro,
   setProjectSettings,
   syncProject,
+  vacuumDatabase,
   verifyProject
 } from '../core/services.js'
 import { removeProject } from '../core/projects.js'
@@ -532,16 +547,46 @@ program
 
 program
   .command('usage')
-  .description('查看技能调用次数与文件访问统计（只读 OpenCode 会话库）')
+  .description('查看技能调用次数与文件访问统计（只读 OpenCode 会话库，本地增量索引）')
   .option('--days <days>', '统计最近 N 天，0 表示全部', '0')
   .option('--project <idOrPath>', '只看某个项目')
   .option('--skill <id>', '只看某个技能 ID')
   .option('--db <path>', '指定 OpenCode 会话数据库路径')
+  .option('--refresh', '先增量扫描 OpenCode 会话库')
+  .option('--rebuild', '清空并重建用量索引')
   .option('--json', '输出 JSON')
   .action(
-    async (options: { days?: string; project?: string; skill?: string; db?: string; json?: boolean }) => {
+    async (options: {
+      days?: string
+      project?: string
+      skill?: string
+      db?: string
+      refresh?: boolean
+      rebuild?: boolean
+      json?: boolean
+    }) => {
       const days = Math.max(0, Number(options.days ?? 0) || 0)
       const project = options.project ? await resolveProjectArg(options.project) : undefined
+      if (options.refresh || options.rebuild) {
+        const result = await scanUsage({
+          dbPath: options.db,
+          force: true,
+          rebuild: options.rebuild,
+          onProgress: (progress) => {
+            if (!options.json && process.stderr.isTTY) {
+              process.stderr.write(
+                `\r扫描 ${progress.phase} ${progress.percent}% (${progress.processedRows}/${progress.totalRows})`
+              )
+            }
+          }
+        })
+        if (!options.json && process.stderr.isTTY) process.stderr.write('\n')
+        if (!result.ok && !result.skipped) {
+          console.error(result.reason ?? '用量扫描失败')
+          process.exitCode = 1
+          return
+        }
+      }
       if (options.skill) {
         const result = await getSkillUsage(options.skill, {
           days,
@@ -557,6 +602,183 @@ program
       else printUsageOverview(overview)
     }
   )
+
+program
+  .command('usage-status')
+  .description('查看用量索引状态')
+  .option('--json', '输出 JSON')
+  .action(async (options: { json?: boolean }) => {
+    const status = await getUsageStatus()
+    if (options.json) printJson(status)
+    else console.log(JSON.stringify(status, null, 2))
+  })
+
+const backup = program.command('backup').description('技能备份与恢复')
+
+backup
+  .command('create')
+  .description('创建技能备份')
+  .option('--scope <scope>', 'global 或 project', 'global')
+  .option('--project <idOrPath>', '项目备份时的项目')
+  .option('--include-compat', '同时备份兼容目录')
+  .option('--note <text>', '备注')
+  .option('--json', '输出 JSON')
+  .action(
+    async (options: {
+      scope?: string
+      project?: string
+      includeCompat?: boolean
+      note?: string
+      json?: boolean
+    }) => {
+      const scope = options.scope === 'project' ? 'project' : 'global'
+      const project = options.project ? await resolveProjectArg(options.project) : undefined
+      if (scope === 'project' && !project) throw new Error('项目备份需要 --project')
+      const summary = await createSkillBackup({
+        scope,
+        projectId: project?.id,
+        includeCompat: Boolean(options.includeCompat),
+        note: options.note
+      })
+      if (options.json) printJson(summary)
+      else console.log(`已创建备份 ${summary.id}：${summary.skillCount} 个技能，${summary.archiveSize} 字节`)
+    }
+  )
+
+backup
+  .command('list')
+  .description('列出技能备份')
+  .option('--json', '输出 JSON')
+  .action(async (options: { json?: boolean }) => {
+    const items = await listSkillBackups()
+    if (options.json) {
+      printJson(items)
+      return
+    }
+    for (const item of items) {
+      console.log(
+        `${item.id}  ${new Date(item.createdAt).toLocaleString('zh-CN')}  ${item.scope}  ${item.skillCount} skills  ${item.archiveSize} bytes`
+      )
+    }
+    if (!items.length) console.log('还没有技能备份')
+  })
+
+backup
+  .command('restore <id>')
+  .description('恢复技能备份到 OpenCode 技能目录')
+  .option('--target <target>', 'original、global 或 project', 'original')
+  .option('--project <idOrPath>', '项目备份恢复目标')
+  .option('--conflict <mode>', 'skip、overwrite 或 rename', 'skip')
+  .option('--dry-run', '只预览，不写入')
+  .option('--yes', '确认执行')
+  .option('--json', '输出 JSON')
+  .action(
+    async (
+      id: string,
+      options: {
+        target?: string
+        project?: string
+        conflict?: string
+        dryRun?: boolean
+        yes?: boolean
+        json?: boolean
+      }
+    ) => {
+      const restore = await getSkillBackup(id)
+      if (!restore) throw new Error('备份不存在')
+      const project = options.project ? await resolveProjectArg(options.project) : undefined
+      const result = await restoreSkillBackup({
+        backupId: id,
+        target: (options.target as 'original' | 'global' | 'project') ?? 'original',
+        projectId: project?.id ?? restore.projectId,
+        conflict: (options.conflict as 'skip' | 'overwrite' | 'rename') ?? 'skip',
+        dryRun: Boolean(options.dryRun),
+        confirm: Boolean(options.yes)
+      })
+      if (options.json) printJson(result)
+      else {
+        console.log(`目标：${result.targetPath}`)
+        for (const item of result.items) console.log(`${item.action.padEnd(10)} ${item.skillId}`)
+        console.log(`新增 ${result.added}，覆盖 ${result.overwritten}，跳过 ${result.skipped}`)
+      }
+    }
+  )
+
+backup
+  .command('export <id> <path>')
+  .description('导出技能备份为 zip')
+  .action(async (id: string, target: string) => {
+    console.log(await exportSkillBackup(id, target))
+  })
+
+backup
+  .command('import <path>')
+  .description('导入技能备份 zip 到备份仓库')
+  .option('--note <text>', '备注')
+  .option('--json', '输出 JSON')
+  .action(async (file: string, options: { note?: string; json?: boolean }) => {
+    const summary = await importSkillBackup({ archivePath: file, note: options.note })
+    if (options.json) printJson(summary)
+    else console.log(`已导入 ${summary.id}：${summary.skillCount} 个技能`)
+  })
+
+backup
+  .command('delete <id>')
+  .description('删除技能备份（移动到回收站）')
+  .option('--yes', '确认执行')
+  .action(async (id: string, options: { yes?: boolean }) => {
+    if (!options.yes) throw new Error('删除备份需要 --yes')
+    await deleteSkillBackup(id)
+    console.log(`已删除 ${id}`)
+  })
+
+const db = program.command('db').description('本地数据库管理')
+
+db.command('info')
+  .description('查看数据库信息')
+  .option('--json', '输出 JSON')
+  .action(async (options: { json?: boolean }) => {
+    const info = await getDatabaseInfo()
+    if (options.json) printJson(info)
+    else console.log(JSON.stringify(info, null, 2))
+  })
+
+db.command('backup')
+  .description('备份本地数据库')
+  .option('--json', '输出 JSON')
+  .action(async (options: { json?: boolean }) => {
+    const result = await backupDatabase()
+    if (options.json) printJson(result)
+    else console.log(result.path)
+  })
+
+db.command('check')
+  .description('快速检查数据库')
+  .option('--json', '输出 JSON')
+  .action(async (options: { json?: boolean }) => {
+    const result = await checkDatabase()
+    if (options.json) printJson(result)
+    else console.log(result.ok ? 'ok' : result.messages.join('\n'))
+    if (!result.ok) process.exitCode = 1
+  })
+
+db.command('vacuum')
+  .description('压缩数据库')
+  .option('--json', '输出 JSON')
+  .action(async (options: { json?: boolean }) => {
+    const result = await vacuumDatabase()
+    if (options.json) printJson(result)
+    else console.log(`${result.before} -> ${result.after}`)
+  })
+
+db.command('clear-usage')
+  .description('清除本地用量历史（不影响 OpenCode 会话库）')
+  .option('--yes', '确认执行')
+  .action(async (options: { yes?: boolean }) => {
+    if (!options.yes) throw new Error('清除用量历史需要 --yes')
+    await clearUsageHistory()
+    console.log('已清除本地用量历史')
+  })
 
 program
   .command('doctor')

@@ -5,6 +5,7 @@ import type {
   AppConfig,
   CreateProjectInput,
   CreateSkillInput,
+  DatabaseInfo,
   DiagnosticsInfo,
   ImportProjectInput,
   IntroValidationResult,
@@ -14,12 +15,19 @@ import type {
   ProjectOverview,
   ProjectSummary,
   SetActiveSkillsInput,
+  SkillBackupCreateInput,
+  SkillBackupImportInput,
+  SkillBackupRestoreInput,
+  SkillBackupRestoreResult,
+  SkillBackupSummary,
   SkillDetail,
   SkillSummary,
   SkillUsageResult,
   UpdateSkillMetaInput,
+  UsageDbStatus,
   UsageOverview,
-  UsageQuery
+  UsageQuery,
+  UsageScanState
 } from '../shared/types.js'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -35,6 +43,12 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 
 function subscribe(channel: string, callback: () => void): () => void {
   const listener = () => callback()
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+function subscribePayload<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: unknown, payload: T) => callback(payload)
   ipcRenderer.on(channel, listener)
   return () => ipcRenderer.removeListener(channel, listener)
 }
@@ -112,14 +126,41 @@ const api: SkilldeckApi = {
     skill: (skillId: string, query?: UsageQuery) =>
       invoke<SkillUsageResult>(IPC.usageSkill, skillId, query),
     refresh: () => invoke<UsageOverview>(IPC.usageRefresh),
+    scan: (options?: { force?: boolean; rebuild?: boolean; dbPath?: string }) =>
+      invoke<UsageScanState>(IPC.usageScan, options),
+    status: () => invoke<UsageDbStatus>(IPC.usageStatus),
+    cancel: () => invoke<void>(IPC.usageCancel),
     openDataDir: () => invoke<void>(IPC.usageOpenDataDir)
+  },
+  data: {
+    info: () => invoke<DatabaseInfo>(IPC.dataInfo),
+    backupDatabase: () => invoke<{ path: string; size: number }>(IPC.dataBackup),
+    check: () => invoke<{ ok: boolean; messages: string[] }>(IPC.dataCheck),
+    vacuum: () => invoke<{ before: number; after: number }>(IPC.dataVacuum),
+    clearUsage: () => invoke<void>(IPC.dataClearUsage),
+    listSkillBackups: () => invoke<SkillBackupSummary[]>(IPC.skillBackups),
+    createSkillBackup: (input: SkillBackupCreateInput) =>
+      invoke<SkillBackupSummary>(IPC.skillBackupCreate, input),
+    getSkillBackup: (id: string) => invoke<SkillBackupSummary | null>(IPC.skillBackupGet, id),
+    importSkillBackup: (input: SkillBackupImportInput) =>
+      invoke<SkillBackupSummary>(IPC.skillBackupImport, input),
+    exportSkillBackup: (id: string, targetPath: string) =>
+      invoke<string>(IPC.skillBackupExport, id, targetPath),
+    deleteSkillBackup: (id: string) => invoke<void>(IPC.skillBackupDelete, id),
+    restoreSkillBackup: (input: SkillBackupRestoreInput) =>
+      invoke<SkillBackupRestoreResult>(IPC.skillBackupRestore, input),
+    chooseBackupFile: () => invoke<string | null>(IPC.dataChooseBackupFile),
+    chooseExportPath: (defaultName?: string) =>
+      invoke<string | null>(IPC.dataChooseExportPath, defaultName)
   },
   events: {
     onSkillsChanged: (callback: () => void) => subscribe(IPC.eventSkillsChanged, callback),
     onProjectsChanged: (callback: () => void) => subscribe(IPC.eventProjectsChanged, callback),
     onOpencodeChanged: (callback: () => void) => subscribe(IPC.eventOpencodeChanged, callback),
     onNavigateBack: (callback: () => void) => subscribe(IPC.eventNavigateBack, callback),
-    onNavigateForward: (callback: () => void) => subscribe(IPC.eventNavigateForward, callback)
+    onNavigateForward: (callback: () => void) => subscribe(IPC.eventNavigateForward, callback),
+    onUsageChanged: (callback: () => void) => subscribe(IPC.eventUsageChanged, callback),
+    onUsageProgress: (callback) => subscribePayload(IPC.eventUsageProgress, callback)
   }
 }
 

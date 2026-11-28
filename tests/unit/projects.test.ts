@@ -23,6 +23,8 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  const db = await import('../../src/core/db')
+  db.closeAppDb()
   await fs.rm(root, { recursive: true, force: true })
 })
 

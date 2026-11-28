@@ -6,12 +6,14 @@
 
 ## 项目现状
 
-当前是 **v0.1.5**，已经完成并在 Windows 11 上实测：
+当前是 **v0.2.0**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.4.2 + Node.js 24
 - 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
 - 技能矩阵、独立详情页、提示词/代码工具编辑、备份/回收站
 - 技能用量统计：调用次数、按文件的读取/搜索/脚本访问
+- 本地 SQLite 索引：用量增量扫描、启动缓存、数据管理页
+- 技能备份：全局/项目归档、导入、导出、恢复到 OpenCode 技能目录
 - 项目创建/导入、项目介绍、按项目类型预设激活
 - 写入项目 OpenCode `skill.use` policies，支持预览 diff
 - 静态策略检查 + 免费模型深度验证
@@ -20,7 +22,7 @@
 
 尚未包含：
 
-- 技能 zip 导入/导出、技能市场、拖拽排序、云同步
+- 技能市场、拖拽排序、云同步
 - 非 Windows 平台的正式测试
 - 代码签名（安装包未签名）
 
@@ -118,7 +120,7 @@ Electron main
   ├─ core: 技能扫描 / 编辑 / 备份
   ├─ core: 项目 / 介绍 / 激活同步
   ├─ core: OpenCode 配置合并与验证
-  ├─ core: 技能用量统计（只读 OpenCode 会话库）
+  ├─ core: 技能用量统计（只读 OpenCode 会话库 + 本地增量索引）
   └─ REST API (127.0.0.1)
         │ 同一套 core
 CLI (skilldeck) + MCP (skilldeck mcp)
@@ -207,15 +209,17 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 
 如果 OpenCode 服务未运行，文件技能仍可扫描；内置技能可能缺失，界面会显示 OpenCode 状态。
 
-### 技能用量统计：只读会话库
+### 技能用量统计：本地索引 + 增量扫描
 
-“用量统计”读取本机 OpenCode 的 SQLite 会话库（通常是 `~/.local/share/opencode/opencode.db`），聚合：
+“用量统计”读取本机 OpenCode 的 SQLite 会话库（通常是 `~/.local/share/opencode/opencode.db`），把技能调用和文件访问写入 SkillDeck 自己的 `skilldeck.db`，聚合：
 
 - 模型通过 `skill` 工具成功加载技能
 - 用户在提示词里 `@技能`
 - 技能目录内被 `read`/`edit`/`write`/`grep`/`glob`/`shell` 明确引用的文件
 
-统计只提取技能 ID、文件路径、时间、会话目录和项目；**不读取提示词正文或工具输出，不修改技能文件，不上传数据**。数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本。
+首次扫描会建立本地索引，使用分页读取并在界面显示进度；之后按 `rowid` 增量扫描，只处理新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。扫描在后台分页执行，不阻塞窗口。
+
+统计只提取技能 ID、文件路径、时间、会话目录和项目；**不读取提示词正文或工具输出，不修改技能文件，不上传数据**。OpenCode 数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本。
 
 边界：
 
@@ -224,6 +228,25 @@ SkillDeck 是本地工具，但涉及文件读写、OpenCode 配置修改和可�
 - `shell` 文件引用是尽力解析，界面会标“近似”
 - OpenCode 升级导致表结构变化时，功能会显示“不支持”，不影响其他功能
 - CLI 的 `usage` 命令需要 Node.js 22.13+（22.12 需要 `--experimental-sqlite`）；GUI 使用 Electron 自带 Node 24
+
+### 数据管理与技能备份
+
+侧边栏“数据管理”（`Ctrl+5`）展示：
+
+- 本地数据库大小、WAL、表行数
+- 用量索引状态、增量扫描/重建
+- 技能备份列表：时间、类型、范围、技能数、大小
+- 数据库备份、快速检查、VACUUM
+
+技能备份支持：
+
+- **备份技能**：把全局或项目技能打包到 `%APPDATA%\SkillDeck\backups\skills`
+- **导出备份**：另存为 `.zip`
+- **导入备份**：先进入备份仓库，不直接写技能目录
+- **恢复备份**：恢复到全局或项目 `.opencode/skills`，支持跳过/覆盖/重命名
+- 覆盖前自动创建“恢复前”备份；删除技能前自动创建“删除前”备份
+
+归档只包含文件技能，不包含 OpenCode 内置技能；项目配置和 `intro.json` 仍随项目目录保存。
 
 ### 深度验证：唯一会调用模型的常规操作
 
@@ -260,25 +283,28 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 
 ```
 %APPDATA%\SkillDeck\
-├─ config.json          # API token、默认值、扫描源
-├─ projects.json        # 项目索引
-├─ backups\             # 技能/配置/项目介绍备份
-├─ trash\               # 删除的技能/文件
-├─ logs\                # 应用日志
-└─ cli\                 # 安装的 CLI
+├─ data\skilldeck.db      # 本地数据库：设置、项目缓存、用量索引、备份索引
+├─ config.json            # API token、默认值、扫描源（数据库镜像）
+├─ projects.json          # 项目索引（数据库镜像）
+├─ backups\
+│  ├─ skills\             # 技能备份 zip
+│  └─ db\                 # 数据库备份
+├─ trash\                 # 删除的技能/文件
+├─ logs\                  # 应用日志
+└─ cli\                   # 安装的 CLI
 
 OpenCode 数据（SkillDeck 只读）：
 ~/.local/share/opencode/
-├─ opencode.db          # 会话数据库；用量统计从这里读取
+├─ opencode.db            # 会话数据库；用量统计从这里读取
 ├─ opencode.db-wal
-└─ log\                 # OpenCode 日志
+└─ log\                   # OpenCode 日志
 
 <项目>\
 ├─ .skilldeck\
-│  ├─ project.json      # 项目元数据、激活列表
-│  ├─ intro.json        # 项目介绍
-│  ├─ PROJECT.md        # 从 intro.json 生成，供 OpenCode instructions
-│  └─ config-sync.json  # 由 SkillDeck 管理的策略记录
+│  ├─ project.json        # 项目元数据、激活列表
+│  ├─ intro.json          # 项目介绍
+│  ├─ PROJECT.md          # 从 intro.json 生成，供 OpenCode instructions
+│  └─ config-sync.json    # 由 SkillDeck 管理的策略记录
 └─ .opencode\opencode.json
 ```
 
@@ -317,7 +343,14 @@ skilldeck intro detect [project] [--save]
 skilldeck preview [project]
 skilldeck sync [project]
 skilldeck verify [project] [--deep] [--model opencode-go/hy4-flash-free]
-skilldeck usage [--days 30] [--project <idOrPath>] [--skill <id>] [--json]
+skilldeck usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebuild] [--json]
+skilldeck usage-status [--json]
+skilldeck backup create [--scope global|project] [--project <idOrPath>] [--include-compat] [--note <text>]
+skilldeck backup list [--json]
+skilldeck backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
+skilldeck backup export <id> <path>
+skilldeck backup import <path>
+skilldeck db info|backup|check|vacuum|clear-usage
 skilldeck doctor
 skilldeck mcp
 ```
@@ -342,7 +375,7 @@ skilldeck mcp
 }
 ```
 
-工具：`list_skills`、`get_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_skill_usage`、`get_current_project`。
+工具：`list_skills`、`get_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_skill_usage`、`get_usage_status`、`scan_usage`、`get_database_info`、`list_skill_backups`、`create_skill_backup`、`restore_skill_backup`、`export_skill_backup`、`import_skill_backup`、`delete_skill_backup`、`get_current_project`。
 
 MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机 Node 和已安装的 CLI。
 
@@ -373,16 +406,30 @@ POST   /api/v1/projects/:id/skills/verify
 GET    /api/v1/usage
 GET    /api/v1/usage/skills/:id
 POST   /api/v1/usage/refresh
+POST   /api/v1/usage/scan
+GET    /api/v1/usage/status
+DELETE /api/v1/usage/history?confirm=true
+GET    /api/v1/db/info
+POST   /api/v1/db/backup
+POST   /api/v1/db/check
+POST   /api/v1/db/vacuum
+GET    /api/v1/skill-backups
+POST   /api/v1/skill-backups
+GET    /api/v1/skill-backups/:id
+POST   /api/v1/skill-backups/import
+POST   /api/v1/skill-backups/:id/restore
+POST   /api/v1/skill-backups/:id/export
+DELETE /api/v1/skill-backups/:id?confirm=true
 ```
 
 ## 项目结构
 
 ```
 src/
-├─ core/      # 技能扫描、编辑、项目、介绍、激活、OpenCode 交互、用量统计
-├─ main/      # Electron 主进程、IPC、REST API、文件监听
+├─ core/      # 技能扫描、编辑、项目、介绍、激活、OpenCode 交互、用量索引、技能备份、数据库
+├─ main/      # Electron 主进程、IPC、REST API、文件监听、后台任务
 ├─ preload/   # contextBridge 暴露的 typed API
-├─ renderer/  # React 界面、用量统计页与技能详情页签
+├─ renderer/  # React 界面、用量统计页、数据管理页与技能详情页签
 ├─ cli/       # CLI + MCP server
 └─ shared/    # 共享类型与 IPC 契约
 tests/        # Vitest 单元测试

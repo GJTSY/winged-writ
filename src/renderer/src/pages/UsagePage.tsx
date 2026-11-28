@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BarChart3, Database, FolderOpen, RefreshCw } from 'lucide-react'
-import type { SkillUsageStats, UsageOverview } from '../../../shared/types'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { BarChart3, Database, FolderOpen, RefreshCw, X } from 'lucide-react'
+import type { SkillUsageStats, UsageOverview, UsageScanProgress, UsageScanState } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, EmptyState, Spinner, Stat } from '../components/ui'
 import { relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
@@ -35,18 +35,22 @@ export function UsagePage(): ReactNode {
   const [data, setData] = useState<UsageOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [scanState, setScanState] = useState<UsageScanState | null>(null)
+  const [scanning, setScanning] = useState(false)
+  const queryRef = useRef({ days, projectId })
+  queryRef.current = { days, projectId }
 
-  const load = async (force = false) => {
+  const load = async () => {
     setLoading(true)
     setError(null)
     try {
+      const query = queryRef.current
       const overview = await window.skilldeck.usage.overview({
-        days,
-        projectId: projectId || undefined,
-        force
+        days: query.days,
+        projectId: query.projectId || undefined
       })
       setData(overview)
-      if (days === 0 && !projectId) applyUsage(overview)
+      if (query.days === 0 && !query.projectId) applyUsage(overview)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -54,10 +58,78 @@ export function UsagePage(): ReactNode {
     }
   }
 
+  const refreshStatus = async () => {
+    try {
+      const status = await window.skilldeck.usage.status()
+      setScanState({
+        running: status.running,
+        progress: status.progress,
+        lastFinishedAt: status.lastScanAt,
+        lastError: status.error
+      })
+      setScanning(status.running)
+    } catch {
+      // Status is optional for the page.
+    }
+  }
+
+  const startScan = async (options: { force?: boolean; rebuild?: boolean } = {}) => {
+    setScanning(true)
+    setError(null)
+    try {
+      const state = await window.skilldeck.usage.scan(options)
+      setScanState(state)
+      setScanning(state.running)
+    } catch (caught) {
+      setScanning(false)
+      setError(caught instanceof Error ? caught.message : String(caught))
+    }
+  }
+
+  useEffect(() => {
+    void load()
+    void refreshStatus()
+    const offProgress = window.skilldeck.events.onUsageProgress((progress: UsageScanProgress) => {
+      setScanning(true)
+      setScanState((previous) => ({
+        ...(previous ?? { running: true }),
+        running: true,
+        mode: progress.mode,
+        progress
+      }))
+    })
+    const offChanged = window.skilldeck.events.onUsageChanged(() => {
+      setScanning(false)
+      void load()
+      void refreshStatus()
+    })
+    return () => {
+      offProgress()
+      offChanged()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days, projectId])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void startScan({ force: false })
+    }, 350)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const cancelScan = async () => {
+    try {
+      await window.skilldeck.usage.cancel()
+    } catch (caught) {
+      notify(caught instanceof Error ? caught.message : String(caught), 'error')
+    }
+  }
 
   const skills = useMemo(() => sortSkills(data?.skills ?? [], sort), [data, sort])
   const skillKeyById = useMemo(
@@ -89,7 +161,7 @@ export function UsagePage(): ReactNode {
           <Button variant="ghost" onClick={() => void openDataDir()}>
             <FolderOpen /> 打开数据目录
           </Button>
-          <Button variant="ghost" loading={loading} onClick={() => void load(true)}>
+          <Button variant="ghost" loading={loading} onClick={() => void startScan({ force: true })}>
             <RefreshCw /> 刷新
           </Button>
         </div>
@@ -130,25 +202,65 @@ export function UsagePage(): ReactNode {
         </div>
       </div>
 
+      {scanning ? (
+        <div className="panel mb-4 usage-progress-panel">
+          <div className="panel-body">
+            <div className="flex flex-wrap items-center gap-3">
+              <Spinner />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-[600]">
+                    {scanState?.progress?.message ?? '正在更新用量索引…'}
+                  </span>
+                  <span className="text-[11px] text-[var(--muted)]">
+                    {scanState?.progress ? `${scanState.progress.percent}%` : ''}
+                  </span>
+                </div>
+                <div className="usage-progress mt-2">
+                  <span style={{ width: `${Math.max(1, scanState?.progress?.percent ?? 1)}%` }} />
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] text-[var(--muted-2)]">
+                  <span>
+                    已处理 {scanState?.progress?.processedRows ?? 0} / {scanState?.progress?.totalRows ?? 0} 行
+                  </span>
+                  {scanState?.progress?.etaMs ? (
+                    <span>预计剩余 {Math.max(1, Math.ceil(scanState.progress.etaMs / 1000))} 秒</span>
+                  ) : null}
+                  <button type="button" className="usage-cancel" onClick={() => void cancelScan()}>
+                    <X size={11} /> 取消
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {data ? (
         <div className="mb-4">
           {data.available ? (
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted)]">
-              <Badge tone="green">只读</Badge>
+              <Badge tone="green">本地索引</Badge>
               <Database size={12} />
               <span className="mono break-all">{shortPath(data.dbPath ?? '')}</span>
               <span className="text-[var(--muted-2)]">
                 扫描于 {relativeTime(data.scannedAt)}
               </span>
+              {scanState?.lastError ? <Badge tone="amber">{scanState.lastError}</Badge> : null}
             </div>
           ) : (
             <Callout tone={data.reason === 'disabled' ? 'info' : 'warning'}>
               <div className="flex flex-wrap items-center gap-3">
                 <span>{data.message ?? '用量统计不可用'}</span>
                 {data.reason !== 'disabled' ? (
-                  <Button size="sm" variant="ghost" onClick={() => void openDataDir()}>
-                    <FolderOpen /> 打开目录
-                  </Button>
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => void startScan({ force: true })}>
+                      <RefreshCw /> 建立索引
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => void openDataDir()}>
+                      <FolderOpen /> 打开目录
+                    </Button>
+                  </>
                 ) : null}
               </div>
             </Callout>
@@ -160,7 +272,7 @@ export function UsagePage(): ReactNode {
         <Callout tone="warning">
           {error}
           <div className="mt-2">
-            <Button size="sm" variant="ghost" onClick={() => void load(true)}>
+            <Button size="sm" variant="ghost" onClick={() => void startScan({ force: true })}>
               重试
             </Button>
           </div>
@@ -170,7 +282,7 @@ export function UsagePage(): ReactNode {
       {loading && !data ? (
         <div className="panel p-6">
           <div className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
-            <Spinner /> 正在读取 OpenCode 用量…
+            <Spinner /> 正在读取本地用量索引…
           </div>
         </div>
       ) : null}

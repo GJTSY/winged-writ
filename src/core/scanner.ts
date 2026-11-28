@@ -11,6 +11,7 @@ import type {
 } from '../shared/types.js'
 import { getSkillMeta, parseSkillDocument } from './frontmatter.js'
 import { listRegisteredSkills, type RegisteredSkill } from './opencode.js'
+import { saveSkillCache } from './skill-cache.js'
 import {
   getGlobalSkillSources,
   getOpencodeConfigDir,
@@ -416,6 +417,8 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
     }
     return a.name.localeCompare(b.name, 'zh-CN')
   })
+
+  await saveSkillCache(all, options.projectPath)
 
   return {
     skills: all,

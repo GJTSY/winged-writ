@@ -30,14 +30,14 @@ export interface UsageContext {
   projects?: UsageProject[]
 }
 
-interface RawSession {
+export interface RawSession {
   id: string
   parentId?: string
   directory?: string
   projectId?: string
 }
 
-interface RawActivation {
+export interface RawActivation {
   key: string
   skillId: string
   skillName?: string
@@ -45,9 +45,10 @@ interface RawActivation {
   source: UsageSource
   timestamp: number
   sessionId: string
+  projectId?: string
 }
 
-interface RawFileTouch {
+export interface RawFileTouch {
   key: string
   timestamp: number
   sessionId: string
@@ -55,9 +56,10 @@ interface RawFileTouch {
   filePath?: string
   workdir?: string
   command?: string
+  projectId?: string
 }
 
-interface RawUsageData {
+export interface RawUsageData {
   dbPath: string
   scannedAt: number
   sessions: Map<string, RawSession>
@@ -911,12 +913,6 @@ function aggregate(
   const cutoff = range.from ?? 0
   const projectNames = new Map(projects.map((project) => [project.id, project.name]))
   const projectCache = new Map<string, string | undefined>()
-  const projectFor = (sessionId: string): string | undefined => {
-    if (projectCache.has(sessionId)) return projectCache.get(sessionId)
-    const value = sessionProjectId(raw.sessions.get(sessionId), raw, projects)
-    projectCache.set(sessionId, value)
-    return value
-  }
 
   const stats = new Map<string, SkillUsageStats>()
   const fileStats = new Map<string, Map<string, UsageFileStats>>()
@@ -944,10 +940,16 @@ function aggregate(
   }
 
   const projectCounts = new Map<string, Map<string, number>>()
+  const projectFor = (sessionId: string, fallbackProjectId?: string): string | undefined => {
+    if (projectCache.has(sessionId)) return projectCache.get(sessionId)
+    const value = sessionProjectId(raw.sessions.get(sessionId), raw, projects) ?? fallbackProjectId
+    projectCache.set(sessionId, value)
+    return value
+  }
 
   for (const activation of raw.activations) {
     if (activation.timestamp < cutoff) continue
-    const projectId = projectFor(activation.sessionId)
+    const projectId = projectFor(activation.sessionId, activation.projectId)
     if (query.projectId && projectId !== query.projectId) continue
     if (query.skillId && activation.skillId !== query.skillId) continue
     const item = ensure(activation.skillId)
@@ -964,7 +966,7 @@ function aggregate(
 
   for (const touch of raw.fileTouches) {
     if (touch.timestamp < cutoff) continue
-    const projectId = projectFor(touch.sessionId)
+    const projectId = projectFor(touch.sessionId, touch.projectId)
     if (query.projectId && projectId !== query.projectId) continue
     for (const resolved of resolveFileTouch(touch, raw, index)) {
       if (query.skillId && resolved.skillId !== query.skillId) continue
@@ -1075,8 +1077,17 @@ export async function getUsageOverview(
   const raw = await readRawUsage(query)
   if (!raw.available) return failureOverview(raw, days)
 
-  const [index, projects] = await Promise.all([getSkillIndex(raw.data, context), loadProjects(context)])
-  return aggregate(raw.data, index, projects, { ...query, days })
+  return getUsageOverviewFromRaw(raw.data, query, context)
+}
+
+export async function getUsageOverviewFromRaw(
+  raw: RawUsageData,
+  query: UsageQuery = {},
+  context: UsageContext = {}
+): Promise<UsageOverview> {
+  const days = Math.max(0, Math.floor(query.days ?? 0))
+  const [index, projects] = await Promise.all([getSkillIndex(raw, context), loadProjects(context)])
+  return aggregate(raw, index, projects, { ...query, days })
 }
 
 export async function getSkillUsage(

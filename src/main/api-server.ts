@@ -6,23 +6,37 @@ import { toApiError } from '../core/errors.js'
 import { emptyIntro, validateIntro } from '../core/intro.js'
 import {
   applyProjectTypePreset,
+  backupDatabase,
+  checkDatabase,
+  clearUsageHistory,
   createProjectAndPreset,
+  createSkillBackup,
+  deleteSkillBackup,
+  exportSkillBackup,
+  getDatabaseInfo,
   getProjectIntroData,
   getProjectOverview,
+  getSkillBackup,
   getSkillUsage,
   getUsageOverview,
+  getUsageStatus,
   importProjectAndPreset,
+  importSkillBackup,
   listProjects,
+  listSkillBackups,
   previewProject,
   refreshUsage,
+  restoreSkillBackup,
   scanAllSkills,
   scanProjectSkills,
   setProjectActiveSkills,
   setProjectIntro,
   setProjectSettings,
   syncProject,
+  vacuumDatabase,
   verifyProject
 } from '../core/services.js'
+import { getUsageScanState, startUsageScan } from './usage-service.js'
 import { getProject, removeProject } from '../core/projects.js'
 import {
   createSkill,
@@ -42,6 +56,8 @@ import type {
   CreateProjectInput,
   CreateSkillInput,
   ImportProjectInput,
+  SkillBackupCreateInput,
+  SkillBackupRestoreInput,
   UpdateSkillMetaInput
 } from '../shared/types.js'
 import { APP_VERSION } from '../shared/version.js'
@@ -275,6 +291,63 @@ async function createApp(): Promise<Hono> {
 
   app.post('/api/v1/usage/refresh', async (c) => c.json(await refreshUsage()))
 
+  app.get('/api/v1/usage/status', async (c) => {
+    const persisted = await getUsageStatus()
+    const current = getUsageScanState()
+    return c.json({ ...persisted, running: current.running, progress: current.progress, error: persisted.error ?? current.lastError })
+  })
+
+  app.post('/api/v1/usage/scan', async (c) => {
+    const body = await parseBody<{ force?: boolean; rebuild?: boolean; dbPath?: string }>(c.req.raw).catch(() => ({}))
+    return c.json(await startUsageScan(body))
+  })
+
+  app.delete('/api/v1/usage/history', async (c) => {
+    requireConfirm(new URL(c.req.url))
+    await clearUsageHistory()
+    return c.json({ removed: true })
+  })
+
+  app.get('/api/v1/db/info', async (c) => c.json(await getDatabaseInfo()))
+  app.post('/api/v1/db/backup', async (c) => c.json(await backupDatabase()))
+  app.post('/api/v1/db/check', async (c) => c.json(await checkDatabase()))
+  app.post('/api/v1/db/vacuum', async (c) => c.json(await vacuumDatabase()))
+
+  app.get('/api/v1/skill-backups', async (c) => c.json(await listSkillBackups()))
+
+  app.post('/api/v1/skill-backups', async (c) => {
+    const body = await parseBody<SkillBackupCreateInput>(c.req.raw)
+    return c.json(await createSkillBackup(body))
+  })
+
+  app.get('/api/v1/skill-backups/:id', async (c) => {
+    const backup = await getSkillBackup(c.req.param('id'))
+    if (!backup) return jsonError('BACKUP_NOT_FOUND', '备份不存在', 404)
+    return c.json(backup)
+  })
+
+  app.post('/api/v1/skill-backups/import', async (c) => {
+    const body = await parseBody<{ archivePath: string; note?: string }>(c.req.raw)
+    return c.json(await importSkillBackup(body))
+  })
+
+  app.post('/api/v1/skill-backups/:id/export', async (c) => {
+    const body = await parseBody<{ targetPath: string }>(c.req.raw)
+    const target = await exportSkillBackup(c.req.param('id'), body.targetPath)
+    return c.json({ path: target })
+  })
+
+  app.post('/api/v1/skill-backups/:id/restore', async (c) => {
+    const body = await parseBody<Omit<SkillBackupRestoreInput, 'backupId'>>(c.req.raw)
+    return c.json(await restoreSkillBackup({ ...body, backupId: c.req.param('id') }))
+  })
+
+  app.delete('/api/v1/skill-backups/:id', async (c) => {
+    requireConfirm(new URL(c.req.url))
+    await deleteSkillBackup(c.req.param('id'))
+    return c.json({ removed: true })
+  })
+
   app.get('/api/v1/settings', async (c) => {
     const current = await loadAppConfig()
     return c.json({ ...current, api: { ...current.api, token: '***' } })
@@ -373,7 +446,25 @@ function openApiDocument(): Record<string, unknown> {
       '/api/v1/projects/{id}/skills/verify': { post: { summary: '验证 OpenCode 注册结果' } },
       '/api/v1/usage': { get: { summary: '技能用量概览' } },
       '/api/v1/usage/skills/{id}': { get: { summary: '单个技能的调用与文件用量' } },
-      '/api/v1/usage/refresh': { post: { summary: '刷新用量缓存' } },
+      '/api/v1/usage/refresh': { post: { summary: '同步刷新用量索引' } },
+      '/api/v1/usage/scan': { post: { summary: '后台增量扫描用量索引' } },
+      '/api/v1/usage/status': { get: { summary: '用量索引状态' } },
+      '/api/v1/usage/history': { delete: { summary: '清除本地用量历史，需要 confirm=true' } },
+      '/api/v1/db/info': { get: { summary: '数据库信息' } },
+      '/api/v1/db/backup': { post: { summary: '备份本地数据库' } },
+      '/api/v1/db/check': { post: { summary: '快速检查数据库' } },
+      '/api/v1/db/vacuum': { post: { summary: '压缩数据库' } },
+      '/api/v1/skill-backups': {
+        get: { summary: '技能备份列表' },
+        post: { summary: '创建技能备份' }
+      },
+      '/api/v1/skill-backups/import': { post: { summary: '导入技能备份归档' } },
+      '/api/v1/skill-backups/{id}': {
+        get: { summary: '技能备份详情' },
+        delete: { summary: '删除技能备份，需要 confirm=true' }
+      },
+      '/api/v1/skill-backups/{id}/restore': { post: { summary: '恢复技能备份' } },
+      '/api/v1/skill-backups/{id}/export': { post: { summary: '导出技能备份' } },
       '/api/v1/intro/template': { get: { summary: '项目介绍空模板' } },
       '/api/v1/opencode/status': { get: { summary: 'OpenCode 状态' } }
     }

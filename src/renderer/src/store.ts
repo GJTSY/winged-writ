@@ -50,6 +50,7 @@ interface AppState {
   load(): Promise<void>
   refreshSkills(): Promise<void>
   refreshProjects(): Promise<void>
+  refreshOpencode(): Promise<void>
   refreshUsage(force?: boolean): Promise<void>
   applyUsage(overview: UsageOverview): void
   clearUsage(): void
@@ -139,14 +140,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  async refreshOpencode() {
+    try {
+      const status = await window.skilldeck.settings.opencodeStatus(false)
+      set({ opencode: status })
+    } catch {
+      // Status is informational.
+    }
+  },
+
   async refreshUsage(force = false) {
     if (get().usageLoading) return
     if (!force && get().usageLoadedAt && Date.now() - get().usageLoadedAt < 15_000) return
     set({ usageLoading: true })
     try {
-      const overview: UsageOverview = force
-        ? await window.skilldeck.usage.refresh()
-        : await window.skilldeck.usage.overview()
+      if (force) await window.skilldeck.usage.scan({ force: true })
+      const overview: UsageOverview = await window.skilldeck.usage.overview()
       get().applyUsage(overview)
     } catch {
       set({ usageLoading: false })
