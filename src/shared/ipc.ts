@@ -126,6 +126,8 @@ export interface SkilldeckApi {
     onSkillsChanged(callback: () => void): () => void
     onProjectsChanged(callback: () => void): () => void
     onOpencodeChanged(callback: () => void): () => void
+    onNavigateBack(callback: () => void): () => void
+    onNavigateForward(callback: () => void): () => void
   }
 }
 
@@ -183,5 +185,7 @@ export const IPC = {
 
   eventSkillsChanged: 'event:skills-changed',
   eventProjectsChanged: 'event:projects-changed',
-  eventOpencodeChanged: 'event:opencode-changed'
+  eventOpencodeChanged: 'event:opencode-changed',
+  eventNavigateBack: 'event:navigate-back',
+  eventNavigateForward: 'event:navigate-forward'
 } as const

@@ -8,13 +8,9 @@ import type {
   SkillSourceInfo,
   SkillSummary
 } from '../../shared/types'
+import { pushHistory, stepHistory, viewKey, type View } from '../../shared/navigation'
 
-export type View =
-  | { name: 'skills' }
-  | { name: 'skill'; key: string }
-  | { name: 'projects' }
-  | { name: 'project'; id: string }
-  | { name: 'settings' }
+export type { View }
 
 export interface SkillsFilter {
   query: string
@@ -39,21 +35,36 @@ interface AppState {
   sources: SkillSourceInfo[]
   opencode: OpencodeStatus | null
   view: View
+  history: View[]
+  historyIndex: number
   skillsFilter: SkillsFilter
   skillsScrollTop: number
+  skillsSelectedKey: string | null
+  navigationGuard: (() => boolean) | null
   toasts: ToastMessage[]
   load(): Promise<void>
   refreshSkills(): Promise<void>
   refreshProjects(): Promise<void>
+  navigate(view: View): void
   setView(view: View): void
+  backTo(view: View): void
+  goBack(): boolean
+  goForward(): boolean
   openProject(id: string): void
   openSkill(key: string): void
   closeSkill(): void
   setSkillsFilter(patch: Partial<SkillsFilter>): void
   setSkillsScrollTop(value: number): void
+  setSkillsSelectedKey(key: string | null): void
+  setNavigationGuard(guard: (() => boolean) | null): void
   notify(message: string, tone?: ToastMessage['tone']): void
   dismissToast(id: string): void
   setConfig(config: AppConfig): void
+}
+
+function canNavigate(get: () => AppState): boolean {
+  const guard = get().navigationGuard
+  return guard ? guard() : true
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -67,8 +78,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   sources: [],
   opencode: null,
   view: { name: 'skills' },
+  history: [{ name: 'skills' }],
+  historyIndex: 0,
   skillsFilter: { query: '', scope: 'all', onlyWarnings: false },
   skillsScrollTop: 0,
+  skillsSelectedKey: null,
+  navigationGuard: null,
   toasts: [],
 
   async load() {
@@ -112,21 +127,58 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  navigate(view) {
+    if (!canNavigate(get)) return
+    const current = get()
+    const next = pushHistory(current.history, current.historyIndex, view)
+    if (next.history === current.history && next.historyIndex === current.historyIndex) return
+    set({ history: next.history, historyIndex: next.historyIndex, view })
+  },
+
   setView(view) {
-    set({ view })
+    get().navigate(view)
+  },
+
+  backTo(view) {
+    if (!canNavigate(get)) return
+    const { history, historyIndex } = get()
+    const previous = history[historyIndex - 1]
+    if (previous && viewKey(previous) === viewKey(view)) {
+      set({ historyIndex: historyIndex - 1, view: previous })
+      return
+    }
+    const next = pushHistory(history, historyIndex, view)
+    if (next.history === history && next.historyIndex === historyIndex) return
+    set({ history: next.history, historyIndex: next.historyIndex, view })
+  },
+
+  goBack() {
+    if (!canNavigate(get)) return false
+    const step = stepHistory(get().history, get().historyIndex, -1)
+    if (!step) return false
+    set({ historyIndex: step.historyIndex, view: step.view })
+    return true
+  },
+
+  goForward() {
+    if (!canNavigate(get)) return false
+    const step = stepHistory(get().history, get().historyIndex, 1)
+    if (!step) return false
+    set({ historyIndex: step.historyIndex, view: step.view })
+    return true
   },
 
   openProject(id) {
-    set({ view: { name: 'project', id } })
+    get().navigate({ name: 'project', id })
     void window.skilldeck.projects.touch(id).catch(() => undefined)
   },
 
   openSkill(key) {
-    set({ view: { name: 'skill', key } })
+    get().navigate({ name: 'skill', key })
   },
 
   closeSkill() {
-    set({ view: { name: 'skills' } })
+    get().backTo({ name: 'skills' })
   },
 
   setSkillsFilter(patch) {
@@ -135,6 +187,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSkillsScrollTop(value) {
     set({ skillsScrollTop: value })
+  },
+
+  setSkillsSelectedKey(key) {
+    set({ skillsSelectedKey: key })
+  },
+
+  setNavigationGuard(guard) {
+    set({ navigationGuard: guard })
   },
 
   notify(message, tone = 'info') {

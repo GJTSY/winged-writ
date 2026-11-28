@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { LayoutGroup } from 'motion/react'
 import { AlertTriangle, Boxes, Plus, RefreshCw, Search } from 'lucide-react'
 import type { SkillScope } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { Badge, Button, EmptyState, Field, Modal, Spinner } from '../components/ui'
 import { SkillCard } from '../components/SkillCard'
+import { cardColumns, focusCardAt, nextCardIndex, type CardDirection } from '../lib/card-nav'
 import { scopeLabel } from '../lib/format'
 
 const SCOPES: Array<{ value: 'all' | SkillScope; label: string }> = [
@@ -25,7 +26,10 @@ export function SkillsPage(): ReactNode {
   const notify = useAppStore((state) => state.notify)
   const setSkillsFilter = useAppStore((state) => state.setSkillsFilter)
   const setSkillsScrollTop = useAppStore((state) => state.setSkillsScrollTop)
+  const selectedKey = useAppStore((state) => state.skillsSelectedKey)
+  const setSkillsSelectedKey = useAppStore((state) => state.setSkillsSelectedKey)
   const { query, scope, onlyWarnings } = filter
+  const searchRef = useRef<HTMLInputElement>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [newSkill, setNewSkill] = useState({
@@ -63,10 +67,51 @@ export function SkillsPage(): ReactNode {
     return () => main.removeEventListener('scroll', onScroll)
   }, [setSkillsScrollTop])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const editable = Boolean(target?.closest('input, textarea, select, [contenteditable="true"], .cm-editor'))
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        if (editable) return
+        event.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+        return
+      }
+
+      if (event.key === '/' && !editable) {
+        event.preventDefault()
+        searchRef.current?.focus()
+        return
+      }
+
+      if (event.key === 'Escape' && !document.querySelector('.modal-backdrop')) {
+        if (document.activeElement === searchRef.current) {
+          searchRef.current?.blur()
+          return
+        }
+        setSkillsSelectedKey(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [setSkillsSelectedKey])
+
   const openSkillFromCard = (key: string) => {
     const main = document.querySelector('.main')
     if (main) setSkillsScrollTop(main.scrollTop)
+    setSkillsSelectedKey(key)
     openSkill(key)
+  }
+
+  const moveSelection = (key: string, direction: CardDirection) => {
+    const index = filtered.findIndex((skill) => skill.key === key)
+    if (index < 0) return
+    const next = nextCardIndex(index, filtered.length, cardColumns(), direction)
+    if (next == null) return
+    setSkillsSelectedKey(filtered[next].key)
+    focusCardAt(next)
   }
 
   const counts = useMemo(() => {
@@ -106,6 +151,7 @@ export function SkillsPage(): ReactNode {
       })
       await refreshSkills()
       notify('技能已创建', 'success')
+      setSkillsSelectedKey(result.key)
       openSkill(result.key)
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -121,7 +167,7 @@ export function SkillsPage(): ReactNode {
           <div className="page-eyebrow">Library</div>
           <h1 className="page-title">技能矩阵</h1>
           <p className="page-subtitle">
-            扫描 OpenCode 的全局、项目与兼容目录。点击卡片展开提示词和代码工具；所有写入都会先备份。
+            扫描 OpenCode 的全局、项目与兼容目录。单击选中，双击进入详情；所有写入都会先备份。
           </p>
         </div>
         <div className="header-actions">
@@ -138,6 +184,7 @@ export function SkillsPage(): ReactNode {
         <div className="search-wrap">
           <Search />
           <input
+            ref={searchRef}
             className="input"
             placeholder="搜索技能名、ID、description…"
             value={query}
@@ -175,7 +222,10 @@ export function SkillsPage(): ReactNode {
               key={skill.key}
               skill={skill}
               mode="library"
+              selected={selectedKey === skill.key}
+              onSelect={() => setSkillsSelectedKey(skill.key)}
               onOpen={() => openSkillFromCard(skill.key)}
+              onMove={(direction) => moveSelection(skill.key, direction)}
             />
           ))}
         </div>

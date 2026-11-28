@@ -52,6 +52,10 @@ function createWindow(): BrowserWindow {
   })
 
   window.once('ready-to-show', () => window.show())
+  window.on('app-command', (_event, command) => {
+    if (command === 'browser-backward') window.webContents.send(IPC.eventNavigateBack)
+    if (command === 'browser-forward') window.webContents.send(IPC.eventNavigateForward)
+  })
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = undefined
   })

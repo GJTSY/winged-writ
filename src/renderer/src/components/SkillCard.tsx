@@ -12,6 +12,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import type { SkillSummary } from '../../../shared/types'
+import type { CardDirection } from '../lib/card-nav'
 import { cn, formatBytes, relativeTime, scopeLabel, scopeTone, truncate } from '../lib/format'
 import { Badge, IconButton } from './ui'
 
@@ -29,23 +30,33 @@ export function SkillCard({
   active = false,
   selected = false,
   builtinLocked = false,
+  onSelect,
   onOpen,
   onToggle,
-  onShowDetail
+  onShowDetail,
+  onMove
 }: {
   skill: SkillSummary
   mode: 'library' | 'activation'
   active?: boolean
   selected?: boolean
   builtinLocked?: boolean
+  onSelect?: () => void
   onOpen?: () => void
   onToggle?: () => void
   onShowDetail?: () => void
+  onMove?: (direction: CardDirection) => void
 }): ReactNode {
-  const handleActivate = () => {
+  const primaryAction = () => {
     if (mode === 'library') onOpen?.()
     else if (!builtinLocked) onToggle?.()
   }
+
+  const hint = builtinLocked
+    ? '内置技能由项目设置中的统一开关控制'
+    : mode === 'library'
+      ? '单击选中，双击进入详情'
+      : '单击选中，双击激活/取消'
 
   return (
     <motion.div
@@ -53,14 +64,34 @@ export function SkillCard({
       data-active={active}
       data-selected={selected}
       data-shadowed={skill.shadowed}
-      className={cn('skill-card group', selected && 'ring-1 ring-[rgba(167,139,250,0.35)]')}
+      className={cn('skill-card group select-none', selected && 'ring-1 ring-[rgba(167,139,250,0.35)]')}
       role="button"
       tabIndex={0}
-      onClick={handleActivate}
+      aria-pressed={mode === 'activation' ? active : undefined}
+      title={hint}
+      onClick={() => onSelect?.()}
+      onDoubleClick={(event) => {
+        event.preventDefault()
+        primaryAction()
+      }}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.key === 'Enter') {
           event.preventDefault()
-          handleActivate()
+          primaryAction()
+          return
+        }
+        if (event.key === ' ') {
+          event.preventDefault()
+          onSelect?.()
+          if (mode === 'activation') primaryAction()
+          return
+        }
+        if (event.key.startsWith('Arrow') && onMove) {
+          event.preventDefault()
+          const direction = event.key.slice(5).toLowerCase()
+          if (direction === 'left' || direction === 'right' || direction === 'up' || direction === 'down') {
+            onMove(direction)
+          }
         }
       }}
       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
@@ -128,6 +159,7 @@ export function SkillCard({
               event.stopPropagation()
               onShowDetail?.()
             }}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             <Info />
           </IconButton>

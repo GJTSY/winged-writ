@@ -36,6 +36,7 @@ import { SkillCard } from '../components/SkillCard'
 import { SkillDetailPanel } from '../components/SkillDetailPanel'
 import { IntroView } from '../components/IntroView'
 import { IntroEditor } from '../components/IntroEditor'
+import { cardColumns, focusCardAt, nextCardIndex, type CardDirection } from '../lib/card-nav'
 import {
   introCompleteness,
   projectTypeOptions
@@ -56,7 +57,7 @@ function isActiveSkill(skill: SkillSummary, activeIds: string[], includeBuiltins
 export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const notify = useAppStore((state) => state.notify)
   const refreshProjects = useAppStore((state) => state.refreshProjects)
-  const setView = useAppStore((state) => state.setView)
+  const backTo = useAppStore((state) => state.backTo)
   const [overview, setOverview] = useState<ProjectOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -64,7 +65,8 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const [activeIds, setActiveIds] = useState<string[]>([])
   const [syncing, setSyncing] = useState(false)
   const [verifying, setVerifying] = useState<'static' | 'deep' | null>(null)
-  const [selectedSkillKey, setSelectedSkillKey] = useState<string | null>(null)
+  const [focusedSkillKey, setFocusedSkillKey] = useState<string | null>(null)
+  const [detailSkillKey, setDetailSkillKey] = useState<string | null>(null)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorIntro, setEditorIntro] = useState<ProjectIntro | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -109,7 +111,8 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   useEffect(() => {
     setTab('overview')
-    setSelectedSkillKey(null)
+    setFocusedSkillKey(null)
+    setDetailSkillKey(null)
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId])
@@ -180,8 +183,8 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
     })
   }, [overview, activeIds])
   const activeCount = activeIds.length + (overview?.project.includeBuiltins ? builtinSkills.length : 0)
-  const selectedSkill = selectedSkillKey
-    ? overview?.availableSkills.find((skill) => skill.key === selectedSkillKey)
+  const selectedSkill = detailSkillKey
+    ? overview?.availableSkills.find((skill) => skill.key === detailSkillKey)
     : undefined
   const completeness = overview?.intro ? introCompleteness(overview.intro) : 0
   const introHasContent = Boolean(
@@ -197,6 +200,15 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
     setActiveIds((current) =>
       current.includes(skill.id) ? current.filter((id) => id !== skill.id) : [...current, skill.id]
     )
+  }
+
+  const moveSkillFocus = (key: string, direction: CardDirection) => {
+    const index = sortedSkills.findIndex((skill) => skill.key === key)
+    if (index < 0) return
+    const next = nextCardIndex(index, sortedSkills.length, cardColumns(), direction)
+    if (next == null) return
+    setFocusedSkillKey(sortedSkills[next].key)
+    focusCardAt(next)
   }
 
   const setAll = (all: boolean) => {
@@ -305,7 +317,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
       await window.skilldeck.projects.remove(projectId, false)
       await refreshProjects()
       notify('项目已从列表移除', 'success')
-      setView({ name: 'projects' })
+      backTo({ name: 'projects' })
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -332,7 +344,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           title="无法读取项目"
           description={error ?? '项目不存在'}
           action={
-            <Button variant="ghost" onClick={() => setView({ name: 'projects' })}>
+            <Button variant="ghost" onClick={() => backTo({ name: 'projects' })}>
               <ChevronLeft /> 返回项目列表
             </Button>
           }
@@ -351,7 +363,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   return (
     <div className="page">
       <div className="mb-4 flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={() => setView({ name: 'projects' })}>
+        <Button variant="ghost" size="sm" onClick={() => backTo({ name: 'projects' })}>
           <ChevronLeft /> 项目
         </Button>
         <span className="text-[var(--muted-2)]">/</span>
@@ -458,7 +470,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
               <div>
                 <div className="panel-title">激活技能</div>
                 <div className="panel-subtitle">
-                  点击卡片切换激活；已激活的排到左上角。未激活的技能会写入 OpenCode 的 deny 策略。
+                  单击选中，双击激活/取消；已激活的排到左上角。未激活的技能会写入 OpenCode 的 deny 策略。
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -581,7 +593,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   key={selectedSkill.key}
                   skillKey={selectedSkill.key}
                   projectPath={overview.project.path}
-                  onClose={() => setSelectedSkillKey(null)}
+                  onClose={() => setDetailSkillKey(null)}
                   onChanged={() => void refreshProjectSkills()}
                 />
               ) : null}
@@ -592,9 +604,14 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   mode="activation"
                   active={isActiveSkill(skill, activeIds, overview.project.includeBuiltins)}
                   builtinLocked={skill.scope === 'builtin'}
-                  selected={selectedSkillKey === skill.key}
+                  selected={focusedSkillKey === skill.key}
+                  onSelect={() => setFocusedSkillKey(skill.key)}
                   onToggle={() => toggleSkill(skill)}
-                  onShowDetail={() => setSelectedSkillKey(skill.key)}
+                  onShowDetail={() => {
+                    setFocusedSkillKey(skill.key)
+                    setDetailSkillKey(skill.key)
+                  }}
+                  onMove={(direction) => moveSkillFocus(skill.key, direction)}
                 />
               ))}
             </div>

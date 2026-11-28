@@ -107,7 +107,9 @@ const api: SkilldeckApi = {
   events: {
     onSkillsChanged: (callback: () => void) => subscribe(IPC.eventSkillsChanged, callback),
     onProjectsChanged: (callback: () => void) => subscribe(IPC.eventProjectsChanged, callback),
-    onOpencodeChanged: (callback: () => void) => subscribe(IPC.eventOpencodeChanged, callback)
+    onOpencodeChanged: (callback: () => void) => subscribe(IPC.eventOpencodeChanged, callback),
+    onNavigateBack: (callback: () => void) => subscribe(IPC.eventNavigateBack, callback),
+    onNavigateForward: (callback: () => void) => subscribe(IPC.eventNavigateForward, callback)
   }
 }
 

@@ -1,12 +1,20 @@
 import { useEffect, type ReactNode } from 'react'
-import { Boxes, FolderKanban, RefreshCw, Settings, Sparkles } from 'lucide-react'
+import {
+  Boxes,
+  ChevronLeft,
+  ChevronRight,
+  FolderKanban,
+  RefreshCw,
+  Settings,
+  Sparkles
+} from 'lucide-react'
 import { useAppStore } from './store'
 import { SkillsPage } from './pages/SkillsPage'
 import { SkillDetailPage } from './pages/SkillDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ProjectPage } from './pages/ProjectPage'
 import { SettingsPage } from './pages/SettingsPage'
-import { ToastHost } from './components/ui'
+import { IconButton, ToastHost } from './components/ui'
 import { cn } from './lib/format'
 import { APP_VERSION } from '../../shared/version'
 
@@ -17,6 +25,10 @@ function Sidebar(): ReactNode {
   const opencode = useAppStore((state) => state.opencode)
   const setView = useAppStore((state) => state.setView)
   const openProject = useAppStore((state) => state.openProject)
+  const goBack = useAppStore((state) => state.goBack)
+  const goForward = useAppStore((state) => state.goForward)
+  const canGoBack = useAppStore((state) => state.historyIndex > 0)
+  const canGoForward = useAppStore((state) => state.historyIndex < state.history.length - 1)
   const activeProjectId = view.name === 'project' ? view.id : null
 
   return (
@@ -29,12 +41,22 @@ function Sidebar(): ReactNode {
         </div>
       </div>
 
+      <div className="flex items-center gap-1 px-2">
+        <IconButton label="返回 (Alt+←)" onClick={() => void goBack()} disabled={!canGoBack}>
+          <ChevronLeft />
+        </IconButton>
+        <IconButton label="前进 (Alt+→)" onClick={() => void goForward()} disabled={!canGoForward}>
+          <ChevronRight />
+        </IconButton>
+      </div>
+
       <div className="nav-group">
         <div className="nav-label">工作区</div>
         <button
           type="button"
           className={cn('nav-item', (view.name === 'skills' || view.name === 'skill') && 'active')}
           onClick={() => setView({ name: 'skills' })}
+          title="技能矩阵 (Ctrl+1)"
         >
           <Boxes />
           <span>技能矩阵</span>
@@ -44,6 +66,7 @@ function Sidebar(): ReactNode {
           type="button"
           className={cn('nav-item', (view.name === 'projects' || view.name === 'project') && 'active')}
           onClick={() => setView({ name: 'projects' })}
+          title="项目 (Ctrl+2)"
         >
           <FolderKanban />
           <span>项目</span>
@@ -53,6 +76,7 @@ function Sidebar(): ReactNode {
           type="button"
           className={cn('nav-item', view.name === 'settings' && 'active')}
           onClick={() => setView({ name: 'settings' })}
+          title="设置 (Ctrl+3 / Ctrl+,)"
         >
           <Settings />
           <span>设置</span>
@@ -106,6 +130,9 @@ export default function App(): ReactNode {
   const error = useAppStore((state) => state.error)
   const view = useAppStore((state) => state.view)
   const load = useAppStore((state) => state.load)
+  const setView = useAppStore((state) => state.setView)
+  const goBack = useAppStore((state) => state.goBack)
+  const goForward = useAppStore((state) => state.goForward)
   const refreshSkills = useAppStore((state) => state.refreshSkills)
   const refreshProjects = useAppStore((state) => state.refreshProjects)
 
@@ -121,12 +148,74 @@ export default function App(): ReactNode {
     const offProjects = window.skilldeck.events.onProjectsChanged(() => {
       void refreshProjects()
     })
+    const offBack = window.skilldeck.events.onNavigateBack(() => {
+      void useAppStore.getState().goBack()
+    })
+    const offForward = window.skilldeck.events.onNavigateForward(() => {
+      void useAppStore.getState().goForward()
+    })
     return () => {
       offSkills()
       offProjects()
+      offBack()
+      offForward()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'F5' ||
+        ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'r')
+      ) {
+        event.preventDefault()
+        void refreshSkills()
+        return
+      }
+
+      if (document.querySelector('.modal-backdrop')) return
+
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+      ) {
+        const target = event.target as HTMLElement | null
+        if (target?.closest('.cm-editor')) return
+        event.preventDefault()
+        if (event.key === 'ArrowLeft') void goBack()
+        else void goForward()
+        return
+      }
+
+      if (event.ctrlKey || event.metaKey) {
+        if (!event.shiftKey && !event.altKey && event.key === '1') {
+          event.preventDefault()
+          setView({ name: 'skills' })
+          return
+        }
+        if (!event.shiftKey && !event.altKey && event.key === '2') {
+          event.preventDefault()
+          setView({ name: 'projects' })
+          return
+        }
+        if (!event.shiftKey && !event.altKey && event.key === '3') {
+          event.preventDefault()
+          setView({ name: 'settings' })
+          return
+        }
+        if (!event.shiftKey && !event.altKey && event.key === ',') {
+          event.preventDefault()
+          setView({ name: 'settings' })
+          return
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [goBack, goForward, refreshSkills, setView])
 
   if (!ready) {
     return (

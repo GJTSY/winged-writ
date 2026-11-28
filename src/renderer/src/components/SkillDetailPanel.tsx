@@ -42,6 +42,7 @@ export function SkillDetailPanel({
   onChanged?: () => void
 }): ReactNode {
   const notify = useAppStore((state) => state.notify)
+  const setNavigationGuard = useAppStore((state) => state.setNavigationGuard)
   const [detail, setDetail] = useState<SkillDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<DetailTab>('prompt')
@@ -114,9 +115,33 @@ export function SkillDetailPanel({
   )
 
   const requestClose = () => {
-    if (dirty && !window.confirm('有未保存的修改，确定关闭吗？')) return
+    if (!backLabel && dirty && !window.confirm('有未保存的修改，确定关闭吗？')) return
     onClose()
   }
+
+  useEffect(() => {
+    if (!backLabel) return
+    setNavigationGuard(() => {
+      if (!dirty) return true
+      return window.confirm('有未保存的修改，确定离开吗？')
+    })
+    return () => setNavigationGuard(null)
+  }, [backLabel, dirty, setNavigationGuard])
+
+  useEffect(() => {
+    if (!backLabel) return
+    const listener = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('.modal-backdrop')) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return
+      event.preventDefault()
+      requestClose()
+    }
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backLabel, dirty, onClose])
 
   const backButton = backLabel ? (
     <Button variant="ghost" size="sm" onClick={requestClose}>
@@ -279,6 +304,7 @@ export function SkillDetailPanel({
       const result = await window.skilldeck.skills.trash(skillKey, projectPath)
       notify(`技能已移入回收站：${shortPath(result.trashPath ?? '')}`, 'success')
       onChanged?.()
+      setNavigationGuard(null)
       onClose()
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -292,6 +318,13 @@ export function SkillDetailPanel({
     return (
       <section className="detail-panel p-5">
         {backButton ? <div className="mb-2">{backButton}</div> : null}
+        {!backLabel ? (
+          <div className="mb-2 flex justify-end">
+            <IconButton label="关闭详情" onClick={requestClose}>
+              <X />
+            </IconButton>
+          </div>
+        ) : null}
         <div className="p-3 text-center muted">
           <span className="spinner inline-block" />
           <div className="mt-3">读取技能信息…</div>
@@ -304,6 +337,13 @@ export function SkillDetailPanel({
     return (
       <section className="detail-panel p-5">
         {backButton ? <div className="mb-2">{backButton}</div> : null}
+        {!backLabel ? (
+          <div className="mb-2 flex justify-end">
+            <IconButton label="关闭详情" onClick={requestClose}>
+              <X />
+            </IconButton>
+          </div>
+        ) : null}
         <EmptyState title="无法读取技能" description="文件可能已被移动或删除。" />
       </section>
     )
