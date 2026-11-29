@@ -1,3 +1,5 @@
+import type { AppearanceConfig } from './appearance.js'
+
 export type SkillScope = 'builtin' | 'global' | 'project' | 'compat' | 'custom'
 export type SkillFileKind = 'prompt' | 'code' | 'reference' | 'asset' | 'other'
 export type ProjectType = 'real' | 'coursework' | 'experiment' | 'other'
@@ -430,7 +432,7 @@ export interface AppConfig {
   api: { enabled: boolean; port: number; token: string }
   activation: { syncEnabled: boolean; includeBuiltins: boolean; strict: boolean; injectIntro: boolean }
   backups: { retentionDays: number; maxVersionsPerFile: number }
-  ui: { theme: 'dark' | 'light' }
+  ui: { theme: 'dark' | 'light'; appearance: AppearanceConfig }
   opencode: { bin: string; mcpInstalled: boolean; cliInstalled: boolean }
   scanner: { extraSources: string[] }
   usage: { enabled: boolean }

@@ -16,6 +16,7 @@ export const LEGACY_PROJECT_META_DIR = '.skilldeck'
 export const CONFIG_PATH = path.join(APP_DATA_DIR, 'config.json')
 export const PROJECTS_PATH = path.join(APP_DATA_DIR, 'projects.json')
 export const BACKUPS_DIR = path.join(APP_DATA_DIR, 'backups')
+export const BACKGROUNDS_DIR = path.join(APP_DATA_DIR, 'backgrounds')
 export const TRASH_DIR = path.join(APP_DATA_DIR, 'trash')
 export const LOGS_DIR = path.join(APP_DATA_DIR, 'logs')
 export const CLI_DIR = path.join(APP_DATA_DIR, 'cli')

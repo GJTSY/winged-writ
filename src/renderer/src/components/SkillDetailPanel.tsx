@@ -808,7 +808,7 @@ export function SkillDetailPanel({
                 <div className="panel-title">frontmatter</div>
               </div>
               <div className="panel-body">
-                <pre className="mono max-h-[420px] overflow-auto rounded-lg border border-[var(--border)] bg-[#080c12] p-3 text-[11px] text-[var(--text-soft)]">
+                <pre className="mono max-h-[420px] overflow-auto rounded-lg border border-[var(--border)] bg-[var(--code-bg)] p-3 text-[11px] text-[var(--text-soft)]">
                   {JSON.stringify(detail.frontmatter, null, 2)}
                 </pre>
               </div>

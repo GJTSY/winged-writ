@@ -119,7 +119,7 @@ export function IntroView({
                 <div className="row-list">
                   {intro.directoryGuide.map((item) => (
                     <div key={item.path} className="row-card">
-                      <code className="mono text-[11px] text-[#a5f3fc]">{item.path}</code>
+                      <code className="mono text-[11px] text-[var(--accent-bright)]">{item.path}</code>
                       <span className="grow text-[12px] text-[var(--muted)]">{item.purpose}</span>
                     </div>
                   ))}
@@ -143,7 +143,7 @@ export function IntroView({
                     <div className="grow">
                       <div className="title">{item.step}</div>
                       {item.command ? (
-                        <pre className="mono mt-1 overflow-auto rounded-md border border-[var(--border)] bg-[#080c12] px-2 py-1 text-[11px] text-[#d7e3f1]">
+                        <pre className="mono mt-1 overflow-auto rounded-md border border-[var(--border)] bg-[var(--code-bg)] px-2 py-1 text-[11px] text-[var(--text-soft)]">
                           {item.command}
                         </pre>
                       ) : null}

@@ -1,3 +1,4 @@
+import type { AppearanceConfig } from './appearance.js'
 import type {
   ActivationPlan,
   ActivationStatus,
@@ -78,9 +79,26 @@ export interface ProjectSettingsPatch {
   injectIntro?: boolean
 }
 
+export interface AppearanceImageInput {
+  bytes: Uint8Array
+  width: number
+  height: number
+}
+
+export interface SettingsUpdateOptions {
+  image?: AppearanceImageInput
+  clearImage?: boolean
+}
+
+export interface ChosenImage {
+  name: string
+  bytes: Uint8Array
+}
+
 export interface WritApi {
   app: {
     bootstrap(): Promise<AppBootstrap>
+    initialAppearance: AppearanceConfig | null
     diagnostics(): Promise<DiagnosticsInfo>
     chooseDirectory(): Promise<string | null>
     openDataDir(): Promise<void>
@@ -123,9 +141,12 @@ export interface WritApi {
     openFolder(target: string): Promise<void>
     openOpencode(target: string): Promise<void>
   }
+  appearance: {
+    chooseImage(): Promise<ChosenImage | null>
+  }
   settings: {
     get(): Promise<AppConfig>
-    update(patch: Partial<AppConfig>): Promise<AppConfig>
+    update(patch: Partial<AppConfig>, options?: SettingsUpdateOptions): Promise<AppConfig>
     rotateToken(): Promise<AppConfig>
     opencodeStatus(force?: boolean): Promise<OpencodeStatus>
     installCli(): Promise<InstallCliResult>
@@ -178,6 +199,8 @@ export const IPC = {
   appOpenExternal: 'app:open-external',
   appShowItemInFolder: 'app:show-item-in-folder',
   appCopyText: 'app:copy-text',
+
+  appearanceChooseImage: 'appearance:choose-image',
 
   skillsScan: 'skills:scan',
   skillsGet: 'skills:get',

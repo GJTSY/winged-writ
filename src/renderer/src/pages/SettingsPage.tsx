@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Archive,
   BarChart3,
@@ -7,20 +7,34 @@ import {
   Clipboard,
   Database,
   FolderOpen,
+  Image as ImageIcon,
   KeyRound,
+  Palette,
   Plug,
   RefreshCw,
+  RotateCcw,
   Server,
   Settings2,
+  Sparkles,
   Terminal,
   Trash2,
   XCircle
 } from 'lucide-react'
 import type { AppConfig, DiagnosticsInfo, OpencodeStatus, UsageDbStatus } from '../../../shared/types'
+import type { AppearanceConfig, BackgroundConfig, PaletteMode } from '../../../shared/appearance'
+import { DEFAULT_APPEARANCE } from '../../../shared/appearance'
+import type { SettingsUpdateOptions } from '../../../shared/ipc'
 import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, Field, SectionTitle, Stat } from '../components/ui'
 import { formatDate, shortPath } from '../lib/format'
+import {
+  applyAppearance,
+  normalizeBackgroundFile,
+  releasePreview,
+  storedBackgroundUrl,
+  type NormalizedBackground
+} from '../lib/appearance'
 
 export function SettingsPage(): ReactNode {
   const config = useAppStore((state) => state.config)
@@ -40,10 +54,27 @@ export function SettingsPage(): ReactNode {
   const [cleaning, setCleaning] = useState(false)
   const [usageStatus, setUsageStatus] = useState<UsageDbStatus | null>(null)
   const [checkingUsage, setCheckingUsage] = useState(false)
+  const [pendingImage, setPendingImage] = useState<NormalizedBackground | null>(null)
+  const [choosingImage, setChoosingImage] = useState(false)
+  const pendingImageRef = useRef<NormalizedBackground | null>(null)
 
   useEffect(() => {
     if (config) setForm(config)
   }, [config])
+
+  useEffect(() => {
+    if (!form) return
+    applyAppearance(form.ui.appearance, pendingImage?.previewUrl ?? null)
+  }, [form?.ui.appearance, pendingImage])
+
+  useEffect(() => {
+    return () => {
+      releasePreview(pendingImageRef.current?.previewUrl)
+      pendingImageRef.current = null
+      const current = useAppStore.getState().config
+      if (current) applyAppearance(current.ui.appearance)
+    }
+  }, [])
 
   const refreshStatus = async () => {
     try {
@@ -65,13 +96,52 @@ export function SettingsPage(): ReactNode {
 
   if (!form) return null
 
+  const appearance = form.ui.appearance
+  const background = appearance.background
+  const backgroundUrl = pendingImage?.previewUrl ?? storedBackgroundUrl(appearance)
+  const previewStyle: CSSProperties =
+    background.kind === 'image' && backgroundUrl
+      ? {
+          backgroundImage: `url("${backgroundUrl}")`,
+          backgroundSize: background.fit === 'tile' ? '220px auto' : background.fit,
+          backgroundRepeat: background.fit === 'tile' ? 'repeat' : 'no-repeat',
+          backgroundPosition: 'center',
+          filter: `blur(${background.blur}px) brightness(${background.brightness}%) saturate(${background.saturation}%)`
+        }
+      : background.kind === 'gradient'
+        ? { backgroundImage: `linear-gradient(135deg, ${background.color}, ${background.color2})` }
+        : background.kind === 'solid'
+          ? { background: background.color }
+          : {
+              background:
+                'radial-gradient(circle at 12% -10%, rgb(var(--accent-rgb) / 0.16), transparent 22rem), radial-gradient(circle at 86% 0%, rgb(var(--secondary-rgb) / 0.14), transparent 20rem), var(--bg)'
+            }
+  const shade = Math.max(0, Math.min(90, background.dim)) / 100
+
   const save = async () => {
     setSaving(true)
     try {
-      const next = await window.writ.settings.update(form)
+      const options: SettingsUpdateOptions = {}
+      if (pendingImageRef.current && form.ui.appearance.background.kind === 'image') {
+        options.image = {
+          bytes: pendingImageRef.current.bytes,
+          width: pendingImageRef.current.width,
+          height: pendingImageRef.current.height
+        }
+      } else if (
+        form.ui.appearance.background.kind === 'none' ||
+        (form.ui.appearance.background.kind !== 'image' && form.ui.appearance.background.image)
+      ) {
+        options.clearImage = true
+      }
+      const next = await window.writ.settings.update(form, options)
       const usageChanged = config ? config.usage.enabled !== next.usage.enabled : false
       setConfig(next)
       setForm(next)
+      applyAppearance(next.ui.appearance)
+      releasePreview(pendingImageRef.current?.previewUrl)
+      pendingImageRef.current = null
+      setPendingImage(null)
       if (usageChanged) {
         if (next.usage.enabled) void useAppStore.getState().refreshUsage(true)
         else useAppStore.getState().clearUsage()
@@ -84,6 +154,136 @@ export function SettingsPage(): ReactNode {
     } finally {
       setSaving(false)
     }
+  }
+
+  const updateAppearance = (updater: (appearance: AppearanceConfig) => AppearanceConfig) => {
+    setForm((current) =>
+      current
+        ? {
+            ...current,
+            ui: {
+              ...current.ui,
+              appearance: updater(current.ui.appearance)
+            }
+          }
+        : current
+    )
+  }
+
+  const replacePendingImage = (next: NormalizedBackground | null) => {
+    releasePreview(pendingImageRef.current?.previewUrl)
+    pendingImageRef.current = next
+    setPendingImage(next)
+  }
+
+  const chooseBackground = async () => {
+    setChoosingImage(true)
+    try {
+      const chosen = await window.writ.appearance.chooseImage()
+      if (!chosen) return
+      const normalized = await normalizeBackgroundFile(chosen)
+      replacePendingImage(normalized)
+      updateAppearance((appearance) => ({
+        ...appearance,
+        background: { ...appearance.background, kind: 'image' },
+        palette: {
+          ...appearance.palette,
+          mode: appearance.palette.mode === 'classic' ? 'auto' : appearance.palette.mode,
+          seed: normalized.seed ?? appearance.palette.seed
+        }
+      }))
+      if (!normalized.seed) {
+        notify('这张图接近灰度，已保留当前强调色', 'warning')
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setChoosingImage(false)
+    }
+  }
+
+  const removeBackground = () => {
+    replacePendingImage(null)
+    updateAppearance((appearance) => ({
+      ...appearance,
+      background: { ...appearance.background, kind: 'none', image: '', hash: '' }
+    }))
+  }
+
+  const setBackgroundKind = (kind: BackgroundConfig['kind']) => {
+    if (kind !== 'image') replacePendingImage(null)
+    updateAppearance((appearance) => ({
+      ...appearance,
+      background: { ...appearance.background, kind },
+      palette:
+        (kind === 'solid' || kind === 'gradient') && appearance.palette.mode === 'auto'
+          ? { ...appearance.palette, seed: appearance.background.color }
+          : appearance.palette
+    }))
+  }
+
+  const setBackgroundValue = <K extends keyof BackgroundConfig>(key: K, value: BackgroundConfig[K]) => {
+    updateAppearance((appearance) => ({
+      ...appearance,
+      background: { ...appearance.background, [key]: value },
+      palette:
+        key === 'color' &&
+        appearance.background.kind !== 'image' &&
+        appearance.palette.mode === 'auto' &&
+        typeof value === 'string'
+          ? { ...appearance.palette, seed: value }
+          : appearance.palette
+    }))
+  }
+
+  const setPaletteMode = (mode: PaletteMode) => {
+    updateAppearance((appearance) => ({
+      ...appearance,
+      palette: {
+        ...appearance.palette,
+        mode,
+        seed:
+          mode === 'auto'
+            ? (pendingImageRef.current?.seed ??
+              (appearance.background.kind === 'solid' || appearance.background.kind === 'gradient'
+                ? appearance.background.color
+                : appearance.palette.seed || DEFAULT_APPEARANCE.palette.seed))
+            : appearance.palette.seed || DEFAULT_APPEARANCE.palette.seed
+      }
+    }))
+  }
+
+  const useSeedFromBackground = () => {
+    const seed = pendingImageRef.current?.seed
+    if (!seed) {
+      notify('当前背景没有可用的主题色，请手动选择', 'warning')
+      return
+    }
+    updateAppearance((appearance) => ({
+      ...appearance,
+      palette: { ...appearance.palette, mode: 'auto', seed }
+    }))
+  }
+
+  const applyPreset = (preset: 'immersive' | 'balanced' | 'clear') => {
+    const values =
+      preset === 'immersive'
+        ? { blur: 26, dim: 38, brightness: 88, saturation: 112 }
+        : preset === 'balanced'
+          ? { blur: 12, dim: 55, brightness: 96, saturation: 106 }
+          : { blur: 0, dim: 72, brightness: 100, saturation: 100 }
+    updateAppearance((appearance) => ({
+      ...appearance,
+      background: { ...appearance.background, ...values }
+    }))
+  }
+
+  const resetAppearance = () => {
+    replacePendingImage(null)
+    updateAppearance(() => ({
+      background: { ...DEFAULT_APPEARANCE.background },
+      palette: { ...DEFAULT_APPEARANCE.palette }
+    }))
   }
 
   const rotateToken = async () => {
@@ -195,6 +395,254 @@ export function SettingsPage(): ReactNode {
           <Button variant="primary" loading={saving} onClick={() => void save()}>
             保存设置
           </Button>
+        </div>
+      </div>
+
+      <div className="panel appearance-panel">
+        <div className="panel-header">
+          <div>
+            <div className="panel-title">外观</div>
+            <div className="panel-subtitle">自定义背景，主题色可以从背景图片自动提取</div>
+          </div>
+          <Palette size={17} className="text-[var(--accent)]" />
+        </div>
+        <div className="panel-body appearance-layout">
+          <div className="appearance-preview">
+            <div className="appearance-preview-media" style={previewStyle} />
+            <div
+              className="appearance-preview-shade"
+              style={{
+                background: `linear-gradient(180deg, rgb(0 0 0 / ${shade * 0.7}), rgb(0 0 0 / ${shade}))`
+              }}
+            />
+            <div className="appearance-preview-copy">
+              <div className="appearance-preview-title">羽书</div>
+              <div className="appearance-preview-subtitle">
+                {background.kind === 'image'
+                  ? '背景图片预览'
+                  : background.kind === 'gradient'
+                    ? '渐变背景预览'
+                    : background.kind === 'solid'
+                      ? '纯色背景预览'
+                      : '经典主题预览'}
+              </div>
+            </div>
+          </div>
+
+          <div className="appearance-controls">
+            <div className="field">
+              <span className="field-label">背景来源</span>
+              <div className="chip-row">
+                {(
+                  [
+                    ['none', '无'],
+                    ['solid', '纯色'],
+                    ['gradient', '渐变'],
+                    ['image', '图片']
+                  ] as const
+                ).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={`chip ${background.kind === kind ? 'active' : ''}`}
+                    onClick={() => setBackgroundKind(kind)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {background.kind === 'solid' ? (
+              <div className="form-grid">
+                <ColorField
+                  label="背景色"
+                  value={background.color}
+                  onChange={(value) => setBackgroundValue('color', value)}
+                />
+              </div>
+            ) : null}
+
+            {background.kind === 'gradient' ? (
+              <div className="form-grid">
+                <ColorField
+                  label="起始色"
+                  value={background.color}
+                  onChange={(value) => setBackgroundValue('color', value)}
+                />
+                <ColorField
+                  label="结束色"
+                  value={background.color2}
+                  onChange={(value) => setBackgroundValue('color2', value)}
+                />
+              </div>
+            ) : null}
+
+            {background.kind === 'image' ? (
+              <>
+                <div className="actions-row">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={choosingImage}
+                    onClick={() => void chooseBackground()}
+                  >
+                    <ImageIcon /> {pendingImage || background.image ? '更换图片' : '选择图片'}
+                  </Button>
+                  {pendingImage || background.image ? (
+                    <Button size="sm" variant="ghost" onClick={removeBackground}>
+                      <Trash2 /> 移除
+                    </Button>
+                  ) : null}
+                  <span className="text-[11px] text-[var(--muted-2)]">
+                    {pendingImage
+                      ? `${pendingImage.width}×${pendingImage.height} · ${Math.round(pendingImage.bytes.length / 1024)} KB`
+                      : background.image
+                        ? '已保存到数据目录'
+                        : 'PNG / JPEG / WebP / AVIF'}
+                  </span>
+                </div>
+
+                <div className="form-grid">
+                  <Field label="适配方式">
+                    <select
+                      className="select"
+                      value={background.fit}
+                      onChange={(event) =>
+                        setBackgroundValue('fit', event.target.value as BackgroundConfig['fit'])
+                      }
+                    >
+                      <option value="cover">填充（推荐）</option>
+                      <option value="contain">完整显示</option>
+                      <option value="tile">平铺</option>
+                    </select>
+                  </Field>
+                  <Field label="快捷预设">
+                    <div className="chip-row">
+                      <button type="button" className="chip" onClick={() => applyPreset('immersive')}>
+                        沉浸
+                      </button>
+                      <button type="button" className="chip" onClick={() => applyPreset('balanced')}>
+                        均衡
+                      </button>
+                      <button type="button" className="chip" onClick={() => applyPreset('clear')}>
+                        清晰
+                      </button>
+                    </div>
+                  </Field>
+                </div>
+
+                <div className="form-grid">
+                  <RangeField
+                    label="模糊"
+                    value={background.blur}
+                    min={0}
+                    max={40}
+                    suffix="px"
+                    onChange={(value) => setBackgroundValue('blur', value)}
+                  />
+                  <RangeField
+                    label="遮罩"
+                    value={background.dim}
+                    min={0}
+                    max={90}
+                    suffix="%"
+                    onChange={(value) => setBackgroundValue('dim', value)}
+                  />
+                  <RangeField
+                    label="亮度"
+                    value={background.brightness}
+                    min={40}
+                    max={140}
+                    suffix="%"
+                    onChange={(value) => setBackgroundValue('brightness', value)}
+                  />
+                  <RangeField
+                    label="饱和度"
+                    value={background.saturation}
+                    min={0}
+                    max={180}
+                    suffix="%"
+                    onChange={(value) => setBackgroundValue('saturation', value)}
+                  />
+                </div>
+              </>
+            ) : null}
+
+            <div className="divider" />
+
+            <div className="field">
+              <span className="field-label">主题色</span>
+              <div className="chip-row">
+                {(
+                  [
+                    ['auto', '跟随背景'],
+                    ['classic', '经典青色'],
+                    ['manual', '手动']
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`chip ${appearance.palette.mode === mode ? 'active' : ''}`}
+                    onClick={() => setPaletteMode(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {appearance.palette.mode !== 'classic' ? (
+              <div className="actions-row">
+                <ColorField
+                  label="种子色"
+                  value={appearance.palette.seed}
+                  onChange={(value) =>
+                    updateAppearance((current) => ({
+                      ...current,
+                      palette: { ...current.palette, mode: 'manual', seed: value }
+                    }))
+                  }
+                />
+                {pendingImage?.seed ? (
+                  <Button size="sm" variant="ghost" onClick={useSeedFromBackground}>
+                    <Sparkles /> 从背景重取
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="theme-swatches">
+              {(
+                [
+                  ['强调色', 'var(--accent)'],
+                  ['次级色', 'var(--secondary)'],
+                  ['背景', 'var(--bg)'],
+                  ['面板', 'var(--panel-strong)'],
+                  ['正文', 'var(--text)']
+                ] as const
+              ).map(([label, color]) => (
+                <div className="theme-swatch" key={label}>
+                  <span className="theme-swatch-color" style={{ background: color }} />
+                  <span>{label}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="actions-row">
+              <Button size="sm" variant="ghost" onClick={resetAppearance}>
+                <RotateCcw /> 恢复默认外观
+              </Button>
+              <span className="text-[11px] text-[var(--muted-2)]">
+                修改会即时预览，点击“保存设置”后写入配置。
+              </span>
+            </div>
+
+            <Callout tone="info">
+              背景图片会复制到羽书数据目录并转为 WebP；主题色只在本机计算，不上传任何数据。
+            </Callout>
+          </div>
         </div>
       </div>
 
@@ -542,7 +990,7 @@ export function SettingsPage(): ReactNode {
             </Button>
           </div>
           <div className="panel-body">
-            <pre className="mono overflow-auto rounded-xl border border-[var(--border)] bg-[#080c12] p-4 text-[11px] leading-relaxed text-[var(--text-soft)]">
+            <pre className="mono overflow-auto rounded-xl border border-[var(--border)] bg-[var(--code-bg)] p-4 text-[11px] leading-relaxed text-[var(--text-soft)]">
               {mcpSnippet}
             </pre>
           </div>
@@ -574,7 +1022,7 @@ export function SettingsPage(): ReactNode {
                   <Stat label="平台" value={`${diagnostics.platform} / ${diagnostics.arch}`} small />
                   <Stat label="OpenCode" value={diagnostics.opencode.version ?? '—'} small />
                 </div>
-                <pre className="mono max-h-[360px] overflow-auto rounded-xl border border-[var(--border)] bg-[#080c12] p-4 text-[11px] text-[var(--text-soft)]">
+                <pre className="mono max-h-[360px] overflow-auto rounded-xl border border-[var(--border)] bg-[var(--code-bg)] p-4 text-[11px] text-[var(--text-soft)]">
                   {JSON.stringify(diagnostics, null, 2)}
                 </pre>
               </>
@@ -590,5 +1038,66 @@ export function SettingsPage(): ReactNode {
         <span>Electron + React + TypeScript</span>
       </div>
     </div>
+  )
+}
+
+function RangeField({
+  label,
+  value,
+  min,
+  max,
+  suffix,
+  onChange
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  suffix?: string
+  onChange: (value: number) => void
+}): ReactNode {
+  return (
+    <label className="field">
+      <span className="field-label flex items-center justify-between gap-2">
+        <span>{label}</span>
+        <span className="mono text-[var(--muted-2)]">
+          {value}
+          {suffix}
+        </span>
+      </span>
+      <input
+        className="range"
+        type="range"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(event) => onChange(Number(event.target.value))}
+      />
+    </label>
+  )
+}
+
+function ColorField({
+  label,
+  value,
+  onChange
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+}): ReactNode {
+  return (
+    <label className="field color-field">
+      <span className="field-label">{label}</span>
+      <span className="color-input-row">
+        <input
+          className="color-input"
+          type="color"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <span className="mono">{value}</span>
+      </span>
+    </label>
   )
 }

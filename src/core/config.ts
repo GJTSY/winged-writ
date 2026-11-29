@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { AppConfig } from '../shared/types.js'
+import { DEFAULT_APPEARANCE } from '../shared/appearance.js'
 import { getAppDb } from './db.js'
 import {
   APP_DATA_DIR,
   BACKUPS_DIR,
+  BACKGROUNDS_DIR,
   CLI_DIR,
   CONFIG_PATH,
   LOGS_DIR,
@@ -35,7 +37,35 @@ const AppConfigSchema = z.object({
       maxVersionsPerFile: z.number().int().min(1).max(200).default(30)
     })
     .default({ retentionDays: 14, maxVersionsPerFile: 30 }),
-  ui: z.object({ theme: z.enum(['dark', 'light']).default('dark') }).default({ theme: 'dark' }),
+  ui: z
+    .object({
+      theme: z.enum(['dark', 'light']).default('dark'),
+      appearance: z
+        .object({
+          background: z
+            .object({
+              kind: z.enum(['none', 'solid', 'gradient', 'image']).default('none'),
+              color: z.string().default('#0b1220'),
+              color2: z.string().default('#1a1030'),
+              image: z.string().default(''),
+              hash: z.string().default(''),
+              fit: z.enum(['cover', 'contain', 'tile']).default('cover'),
+              blur: z.number().min(0).max(40).default(0),
+              dim: z.number().min(0).max(90).default(55),
+              brightness: z.number().min(40).max(140).default(100),
+              saturation: z.number().min(0).max(180).default(100)
+            })
+            .default({ ...DEFAULT_APPEARANCE.background }),
+          palette: z
+            .object({
+              mode: z.enum(['auto', 'classic', 'manual']).default('classic'),
+              seed: z.string().default(DEFAULT_APPEARANCE.palette.seed)
+            })
+            .default({ ...DEFAULT_APPEARANCE.palette })
+        })
+        .default({ ...DEFAULT_APPEARANCE })
+    })
+    .default({ theme: 'dark', appearance: { ...DEFAULT_APPEARANCE } }),
   opencode: z
     .object({
       bin: z.string().default(''),
@@ -65,6 +95,7 @@ export async function ensureAppDirs(): Promise<void> {
   await Promise.all([
     ensureDir(APP_DATA_DIR),
     ensureDir(BACKUPS_DIR),
+    ensureDir(BACKGROUNDS_DIR),
     ensureDir(TRASH_DIR),
     ensureDir(LOGS_DIR),
     ensureDir(CLI_DIR)
@@ -145,7 +176,22 @@ export async function updateAppConfig(patch: {
     api: { ...current.api, ...(patch.api ?? {}) },
     activation: { ...current.activation, ...(patch.activation ?? {}) },
     backups: { ...current.backups, ...(patch.backups ?? {}) },
-    ui: { ...current.ui, ...(patch.ui ?? {}) },
+    ui: {
+      ...current.ui,
+      ...(patch.ui ?? {}),
+      appearance: {
+        ...current.ui.appearance,
+        ...(patch.ui?.appearance ?? {}),
+        background: {
+          ...current.ui.appearance.background,
+          ...(patch.ui?.appearance?.background ?? {})
+        },
+        palette: {
+          ...current.ui.appearance.palette,
+          ...(patch.ui?.appearance?.palette ?? {})
+        }
+      }
+    },
     opencode: { ...current.opencode, ...(patch.opencode ?? {}) },
     scanner: { ...current.scanner, ...(patch.scanner ?? {}) },
     usage: { ...current.usage, ...(patch.usage ?? {}) }

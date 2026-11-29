@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import type { SkillSummary } from '../../../shared/types'
 import type { CardDirection } from '../lib/card-nav'
-import { cn, formatBytes, relativeTime, scopeLabel, scopeTone, truncate } from '../lib/format'
+import { formatBytes, relativeTime, scopeLabel, scopeTone, truncate } from '../lib/format'
 import { Badge, IconButton } from './ui'
 
 function ScopeIcon({ scope }: { scope: string }): ReactNode {
@@ -67,7 +67,7 @@ export function SkillCard({
       data-active={active}
       data-selected={selected}
       data-shadowed={skill.shadowed}
-      className={cn('skill-card group select-none', selected && 'ring-1 ring-[rgba(167,139,250,0.35)]')}
+      className="skill-card group select-none"
       role="button"
       tabIndex={0}
       aria-pressed={mode === 'activation' ? active : undefined}

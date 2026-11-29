@@ -6,7 +6,7 @@
 
 ## 项目现状
 
-当前是 **v0.3.0**，已经完成并在 Windows 11 上实测：
+当前是 **v0.4.0**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.4.2 + Node.js 24
 - 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
@@ -18,11 +18,14 @@
 - 写入项目 OpenCode `skill.use` policies，支持预览 diff
 - 静态策略检查 + 免费模型深度验证
 - CLI、MCP、本地 REST API
+- 自定义背景（纯色/渐变/图片），主题色可从背景自动提取
 - NSIS 安装包 + 便携版
 
 尚未包含：
 
 - 技能市场、拖拽排序、云同步
+- 浅色主题（当前仅深色；配置字段保留）
+- 每个项目独立背景（当前为全局外观）
 - 非 Windows 平台的正式测试
 - 代码签名（安装包未签名）
 
@@ -187,6 +190,18 @@ CLI (writ) + MCP (writ mcp)
 
 格式规范见 [`docs/INTRO_FORMAT.md`](docs/INTRO_FORMAT.md)，提示词见 [`docs/AI_PROMPTS.md`](docs/AI_PROMPTS.md)。
 
+### 6. 背景与主题色
+
+设置页“外观”支持：
+
+- 背景来源：无、纯色、渐变、图片
+- 图片导入后自动缩放到最长边 2560，转为 WebP 存入 `%APPDATA%\羽书\backgrounds`
+- 适配方式、模糊、遮罩、亮度、饱和度，以及沉浸/均衡/清晰预设
+- 主题色：跟随背景、经典青色、手动选色
+- 自动模式从背景提取种子色，在 OKLCH 空间派生强调色、面板和文字色，并检查对比度；灰度图片自动回退到经典主题
+
+背景修改会即时预览，点击“保存设置”后写入配置。图片只在本机处理，不上传。
+
 ## 敏感操作与自动化边界
 
 羽书是本地工具，但涉及文件读写、OpenCode 配置修改和可选的模型调用。下面把所有自动化/敏感操作写清楚。
@@ -291,8 +306,9 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 ```
 %APPDATA%\羽书\
 ├─ data\writ.db      # 本地数据库：设置、项目缓存、用量索引、备份索引
-├─ config.json            # API token、默认值、扫描源（数据库镜像）
+├─ config.json            # API token、默认值、外观配置（数据库镜像）
 ├─ projects.json          # 项目索引（数据库镜像）
+├─ backgrounds\           # 自定义背景（归一化后的 WebP）
 ├─ backups\
 │  ├─ skills\             # 技能备份 zip
 │  └─ db\                 # 数据库备份

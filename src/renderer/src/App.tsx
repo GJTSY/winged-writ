@@ -20,6 +20,7 @@ import { DataPage } from './pages/DataPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { IconButton, ToastHost } from './components/ui'
 import { cn } from './lib/format'
+import { applyAppearance } from './lib/appearance'
 import { APP_VERSION } from '../../shared/version'
 
 function Sidebar(): ReactNode {
@@ -156,6 +157,7 @@ export default function App(): ReactNode {
   const loading = useAppStore((state) => state.loading)
   const error = useAppStore((state) => state.error)
   const view = useAppStore((state) => state.view)
+  const config = useAppStore((state) => state.config)
   const load = useAppStore((state) => state.load)
   const setView = useAppStore((state) => state.setView)
   const goBack = useAppStore((state) => state.goBack)
@@ -180,6 +182,10 @@ export default function App(): ReactNode {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (config) applyAppearance(config.ui.appearance)
+  }, [config])
 
   useEffect(() => {
     const offSkills = window.writ.events.onSkillsChanged(() => {
@@ -312,47 +318,53 @@ export default function App(): ReactNode {
 
   if (!ready) {
     return (
-      <div className="app-shell">
-        <Sidebar />
-        <main className="main">
-          <div className="loading-screen">
-            {loading ? (
-              <>
-                <div className="brand-mark" style={{ width: 52, height: 52, fontSize: 20 }}>
-                  S
-                </div>
-                <span className="spinner" />
-                <div>正在扫描技能与项目…</div>
-              </>
-            ) : (
-              <>
-                <div className="text-[var(--red)]">启动失败</div>
-                <div className="max-w-[640px] text-center text-[12px] text-[var(--muted)]">{error}</div>
-                <button type="button" className="btn btn-primary" onClick={() => void load()}>
-                  <RefreshCw size={15} /> 重试
-                </button>
-              </>
-            )}
-          </div>
-        </main>
-        <ToastHost />
-      </div>
+      <>
+        <div className="app-backdrop" aria-hidden="true" />
+        <div className="app-shell">
+          <Sidebar />
+          <main className="main">
+            <div className="loading-screen">
+              {loading ? (
+                <>
+                  <div className="brand-mark" style={{ width: 52, height: 52, fontSize: 20 }}>
+                    羽
+                  </div>
+                  <span className="spinner" />
+                  <div>正在扫描技能与项目…</div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[var(--red)]">启动失败</div>
+                  <div className="max-w-[640px] text-center text-[12px] text-[var(--muted)]">{error}</div>
+                  <button type="button" className="btn btn-primary" onClick={() => void load()}>
+                    <RefreshCw size={15} /> 重试
+                  </button>
+                </>
+              )}
+            </div>
+          </main>
+          <ToastHost />
+        </div>
+      </>
     )
   }
 
   return (
-    <div className="app-shell">
-      <Sidebar />
-      <main className="main">
-        {view.name === 'skills' ? <SkillsPage /> : null}
-        {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} initialTab={view.tab} /> : null}
-        {view.name === 'projects' ? <ProjectsPage /> : null}
-        {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
-        {view.name === 'usage' ? <UsagePage /> : null}
-        {view.name === 'data' ? <DataPage /> : null}
-        {view.name === 'settings' ? <SettingsPage /> : null}
-      </main>
-      <ToastHost />
-    </div>
+    <>
+      <div className="app-backdrop" aria-hidden="true" />
+      <div className="app-shell">
+        <Sidebar />
+        <main className="main">
+          {view.name === 'skills' ? <SkillsPage /> : null}
+          {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} initialTab={view.tab} /> : null}
+          {view.name === 'projects' ? <ProjectsPage /> : null}
+          {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
+          {view.name === 'usage' ? <UsagePage /> : null}
+          {view.name === 'data' ? <DataPage /> : null}
+          {view.name === 'settings' ? <SettingsPage /> : null}
+        </main>
+        <ToastHost />
+      </div>
+    </>
   )
 }

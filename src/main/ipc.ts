@@ -1,4 +1,5 @@
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AppConfig,
@@ -10,11 +11,12 @@ import type {
   UpdateSkillMetaInput,
   UsageQuery
 } from '../shared/types.js'
-import { IPC, type IpcResult, type ProjectSettingsPatch } from '../shared/ipc.js'
+import { IPC, type ChosenImage, type IpcResult, type ProjectSettingsPatch, type SettingsUpdateOptions } from '../shared/ipc.js'
 import { loadAppConfig, rotateApiToken, updateAppConfig } from '../core/config.js'
 import { cleanupBackups } from '../core/fs-utils.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import { APP_DATA_DIR, CONFIG_PATH, PROJECTS_PATH, getGlobalSkillSources } from '../core/paths.js'
+import { MAX_BACKGROUND_SOURCE_BYTES, pruneBackgrounds, saveBackgroundImage } from './appearance-service.js'
 import { getSkillDetail } from '../core/scanner.js'
 import {
   createSkill,
@@ -210,16 +212,73 @@ export function registerIpc(): void {
   handle(IPC.projectsOpenOpencode, (target: string) => openInOpencode(path.resolve(target)))
 
   handle(IPC.settingsGet, () => loadAppConfig())
-  handle(IPC.settingsUpdate, async (patch: Partial<AppConfig>) => {
-    const next = await updateAppConfig({
-      api: patch.api,
-      activation: patch.activation,
-      backups: patch.backups,
-      ui: patch.ui,
-      opencode: patch.opencode,
-      scanner: patch.scanner,
-      usage: patch.usage
+
+  handle(IPC.appearanceChooseImage, async (): Promise<ChosenImage | null> => {
+    const result = await dialog.showOpenDialog({
+      title: '选择背景图片',
+      defaultPath: app.getPath('pictures'),
+      properties: ['openFile'],
+      filters: [
+        { name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp'] }
+      ]
     })
+    const file = result.filePaths[0]
+    if (result.canceled || !file) return null
+    const info = await fs.stat(file)
+    if (info.size > MAX_BACKGROUND_SOURCE_BYTES) {
+      throw new Error(`图片超过 ${Math.round(MAX_BACKGROUND_SOURCE_BYTES / 1024 / 1024)}MB，请先压缩`)
+    }
+    const buffer = await fs.readFile(file)
+    return { name: path.basename(file), bytes: new Uint8Array(buffer) }
+  })
+
+  handle(IPC.settingsUpdate, async (patch: Partial<AppConfig>, options?: SettingsUpdateOptions) => {
+    let nextPatch = patch
+    if (options?.image) {
+      if (!patch.ui?.appearance) throw new Error('缺少外观配置，无法保存背景')
+      const saved = await saveBackgroundImage(options.image.bytes)
+      nextPatch = {
+        ...patch,
+        ui: {
+          ...patch.ui,
+          appearance: {
+            ...patch.ui.appearance,
+            background: {
+              ...patch.ui.appearance.background,
+              kind: 'image',
+              image: saved.image,
+              hash: saved.hash
+            }
+          }
+        }
+      }
+    } else if (options?.clearImage && patch.ui?.appearance) {
+      nextPatch = {
+        ...patch,
+        ui: {
+          ...patch.ui,
+          appearance: {
+            ...patch.ui.appearance,
+            background: {
+              ...patch.ui.appearance.background,
+              image: '',
+              hash: ''
+            }
+          }
+        }
+      }
+    }
+
+    const next = await updateAppConfig({
+      api: nextPatch.api,
+      activation: nextPatch.activation,
+      backups: nextPatch.backups,
+      ui: nextPatch.ui,
+      opencode: nextPatch.opencode,
+      scanner: nextPatch.scanner,
+      usage: nextPatch.usage
+    })
+    await pruneBackgrounds(next.ui.appearance.background.image)
     if (patch.api) await restartApiServer()
     return next
   })

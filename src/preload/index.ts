@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type IpcError, type IpcResult, type WritApi } from '../shared/ipc.js'
+import { IPC, type IpcError, type IpcResult, type SettingsUpdateOptions, type WritApi } from '../shared/ipc.js'
+import type { AppearanceConfig } from '../shared/appearance.js'
 import type {
   AppBootstrap,
   AppConfig,
@@ -53,9 +54,21 @@ function subscribePayload<T>(channel: string, callback: (payload: T) => void): (
   return () => ipcRenderer.removeListener(channel, listener)
 }
 
+function readInitialAppearance(): AppearanceConfig | null {
+  const prefix = '--writ-appearance='
+  const arg = process.argv.find((value) => value.startsWith(prefix))
+  if (!arg) return null
+  try {
+    return JSON.parse(decodeURIComponent(arg.slice(prefix.length))) as AppearanceConfig
+  } catch {
+    return null
+  }
+}
+
 const api: WritApi = {
   app: {
     bootstrap: () => invoke<AppBootstrap>(IPC.appBootstrap),
+    initialAppearance: readInitialAppearance(),
     diagnostics: () => invoke<DiagnosticsInfo>(IPC.appDiagnostics),
     chooseDirectory: () => invoke<string | null>(IPC.appChooseDirectory),
     openDataDir: () => invoke<void>(IPC.appOpenDataDir),
@@ -110,9 +123,13 @@ const api: WritApi = {
     openFolder: (target: string) => invoke<void>(IPC.projectsOpenFolder, target),
     openOpencode: (target: string) => invoke<void>(IPC.projectsOpenOpencode, target)
   },
+  appearance: {
+    chooseImage: () => invoke(IPC.appearanceChooseImage)
+  },
   settings: {
     get: () => invoke<AppConfig>(IPC.settingsGet),
-    update: (patch: Partial<AppConfig>) => invoke<AppConfig>(IPC.settingsUpdate, patch),
+    update: (patch: Partial<AppConfig>, options?: SettingsUpdateOptions) =>
+      invoke<AppConfig>(IPC.settingsUpdate, patch, options),
     rotateToken: () => invoke<AppConfig>(IPC.settingsRotateToken),
     opencodeStatus: (force?: boolean) => invoke<OpencodeStatus>(IPC.settingsOpencodeStatus, force),
     installCli: () => invoke(IPC.settingsInstallCli),

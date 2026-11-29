@@ -213,6 +213,41 @@ export async function atomicWriteText(
   }
 }
 
+export async function atomicWriteBytes(file: string, payload: Uint8Array): Promise<void> {
+  await ensureDir(path.dirname(file))
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomUUID()}.tmp`)
+  const handle = await fs.open(tmp, 'w')
+  try {
+    await handle.writeFile(payload)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+  let lastError: unknown
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await fs.rename(tmp, file)
+      return
+    } catch (error) {
+      lastError = error
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+        await new Promise((resolve) => setTimeout(resolve, 80 * (attempt + 1)))
+        continue
+      }
+      break
+    }
+  }
+  try {
+    await fs.copyFile(tmp, file)
+    await fs.unlink(tmp).catch(() => undefined)
+    return
+  } catch {
+    await fs.unlink(tmp).catch(() => undefined)
+    throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  }
+}
+
 export async function readJsonFile<T>(file: string, fallback: T): Promise<T> {
   try {
     const info = await readTextFile(file)

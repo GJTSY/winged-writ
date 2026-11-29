@@ -3,7 +3,10 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { IPC } from '../shared/ipc.js'
+import { DEFAULT_APPEARANCE, resolveWindowBackground, type AppearanceConfig } from '../shared/appearance.js'
+import { loadAppConfig } from '../core/config.js'
 import { registerIpc } from './ipc.js'
+import { registerMediaProtocol, registerMediaScheme } from './media-protocol.js'
 import { startApiServer, stopApiServer } from './api-server.js'
 import { startWatcher, stopWatcher } from './watcher.js'
 import { scheduleStartupUsageScan } from './usage-service.js'
@@ -14,10 +17,13 @@ import { APP_DATA_DIR } from '../core/paths.js'
 import { logError, logInfo } from './logger.js'
 
 let mainWindow: BrowserWindow | undefined
+let currentAppearance: AppearanceConfig = DEFAULT_APPEARANCE
 
 app.setName('羽书')
 app.setPath('userData', APP_DATA_DIR)
 process.env.WRIT_VERSION = app.getVersion()
+
+registerMediaScheme()
 
 function preloadPath(): string {
   const mjs = fileURLToPath(new URL('../preload/index.mjs', import.meta.url))
@@ -45,7 +51,7 @@ function createWindow(): BrowserWindow {
     minWidth: 1080,
     minHeight: 700,
     show: false,
-    backgroundColor: '#0a0c10',
+    backgroundColor: resolveWindowBackground(currentAppearance),
     autoHideMenuBar: true,
     title: '羽书',
     icon: iconPath(),
@@ -54,7 +60,10 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      spellcheck: false
+      spellcheck: false,
+      additionalArguments: [
+        `--writ-appearance=${encodeURIComponent(JSON.stringify(currentAppearance))}`
+      ]
     }
   })
 
@@ -121,6 +130,13 @@ if (!gotLock) {
     }
 
     registerIpc()
+    try {
+      const config = await loadAppConfig()
+      currentAppearance = config.ui.appearance
+    } catch (error) {
+      logError('读取外观配置失败', error)
+    }
+    registerMediaProtocol()
     mainWindow = createWindow()
 
     try {

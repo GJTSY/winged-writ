@@ -741,7 +741,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
               </div>
             </div>
 
-            <div className="panel" style={{ borderColor: 'rgba(251,113,133,0.2)' }}>
+            <div className="panel" style={{ borderColor: 'rgb(var(--red-rgb) / 0.2)' }}>
               <div className="panel-header">
                 <div>
                   <div className="panel-title">危险区域</div>
@@ -783,7 +783,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           </Button>
         }
       >
-        <pre className="mono max-h-[550px] overflow-auto rounded-xl border border-[var(--border)] bg-[#080c12] p-4 text-[11px] leading-relaxed text-[var(--text-soft)]">
+        <pre className="mono max-h-[550px] overflow-auto rounded-xl border border-[var(--border)] bg-[var(--code-bg)] p-4 text-[11px] leading-relaxed text-[var(--text-soft)]">
           {previewDiff || '没有变化'}
         </pre>
       </Modal>
