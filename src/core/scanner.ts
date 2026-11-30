@@ -10,6 +10,7 @@ import type {
   SkillWarning
 } from '../shared/types.js'
 import { getSkillMeta, parseSkillDocument } from './frontmatter.js'
+import { lintSkillContent } from './skill-lint.js'
 import { listRegisteredSkills, type RegisteredSkill } from './opencode.js'
 import { saveSkillCache } from './skill-cache.js'
 import {
@@ -266,6 +267,8 @@ async function readSummary(rawSkill: RawSkill): Promise<SkillSummary> {
   let autoinvoke = true
   let mtime = 0
   let size = 0
+  let body = ''
+  let readFailed = false
   let files: SkillFileInfo[] = []
 
   try {
@@ -275,21 +278,22 @@ async function readSummary(rawSkill: RawSkill): Promise<SkillSummary> {
     mtime = stat.mtimeMs
     const document = parseSkillDocument(info.text)
     if (document.frontmatterError) {
-      warnings.push({ code: 'FRONTMATTER_ERROR', message: `frontmatter 解析失败：${document.frontmatterError}` })
+      warnings.push({
+        code: 'FRONTMATTER_ERROR',
+        severity: 'error',
+        message: `frontmatter 解析失败：${document.frontmatterError}`
+      })
     }
     const meta = getSkillMeta(document, rawSkill.id)
     name = meta.name
     description = meta.description
     autoinvoke = meta.autoinvoke
-    if (!description) {
-      warnings.push({ code: 'MISSING_DESCRIPTION', message: '缺少 description，模型不会自动看到这个技能' })
-    }
-    if (!autoinvoke) {
-      warnings.push({ code: 'AUTOINVOKE_OFF', message: '已关闭自动展示，模型不会主动发现它' })
-    }
+    body = document.body
   } catch (error) {
+    readFailed = true
     warnings.push({
       code: 'READ_ERROR',
+      severity: 'error',
       message: error instanceof Error ? error.message : String(error)
     })
   }
@@ -311,6 +315,19 @@ async function readSummary(rawSkill: RawSkill): Promise<SkillSummary> {
         isText: true
       }
     ]
+  }
+
+  if (!readFailed) {
+    warnings.push(
+      ...lintSkillContent({
+        id: rawSkill.id,
+        name,
+        description,
+        body,
+        files: files.map((file) => file.path),
+        autoinvoke
+      }).filter((warning) => warning.severity !== 'info')
+    )
   }
 
   return {

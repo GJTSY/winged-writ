@@ -2,7 +2,7 @@
 
 下面三段提示词可直接复制使用。它们依赖羽书的 MCP 工具（或 CLI）。在羽书设置页点击“安装 MCP 到 OpenCode”可写入全局 MCP 配置；也可手动复制页面给出的配置片段。若当前工作目录本身是已导入的羽书项目，`project` 参数可以省略；否则请传入项目路径或项目 ID。
 
-可用的相关 MCP 工具：`list_skills`、`get_skill`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_project`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_current_project`。
+可用的相关 MCP 工具：`list_skills`、`get_skill`、`validate_skill`、`create_skill`、`write_skill_file`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_project`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_current_project`。
 
 ---
 

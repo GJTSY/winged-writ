@@ -39,7 +39,6 @@ import {
 import { getUsageScanState, startUsageScan } from './usage-service.js'
 import { getProject, removeProject } from '../core/projects.js'
 import {
-  createSkill,
   createSkillTextFile,
   deleteSkillTextFile,
   readSkillTextFile,
@@ -49,6 +48,7 @@ import {
   updateSkillRaw,
   writeSkillTextFile
 } from '../core/skills.js'
+import { createSkillWithActivation, validateSkill } from '../core/skill-authoring.js'
 import { getSkillDetail } from '../core/scanner.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import type {
@@ -159,7 +159,12 @@ async function createApp(): Promise<Hono> {
 
   app.post('/api/v1/skills', async (c) => {
     const body = await parseBody<CreateSkillInput>(c.req.raw)
-    return c.json(await createSkill(body))
+    return c.json(await createSkillWithActivation(body))
+  })
+
+  app.get('/api/v1/skills/:key/validate', async (c) => {
+    const projectPath = c.req.query('projectPath')
+    return c.json(await validateSkill(c.req.param('key'), { projectPath }))
   })
 
   app.post('/api/v1/skills/:key/files', async (c) => {
@@ -436,6 +441,7 @@ function openApiDocument(): Record<string, unknown> {
         patch: { summary: '更新技能' },
         delete: { summary: '移入回收站，需要 confirm=true' }
       },
+      '/api/v1/skills/{key}/validate': { get: { summary: '静态检查技能' } },
       '/api/v1/projects': { get: { summary: '项目列表' }, post: { summary: '创建项目' } },
       '/api/v1/projects/import': { post: { summary: '导入项目' } },
       '/api/v1/projects/{id}/overview': { get: { summary: '项目首页数据' } },

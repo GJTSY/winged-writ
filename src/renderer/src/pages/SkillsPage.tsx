@@ -39,7 +39,8 @@ export function SkillsPage(): ReactNode {
     description: '',
     scope: 'global' as 'global' | 'project',
     projectId: projects[0]?.id ?? '',
-    template: 'blank' as 'blank' | 'code-review' | 'docs' | 'data'
+    template: 'blank' as 'blank' | 'code-review' | 'docs' | 'data',
+    activate: true
   })
 
   const filtered = useMemo(() => {
@@ -139,7 +140,8 @@ export function SkillsPage(): ReactNode {
         description: newSkill.description.trim(),
         scope: newSkill.scope,
         projectPath: newSkill.scope === 'project' ? project?.path : undefined,
-        template: newSkill.template
+        template: newSkill.template,
+        activate: newSkill.scope === 'project' ? newSkill.activate : undefined
       })
       setCreateOpen(false)
       setNewSkill({
@@ -148,10 +150,23 @@ export function SkillsPage(): ReactNode {
         description: '',
         scope: 'global',
         projectId: projects[0]?.id ?? '',
-        template: 'blank'
+        template: 'blank',
+        activate: true
       })
       await refreshSkills()
-      notify('技能已创建', 'success')
+      const activationMessage =
+        result.activation === 'active'
+          ? '，已激活'
+          : result.activation === 'sync-disabled'
+            ? '，已加入激活列表（策略同步已关闭）'
+            : result.activation === 'error'
+              ? '，但激活失败'
+              : ''
+      if (result.warnings.length) {
+        notify(`技能已创建${activationMessage}，检查发现 ${result.warnings.length} 个提示`, 'warning')
+      } else {
+        notify(`技能已创建${activationMessage}`, result.activation === 'error' ? 'warning' : 'success')
+      }
       setSkillsSelectedKey(result.key)
       openSkill(result.key)
     } catch (error) {
@@ -315,22 +330,36 @@ export function SkillsPage(): ReactNode {
                 ))}
               </select>
             </Field>
-          ) : (
-            <Field label="模板">
-              <select
-                className="select"
-                value={newSkill.template}
-                onChange={(event) =>
-                  setNewSkill({ ...newSkill, template: event.target.value as typeof newSkill.template })
-                }
-              >
-                <option value="blank">空白</option>
-                <option value="code-review">代码审查</option>
-                <option value="docs">文档</option>
-                <option value="data">数据处理</option>
-              </select>
-            </Field>
-          )}
+          ) : null}
+          <Field label="模板">
+            <select
+              className="select"
+              value={newSkill.template}
+              onChange={(event) =>
+                setNewSkill({ ...newSkill, template: event.target.value as typeof newSkill.template })
+              }
+            >
+              <option value="blank">空白</option>
+              <option value="code-review">代码审查</option>
+              <option value="docs">文档</option>
+              <option value="data">数据处理</option>
+            </select>
+          </Field>
+          {newSkill.scope === 'project' ? (
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2 md:col-span-2">
+              <span>
+                <span className="block text-[12px] font-semibold">创建后立即激活</span>
+                <span className="block text-[11px] text-[var(--muted-2)]">
+                  加入项目 activeSkillIds 并同步 OpenCode policies
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={newSkill.activate}
+                onChange={(event) => setNewSkill({ ...newSkill, activate: event.target.checked })}
+              />
+            </label>
+          ) : null}
         </div>
         {newSkill.scope === 'project' && !projects.length ? (
           <div className="mt-3 text-[12px] text-[var(--muted)]">还没有项目，请先在“项目”页导入或创建项目。</div>

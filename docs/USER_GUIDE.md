@@ -1,6 +1,6 @@
 # 羽书使用指南
 
-羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.3.0。
+羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.5.0。
 
 > 安全边界：**扫描技能和用量统计不会调用模型**，只读本地技能目录、本机 OpenCode API 和 OpenCode 会话库；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
 
@@ -27,7 +27,8 @@
 - 按范围筛选：全部 / 内置(builtin) / 全局(global) / 项目(project) / 兼容(compat) / 自定义(custom)；
 - “只看问题”筛出带警告的技能；
 - “重新扫描”刷新列表；
-- “新建技能”：填写小写 kebab-case ID（如 `my-skill`）、显示名称、description，选择位置（全局或某个项目）与模板（空白 / 代码审查 / 文档 / 数据处理）。创建会生成 `<id>/SKILL.md` 以及 `scripts/`、`references/`、`examples/` 目录。
+- “新建技能”：填写小写 kebab-case ID（如 `my-skill`）、显示名称、description，选择位置（全局或某个项目）与模板（空白 / 代码审查 / 文档 / 数据处理）。创建会生成 `<id>/SKILL.md` 以及 `scripts/`、`references/`、`examples/` 目录。项目技能默认勾选“创建后立即激活”，创建后会加入 `activeSkillIds` 并同步 OpenCode policies；取消勾选则只创建文件，之后在技能详情页手动启用。
+- 如果技能自带脚本，脚本放在 `scripts/` 等目录，不会自动变成 OpenCode 工具；必须在 `SKILL.md` 里写清楚调用命令、参数、输入输出和示例。羽书只做静态检查，不执行脚本。
 
 卡片上的标记含义：`被覆盖`（shadowed）、`未注册`、`不自动展示`、`警告数`、`累计调用次数`。单击卡片选中，双击进入独立技能详情页；左上角“技能矩阵”可返回，搜索、筛选和滚动位置会保留。详情页包含五个标签页：
 
@@ -162,7 +163,8 @@
 ```sh
 writ skills list [project]            # 列出技能
 writ skills show <key>                # 查看技能详情
-writ skills create <id> --name ... --description ... [--scope global|project] [--project <path>]
+writ skills create <id> --name ... --description ... [--scope global|project] [--project <path>] [--body-file <file>] [--files <json>] [--no-activate]
+writ skills validate <key> [--project <project>]  # 静态检查，不执行脚本
 writ skills update <key> --body-file <file> [--name ...] [--description ...]
 writ skills trash <key> --confirm       # 移入回收站
 writ projects list
@@ -190,7 +192,7 @@ writ doctor                           # 环境诊断
 writ mcp                              # 启动 MCP stdio 服务器
 ```
 
-MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`；项目类 `list_projects` / `get_project` / `create_project` / `import_project` / `update_project_settings` / `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；激活类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills`；用量与数据类 `get_skill_usage` / `get_usage_status` / `scan_usage` / `get_database_info` / `list_skill_backups` / `create_skill_backup` / `restore_skill_backup` / `export_skill_backup` / `import_skill_backup` / `delete_skill_backup`。破坏性操作（删除/移入回收站/恢复覆盖）需要用户明确确认。
+MCP 提供的主要工具：技能类 `list_skills` / `get_skill` / `validate_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`；项目类 `list_projects` / `get_project` / `create_project` / `import_project` / `update_project_settings` / `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；激活类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills`；用量与数据类 `get_skill_usage` / `get_usage_status` / `scan_usage` / `get_database_info` / `list_skill_backups` / `create_skill_backup` / `restore_skill_backup` / `export_skill_backup` / `import_skill_backup` / `delete_skill_backup`。破坏性操作（删除/移入回收站/恢复覆盖）需要用户明确确认。
 
 ## 10. 备份与恢复
 

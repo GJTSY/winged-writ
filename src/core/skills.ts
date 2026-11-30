@@ -1,10 +1,14 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { stringify } from 'yaml'
 import type {
   CreateSkillInput,
+  CreateSkillResult,
   SkillDetail,
+  SkillFileDraft,
   SkillSummary,
+  SkillWarning,
   UpdateSkillMetaInput
 } from '../shared/types.js'
 import { getSkillMeta, parseSkillDocument, replaceSkillBody, updateSkillFrontmatter } from './frontmatter.js'
@@ -17,9 +21,10 @@ import {
   pathExists,
   readTextFile
 } from './fs-utils.js'
-import { getOpencodeConfigDir, isSubPath, toPosix } from './paths.js'
+import { getOpencodeConfigDir, isSubPath, safeRelativePath, toPosix } from './paths.js'
 import { scanSkills, type ScanOptions } from './scanner.js'
 import { createSkillBackup } from './skill-backup.js'
+import { hasBlockingIssues, lintSkillContent, lintSkillDraftFile } from './skill-lint.js'
 
 export interface SkillMutationOptions extends ScanOptions {}
 
@@ -214,42 +219,175 @@ const TEMPLATES: Record<NonNullable<CreateSkillInput['template']>, (name: string
   data: (name, description) => `# ${name}\n\n${description}\n\n## 何时使用\n\n- 需要处理数据或生成报表时\n\n## 流程\n\n1. 确认数据来源和字段\n2. 先小样本验证\n3. 输出 CSV/JSON 时使用 UTF-8\n`
 }
 
-export async function createSkill(
-  input: CreateSkillInput
-): Promise<{ id: string; path: string; key: string; scope: 'global' | 'project' }> {
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(input.id)) {
+const MAX_DRAFT_FILES = 40
+const MAX_DRAFT_FILE_BYTES = 1024 * 1024
+const MAX_DRAFT_TOTAL_BYTES = 4 * 1024 * 1024
+const RESERVED_DRAFT_SEGMENTS = new Set(['.git', '.writ', '.skilldeck', 'node_modules', '__pycache__'])
+
+interface ValidatedDraftFile {
+  path: string
+  content: string
+  bytes: number
+}
+
+function validateDraftFiles(files: SkillFileDraft[] | undefined): ValidatedDraftFile[] {
+  const drafts = files ?? []
+  if (drafts.length > MAX_DRAFT_FILES) {
+    throw new Error(`一次最多创建 ${MAX_DRAFT_FILES} 个附属文件`)
+  }
+  const seen = new Set<string>()
+  const result: ValidatedDraftFile[] = []
+  let total = 0
+
+  for (const draft of drafts) {
+    if (!draft || typeof draft.path !== 'string' || typeof draft.content !== 'string') {
+      throw new Error('files 里的每一项都必须是 { path, content } 文本')
+    }
+    const relative = safeRelativePath(toPosix(draft.path).trim())
+    if (relative === 'SKILL.md' || relative.toLowerCase() === 'skill.md') {
+      throw new Error('不要通过 files 写 SKILL.md，请使用 body')
+    }
+    if (relative === '.') throw new Error('附属文件路径不能为空')
+    if (['scripts', 'references', 'examples'].includes(relative.toLowerCase())) {
+      throw new Error(`附属文件路径不能占用标准目录：${draft.path}`)
+    }
+    const parts = relative.split('/')
+    if (parts.some((part) => !part || part === '.' || part === '..')) {
+      throw new Error(`附属文件路径不安全：${draft.path}`)
+    }
+    if (parts.some((part) => RESERVED_DRAFT_SEGMENTS.has(part.toLowerCase()))) {
+      throw new Error(`附属文件不能写入保留目录：${draft.path}`)
+    }
+    if (parts[0].startsWith('.')) {
+      throw new Error(`附属文件不能写入隐藏目录：${draft.path}`)
+    }
+    if (relative.length > 240) {
+      throw new Error(`附属文件路径过长：${draft.path}`)
+    }
+    const key = relative.toLowerCase()
+    if (seen.has(key)) throw new Error(`附属文件路径重复：${relative}`)
+    seen.add(key)
+
+    const bytes = Buffer.byteLength(draft.content, 'utf8')
+    if (bytes > MAX_DRAFT_FILE_BYTES) {
+      throw new Error(`附属文件超过 1MB：${relative}`)
+    }
+    total += bytes
+    if (total > MAX_DRAFT_TOTAL_BYTES) {
+      throw new Error('附属文件总量超过 4MB')
+    }
+
+    const issues = lintSkillDraftFile(relative, draft.content)
+    if (hasBlockingIssues(issues)) {
+      throw new Error(issues.filter((issue) => issue.severity === 'error').map((issue) => issue.message).join('；'))
+    }
+    result.push({ path: relative, content: draft.content, bytes })
+  }
+
+  return result
+}
+
+function renderSkillDocument(name: string, description: string, body: string): string {
+  const frontmatter = stringify({ name, description }, { lineWidth: 0 }).trimEnd()
+  return `---\n${frontmatter}\n---\n\n${body.replace(/\r\n/g, '\n')}`
+}
+
+async function removeStaging(staging: string): Promise<void> {
+  await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined)
+}
+
+export async function createSkill(input: CreateSkillInput): Promise<CreateSkillResult> {
+  const id = input.id.trim()
+  const name = input.name.trim()
+  const description = input.description.trim()
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) {
     throw new Error('技能 ID 建议使用小写 kebab-case，例如 my-skill')
   }
-  if (!input.name.trim() || !input.description.trim()) {
+  if (!name || !description) {
     throw new Error('名称和 description 不能为空')
   }
-  let root: string
-  if (input.scope === 'project') {
-    if (!input.projectPath) throw new Error('项目技能需要项目路径')
-    root = path.join(input.projectPath, '.opencode', 'skills')
-  } else {
-    root = path.join(getOpencodeConfigDir(), 'skills')
-  }
-  const skillDir = path.join(root, input.id)
+
+  const root =
+    input.scope === 'project'
+      ? (() => {
+          if (!input.projectPath) throw new Error('项目技能需要项目路径')
+          return path.join(input.projectPath, '.opencode', 'skills')
+        })()
+      : path.join(getOpencodeConfigDir(), 'skills')
+  const skillDir = path.join(root, id)
   if (await pathExists(skillDir)) throw new Error(`技能已存在：${skillDir}`)
-  await ensureDir(skillDir)
-  const body = input.body ?? TEMPLATES[input.template ?? 'blank'](input.name, input.description)
-  const frontmatter = stringify(
-    { name: input.name, description: input.description },
-    { lineWidth: 0 }
-  ).trimEnd()
-  const content = `---\n${frontmatter}\n---\n\n${body.replace(/\r\n/g, '\n')}`
-  await atomicWriteText(path.join(skillDir, 'SKILL.md'), content)
-  await ensureDir(path.join(skillDir, 'scripts'))
-  await ensureDir(path.join(skillDir, 'references'))
-  await ensureDir(path.join(skillDir, 'examples'))
+
+  const existing = await scanSkills({
+    projectPath: input.projectPath,
+    queryOpencode: false,
+    includeBuiltins: false
+  })
+  const duplicate = existing.skills.find((skill) => skill.id === id)
+  if (duplicate) {
+    throw new Error(`技能 ID 已存在：${duplicate.scope} / ${duplicate.sourceLabel}（${duplicate.key}）`)
+  }
+
+  const drafts = validateDraftFiles(input.files)
+  const body = input.body ?? TEMPLATES[input.template ?? 'blank'](name, description)
+  const content = renderSkillDocument(name, description, body)
+  const draftPaths = ['SKILL.md', ...drafts.map((draft) => draft.path)]
+  const preflightWarnings: SkillWarning[] = [
+    ...lintSkillContent({
+      id,
+      name,
+      description,
+      body,
+      files: draftPaths,
+      autoinvoke: true
+    }),
+    ...drafts.flatMap((draft) => lintSkillDraftFile(draft.path, draft.content))
+  ]
+  if (hasBlockingIssues(preflightWarnings)) {
+    throw new Error(
+      preflightWarnings
+        .filter((issue) => issue.severity === 'error')
+        .map((issue) => issue.message)
+        .join('；')
+    )
+  }
+
+  await ensureDir(root)
+  const staging = path.join(root, `.writ-skill-${randomUUID()}.tmp`)
+  try {
+    await ensureDir(staging)
+    await atomicWriteText(path.join(staging, 'SKILL.md'), content)
+    for (const draft of drafts) {
+      const target = path.join(staging, ...draft.path.split('/'))
+      await atomicWriteText(target, draft.content)
+    }
+    await ensureDir(path.join(staging, 'scripts'))
+    await ensureDir(path.join(staging, 'references'))
+    await ensureDir(path.join(staging, 'examples'))
+    await fs.rename(staging, skillDir)
+  } catch (error) {
+    await removeStaging(staging)
+    throw error
+  }
+
   const scan = await scanSkills({ projectPath: input.projectPath, queryOpencode: false, includeBuiltins: false })
-  const created = scan.skills.find((item) => item.id === input.id && item.scope === input.scope)
+  const created = scan.skills.find((item) => item.id === id && item.scope === input.scope)
+  const warnings = [
+    ...new Map(
+      [...preflightWarnings, ...(created?.warnings ?? [])].map((warning) => [
+        `${warning.code}|${warning.path ?? ''}|${warning.message}`,
+        warning
+      ])
+    ).values()
+  ]
   return {
-    id: input.id,
+    id,
     path: skillDir,
-    key: created?.key ?? `${input.scope === 'project' ? 'project-opencode' : 'global-opencode'}::${input.id}`,
-    scope: input.scope
+    key: created?.key ?? `${input.scope === 'project' ? 'project-opencode' : 'global-opencode'}::${id}`,
+    scope: input.scope,
+    files: draftPaths,
+    warnings,
+    active: false,
+    activation: input.scope === 'project' ? 'inactive' : 'not-applicable'
   }
 }
 

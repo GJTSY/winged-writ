@@ -6,6 +6,7 @@ import type {
   AppConfig,
   CreateProjectInput,
   CreateSkillInput,
+  CreateSkillResult,
   DatabaseInfo,
   DiagnosticsInfo,
   ImportProjectInput,
@@ -116,7 +117,7 @@ export interface WritApi {
     writeFile(key: string, relativePath: string, content: string, projectPath?: string): Promise<{ path: string; size: number }>
     createFile(key: string, relativePath: string, content: string | undefined, projectPath?: string): Promise<{ path: string }>
     deleteFile(key: string, relativePath: string, projectPath?: string): Promise<DeleteResult>
-    create(input: CreateSkillInput): Promise<{ id: string; path: string; key: string; scope: 'global' | 'project' }>
+    create(input: CreateSkillInput): Promise<CreateSkillResult>
     trash(key: string, projectPath?: string): Promise<DeleteResult>
   }
   projects: {

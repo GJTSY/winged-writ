@@ -6,6 +6,7 @@ import type {
   AppConfig,
   CreateProjectInput,
   CreateSkillInput,
+  CreateSkillResult,
   DatabaseInfo,
   DiagnosticsInfo,
   ImportProjectInput,
@@ -93,7 +94,7 @@ const api: WritApi = {
       invoke(IPC.skillsCreateFile, key, relativePath, content, projectPath),
     deleteFile: (key: string, relativePath: string, projectPath?: string) =>
       invoke(IPC.skillsDeleteFile, key, relativePath, projectPath),
-    create: (input: CreateSkillInput) => invoke(IPC.skillsCreate, input),
+    create: (input: CreateSkillInput) => invoke<CreateSkillResult>(IPC.skillsCreate, input),
     trash: (key: string, projectPath?: string) => invoke(IPC.skillsTrash, key, projectPath)
   },
   projects: {

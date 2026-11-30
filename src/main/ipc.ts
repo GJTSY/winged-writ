@@ -19,7 +19,6 @@ import { APP_DATA_DIR, CONFIG_PATH, PROJECTS_PATH, getGlobalSkillSources } from 
 import { MAX_BACKGROUND_SOURCE_BYTES, pruneBackgrounds, saveBackgroundImage } from './appearance-service.js'
 import { getSkillDetail } from '../core/scanner.js'
 import {
-  createSkill,
   createSkillTextFile,
   deleteSkillTextFile,
   readSkillTextFile,
@@ -29,6 +28,7 @@ import {
   updateSkillRaw,
   writeSkillTextFile
 } from '../core/skills.js'
+import { createSkillWithActivation } from '../core/skill-authoring.js'
 import { getProject, removeProject } from '../core/projects.js'
 import {
   applyProjectTypePreset,
@@ -159,7 +159,7 @@ export function registerIpc(): void {
   handle(IPC.skillsDeleteFile, (key: string, relativePath: string, projectPath?: string) =>
     deleteSkillTextFile(key, relativePath, { projectPath })
   )
-  handle(IPC.skillsCreate, (input: CreateSkillInput) => createSkill(input))
+  handle(IPC.skillsCreate, (input: CreateSkillInput) => createSkillWithActivation(input))
   handle(IPC.skillsTrash, (key: string, projectPath?: string) => trashSkill(key, { projectPath }))
 
   handle(IPC.projectsList, () => listProjects())

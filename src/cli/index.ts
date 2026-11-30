@@ -5,11 +5,11 @@ import { emptyIntro, detectProjectIntro } from '../core/intro.js'
 import { getProject, listProjects } from '../core/projects.js'
 import { getSkillDetail, scanSkills } from '../core/scanner.js'
 import {
-  createSkill,
   trashSkill,
   updateSkillBody,
   updateSkillMeta
 } from '../core/skills.js'
+import { createSkillWithActivation, validateSkill } from '../core/skill-authoring.js'
 import {
   applyProjectTypePreset,
   backupDatabase,
@@ -260,6 +260,9 @@ skills
   .option('--scope <scope>', 'global 或 project', 'global')
   .option('--project <path>', '项目路径')
   .option('--template <template>', 'blank | code-review | docs | data', 'blank')
+  .option('--body-file <file>', 'SKILL.md 正文文件，- 表示 stdin')
+  .option('--files <file>', '附属文本文件 JSON：[{"path":"scripts/x.py","content":"..."}]')
+  .option('--no-activate', '项目技能创建后不自动激活')
   .option('--json', '输出 JSON')
   .action(
     async (
@@ -270,23 +273,76 @@ skills
         scope?: string
         project?: string
         template?: string
+        bodyFile?: string
+        files?: string
+        activate?: boolean
         json?: boolean
       }
     ) => {
       const scope = options.scope === 'project' ? 'project' : 'global'
       if (scope === 'project' && !options.project) throw new Error('项目技能需要 --project')
-      const result = await createSkill({
+      const body = options.bodyFile ? await readInputFile(options.bodyFile) : undefined
+      let files: Array<{ path: string; content: string }> | undefined
+      if (options.files) {
+        const parsed = JSON.parse(await readInputFile(options.files)) as unknown
+        if (
+          !Array.isArray(parsed) ||
+          parsed.some(
+            (item) =>
+              !item ||
+              typeof item !== 'object' ||
+              typeof (item as { path?: unknown }).path !== 'string' ||
+              typeof (item as { content?: unknown }).content !== 'string'
+          )
+        ) {
+          throw new Error('--files 必须是 [{ "path": string, "content": string }]')
+        }
+        files = parsed as Array<{ path: string; content: string }>
+      }
+      const result = await createSkillWithActivation({
         id,
         name: options.name ?? id,
         description: options.description ?? '',
         scope,
         projectPath: options.project,
-        template: (options.template as 'blank' | 'code-review' | 'docs' | 'data') ?? 'blank'
+        template: (options.template as 'blank' | 'code-review' | 'docs' | 'data') ?? 'blank',
+        body,
+        files,
+        activate: options.activate !== false
       })
       if (options.json) printJson(result)
-      else console.log(`已创建 ${result.path}`)
+      else {
+        console.log(`已创建 ${result.path}`)
+        if (result.activation === 'active') console.log(`已激活到项目 ${result.id}`)
+        else if (result.activation === 'inactive') console.log('未激活；可在项目中启用')
+        else if (result.activation === 'sync-disabled') console.log('已加入项目激活列表；项目未开启策略同步')
+        else if (result.activation === 'error') console.log(`激活失败：${result.activationError ?? result.activation}`)
+        if (result.warnings.length) {
+          console.log(`检查发现 ${result.warnings.length} 个提示：`)
+          for (const warning of result.warnings) console.log(`- [${warning.severity ?? 'warning'}] ${warning.message}`)
+        }
+      }
     }
   )
+
+skills
+  .command('validate <key>')
+  .description('静态检查技能（不执行脚本）')
+  .option('--project <project>', '项目 ID 或路径')
+  .option('--json', '输出 JSON')
+  .action(async (key: string, options: { project?: string; json?: boolean }) => {
+    const project = options.project ? await resolveProjectArg(options.project) : undefined
+    const result = await validateSkill(key, { projectPath: project?.path })
+    if (options.json) printJson(result)
+    else {
+      console.log(`${result.ok ? '通过' : '有错误'}：${result.skill.name}（${result.skill.id}）`)
+      if (result.active !== undefined) console.log(`项目激活：${result.active ? '是' : '否'}`)
+      for (const issue of result.issues) {
+        console.log(`- [${issue.severity ?? 'warning'}] ${issue.message}`)
+      }
+      if (!result.issues.length) console.log('未发现问题')
+    }
+  })
 
 const projects = program.command('projects').description('项目相关操作')
 

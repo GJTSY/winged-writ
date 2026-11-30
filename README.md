@@ -6,11 +6,13 @@
 
 ## 项目现状
 
-当前是 **v0.4.0**，已经完成并在 Windows 11 上实测：
+当前是 **v0.5.0**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.4.2 + Node.js 24
 - 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
 - 技能矩阵、独立详情页、提示词/代码工具编辑、备份/回收站
+- 技能创建：一次写入正文、脚本和参考文件；项目技能默认激活
+- 技能静态检查：空正文、占位内容、失效引用、未说明脚本、绝对路径和疑似密钥
 - 技能用量统计：调用次数、按文件的读取/搜索/脚本访问
 - 本地 SQLite 索引：用量增量扫描、启动缓存、数据管理页
 - 技能备份：全局/项目归档、导入、导出、恢复到 OpenCode 技能目录
@@ -161,6 +163,32 @@ CLI (writ) + MCP (writ mcp)
 - “参考与资源”页：查看 `references/`、`examples/`、`assets/`
 - 所有写入先备份；删除文件/技能移动到 `%APPDATA%\羽书\trash`
 - 应用**不执行**技能脚本
+
+### 2.1 创建技能与脚本
+
+`SKILL.md` 是技能入口；`scripts/` 里的脚本不会自动注册成 OpenCode 工具，模型需要按 `SKILL.md` 的说明通过 shell/read 调用。
+
+创建方式：
+
+- GUI：填写 ID、名称、description，选择全局或项目；项目技能可勾选“创建后立即激活”
+- MCP `create_skill`：支持 `body`、`files`、`activate`，一次写入 `SKILL.md`、脚本和参考文件
+- CLI：
+
+```sh
+writ skills create my-skill --name "My Skill" --description "..." \
+  --scope project --project D:\path\to\project \
+  --body-file body.md --files files.json
+```
+
+`files.json` 是 `[{ "path": "scripts/check.py", "content": "..." }]`。创建在临时目录完成后再整体写入，失败不会留下半个技能；项目技能默认加入 `activeSkillIds` 并同步 policies，可用 `--no-activate` 或 `activate: false` 关闭。
+
+创建或编辑后可以检查：
+
+```sh
+writ skills validate <key> --project <project>
+```
+
+MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `references/`/`examples/`/`assets/` 引用、未在正文说明的顶层脚本、绝对路径和疑似密钥。检查只读，不执行脚本。
 
 ### 3. 项目与激活
 
@@ -352,6 +380,8 @@ writ skills list [project]
 writ skills show <key>
 writ skills update <key> --body-file body.md --name "..." --description "..."
 writ skills create my-skill --name "My Skill" --description "..." --scope global
+writ skills create my-skill --name "..." --description "..." --scope project --project D:\path\to\project --body-file SKILL.md --files files.json
+writ skills validate <key> [--project <project>]
 writ skills trash <key> --confirm
 writ projects list
 writ projects import D:\path\to\project --type real
@@ -398,7 +428,9 @@ writ mcp
 }
 ```
 
-工具：`list_skills`、`get_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_skill_usage`、`get_usage_status`、`scan_usage`、`get_database_info`、`list_skill_backups`、`create_skill_backup`、`restore_skill_backup`、`export_skill_backup`、`import_skill_backup`、`delete_skill_backup`、`get_current_project`。
+工具：`list_skills`、`get_skill`、`validate_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_skill_usage`、`get_usage_status`、`scan_usage`、`get_database_info`、`list_skill_backups`、`create_skill_backup`、`restore_skill_backup`、`export_skill_backup`、`import_skill_backup`、`delete_skill_backup`、`get_current_project`。
+
+`create_skill` 支持 `body`、`files`、`activate`；项目技能默认激活。`validate_skill` 只做静态检查，不执行脚本。
 
 MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机 Node 和已安装的 CLI。
 
@@ -414,8 +446,10 @@ MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机
 
 ```
 GET    /api/v1/skills
+POST   /api/v1/skills
 GET    /api/v1/skills/:key
 PATCH  /api/v1/skills/:key
+GET    /api/v1/skills/:key/validate
 GET    /api/v1/projects
 POST   /api/v1/projects/import
 GET    /api/v1/projects/:id/overview

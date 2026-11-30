@@ -8,12 +8,12 @@ import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { getProject } from '../core/projects.js'
 import { scanSkills, getSkillDetail } from '../core/scanner.js'
 import {
-  createSkill,
   readSkillTextFile,
   updateSkillBody,
   updateSkillMeta,
   writeSkillTextFile
 } from '../core/skills.js'
+import { createSkillWithActivation, validateSkill } from '../core/skill-authoring.js'
 import {
   createProjectAndPreset,
   createSkillBackup,
@@ -99,7 +99,7 @@ export async function startMcpServer(): Promise<void> {
     { name: 'writ', version: APP_VERSION },
     {
       instructions:
-        '羽书 manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
+        '羽书 manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Project skills are activated by default when created with create_skill; pass activate:false to skip. Put a full SKILL.md body in create_skill.body and bundled scripts/references in create_skill.files, then run validate_skill. Bundled scripts are not registered as OpenCode tools; SKILL.md must explain how to invoke them. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
     }
   )
 
@@ -166,6 +166,27 @@ export async function startMcpServer(): Promise<void> {
   )
 
   server.registerTool(
+    'validate_skill',
+    {
+      title: 'Validate skill',
+      description:
+        '静态检查技能：frontmatter、空正文、占位内容、失效文件引用、未说明的脚本、绝对路径、疑似密钥，以及项目激活状态。不会执行脚本。',
+      inputSchema: {
+        key: z.string().describe('技能 key（由 list_skills 返回）'),
+        project: z.string().optional().describe('项目 ID 或路径；省略时使用当前项目')
+      }
+    },
+    async ({ key, project }) => {
+      try {
+        const projectPath = (await resolveProjectOptional(project))?.path
+        return ok(await validateSkill(key, { projectPath }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
     'update_skill',
     {
       title: 'Update skill',
@@ -220,7 +241,7 @@ export async function startMcpServer(): Promise<void> {
     'write_skill_file',
     {
       title: 'Write skill file',
-      description: '写入技能目录内的文本文件。这是写入操作，只在用户明确要求修改技能时使用。',
+      description: '写入技能目录内的文本文件，例如 scripts/ 或 references/；覆盖前备份。SKILL.md 正文优先用 update_skill。这是写入操作，只在用户明确要求修改技能时使用。',
       inputSchema: {
         key: z.string(),
         path: z.string(),
@@ -242,20 +263,28 @@ export async function startMcpServer(): Promise<void> {
     'create_skill',
     {
       title: 'Create skill',
-      description: '创建一个新的技能目录和 SKILL.md。',
+      description:
+        '创建一个新的技能目录和 SKILL.md。可一次写入 body 与 scripts/references 文本文件；项目技能默认激活并同步策略。脚本不会自动注册为工具，SKILL.md 必须说明调用方式。',
       inputSchema: {
         id: z.string().describe('小写 kebab-case ID'),
         name: z.string(),
-        description: z.string(),
+        description: z.string().describe('写清楚“做什么 + 什么时候用”，模型靠它发现技能'),
         scope: z.enum(['global', 'project']).optional().default('global'),
         project: z.string().optional(),
-        template: z.enum(['blank', 'code-review', 'docs', 'data']).optional().default('blank')
+        template: z.enum(['blank', 'code-review', 'docs', 'data']).optional().default('blank'),
+        body: z.string().optional().describe('SKILL.md 正文；省略时使用模板'),
+        files: z
+          .array(z.object({ path: z.string(), content: z.string() }))
+          .max(40)
+          .optional()
+          .describe('技能目录内的文本文件，例如 scripts/check.py、references/schema.md'),
+        activate: z.boolean().optional().default(true).describe('项目技能创建后是否自动激活并同步')
       }
     },
     async ({ scope, project, ...input }) => {
       try {
         const projectPath = scope === 'project' ? (await resolveProject(project)).path : undefined
-        return ok(await createSkill({ ...input, scope, projectPath }))
+        return ok(await createSkillWithActivation({ ...input, scope, projectPath }))
       } catch (error) {
         return fail(error)
       }

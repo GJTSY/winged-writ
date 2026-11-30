@@ -468,8 +468,8 @@ export function SkillDetailPanel({
       {detail.warnings.length ? (
         <div className="px-5 pt-4">
           <Callout tone="warning">
-            {detail.warnings.map((warning) => (
-              <div key={warning.code}>{warning.message}</div>
+            {detail.warnings.map((warning, index) => (
+              <div key={`${warning.code}-${warning.path ?? index}`}>{warning.message}</div>
             ))}
           </Callout>
         </div>

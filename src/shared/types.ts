@@ -9,6 +9,8 @@ export type FeatureStatus = 'planned' | 'in-progress' | 'done'
 export interface SkillWarning {
   code: string
   message: string
+  severity?: 'error' | 'warning' | 'info'
+  path?: string
 }
 
 export interface SkillSourceInfo {
@@ -59,6 +61,31 @@ export interface SkillDetail extends SkillSummary {
   body: string
   raw: string
   files: SkillFileInfo[]
+}
+
+export interface SkillFileDraft {
+  path: string
+  content: string
+}
+
+export interface CreateSkillResult {
+  id: string
+  path: string
+  key: string
+  scope: 'global' | 'project'
+  files: string[]
+  warnings: SkillWarning[]
+  active: boolean
+  activation: 'active' | 'inactive' | 'not-applicable' | 'sync-disabled' | 'error'
+  activationError?: string
+}
+
+export interface SkillValidationResult {
+  ok: boolean
+  skill: SkillDetail
+  issues: SkillWarning[]
+  active?: boolean
+  activation?: 'active' | 'inactive' | 'not-selected'
 }
 
 export interface SkillFileContent {
@@ -485,6 +512,8 @@ export interface CreateSkillInput {
   name: string
   description: string
   body?: string
+  files?: SkillFileDraft[]
+  activate?: boolean
   template?: 'blank' | 'code-review' | 'docs' | 'data'
 }
 
