@@ -108,6 +108,13 @@ describe('skill scanner', () => {
     expect(raw).toContain('# New Body')
   })
 
+  it('maps builtin skill IDs to Chinese titles without changing unknown names', () => {
+    expect(scanner.builtinSkillTitle('browser', 'Browser')).toBe('应用内浏览器')
+    expect(scanner.builtinSkillTitle('OpenCode', 'OpenCode')).toBe('OpenCode 使用指南')
+    expect(scanner.builtinSkillTitle('report', 'Report')).toBe('问题报告')
+    expect(scanner.builtinSkillTitle('unknown', 'Unknown')).toBe('Unknown')
+  })
+
   it('rejects file reads outside the skill directory', async () => {
     const result = await scanner.scanSkills({
       projectPath: project,

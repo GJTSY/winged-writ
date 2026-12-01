@@ -1,7 +1,7 @@
 {
   "name": "winged-writ",
   "productName": "羽书",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "羽书 - 本地优先的 OpenCode 技能与项目管理器",
   "type": "module",
   "main": "./out/main/index.js",

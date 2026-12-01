@@ -352,11 +352,21 @@ async function readSummary(rawSkill: RawSkill): Promise<SkillSummary> {
   }
 }
 
+const BUILTIN_SKILL_TITLES: Record<string, string> = {
+  browser: '应用内浏览器',
+  opencode: 'OpenCode 使用指南',
+  report: '问题报告'
+}
+
+export function builtinSkillTitle(id: string, fallback: string): string {
+  return BUILTIN_SKILL_TITLES[id.trim().toLowerCase()] ?? fallback
+}
+
 function builtinFromRegistered(item: RegisteredSkill): SkillSummary {
   return {
     key: `builtin::${item.id}::${slug(item.path || item.id)}`,
     id: item.id,
-    name: item.name,
+    name: builtinSkillTitle(item.id, item.name),
     description: item.description || '',
     scope: 'builtin',
     sourceId: 'builtin',

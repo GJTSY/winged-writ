@@ -201,7 +201,7 @@ skills
   .command('update <key>')
   .description('更新技能 frontmatter 或提示词')
   .option('--project <path>', '项目路径')
-  .option('--name <name>')
+  .option('--name <name>', '技能显示标题（建议中文），不影响技能 ID')
   .option('--description <text>')
   .option('--autoinvoke <boolean>')
   .option('--body-file <file>', '提示词正文文件，- 表示 stdin')
@@ -255,7 +255,7 @@ skills
 skills
   .command('create <id>')
   .description('创建技能')
-  .option('--name <name>', '显示名称')
+  .option('--name <name>', '技能显示标题（建议中文），不影响技能 ID')
   .option('--description <text>', 'description')
   .option('--scope <scope>', 'global 或 project', 'global')
   .option('--project <path>', '项目路径')

@@ -288,12 +288,12 @@ export function SkillsPage(): ReactNode {
               placeholder="my-skill"
             />
           </Field>
-          <Field label="显示名称">
+          <Field label="技能标题" hint="建议用简短中文；目录和技能 ID 不变">
             <input
               className="input"
               value={newSkill.name}
               onChange={(event) => setNewSkill({ ...newSkill, name: event.target.value })}
-              placeholder="My Skill"
+              placeholder="例如：项目改名"
             />
           </Field>
           <div className="md:col-span-2">

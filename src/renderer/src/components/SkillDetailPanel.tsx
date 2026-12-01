@@ -488,7 +488,7 @@ export function SkillDetailPanel({
                   {metaDirty ? <Badge tone="amber">未保存</Badge> : null}
                 </div>
                 <div className="panel-body flex flex-col gap-3">
-                  <Field label="显示名称" hint="只影响展示，不改变技能 ID">
+                  <Field label="技能标题" hint="只改显示标题，目录和技能 ID 不变；建议用简短中文">
                     <input
                       className="input"
                       value={meta.name}

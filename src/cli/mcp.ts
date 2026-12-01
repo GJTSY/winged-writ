@@ -266,8 +266,8 @@ export async function startMcpServer(): Promise<void> {
       description:
         '创建一个新的技能目录和 SKILL.md。可一次写入 body 与 scripts/references 文本文件；项目技能默认激活并同步策略。脚本不会自动注册为工具，SKILL.md 必须说明调用方式。',
       inputSchema: {
-        id: z.string().describe('小写 kebab-case ID'),
-        name: z.string(),
+        id: z.string().describe('小写 kebab-case ID，决定技能目录名'),
+        name: z.string().describe('技能显示标题，建议用简短中文；不改目录和 ID'),
         description: z.string().describe('写清楚“做什么 + 什么时候用”，模型靠它发现技能'),
         scope: z.enum(['global', 'project']).optional().default('global'),
         project: z.string().optional(),
