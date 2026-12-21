@@ -6,7 +6,7 @@
 
 ## 项目现状
 
-当前是 **v0.7.1**，已经完成并在 Windows 11 上实测：
+当前是 **v0.7.2**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.6.6 + Node.js 24
 - 技能扫描与统一目录：全局、项目、兼容目录、OpenCode 内置、MCP 服务器、第三方插件/运行时与羽书自身技能
@@ -72,7 +72,7 @@
 - 首次启动会把旧数据目录中的 `config.json`、`projects.json`、数据库和备份复制到 `%APPDATA%\羽书`；旧目录保留，可回滚。
 - 旧项目里的 `.skilldeck` 元数据仍可读取；首次保存或同步后会生成 `.writ`，不会删除旧目录。
 - 旧 `skilldeck` 命令不再提供，之后统一使用 `writ`。
-- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。
+- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。0.7.2 修复插件与 OpenCode 内置 skill transform 的注册顺序竞争：前置订阅 `skill.updated` 并在内置 transform 之后把自身 transform 重新追加到末尾，所有项目 location 启动后都稳定只显示注入集合。
 
 ### 从源码运行
 
@@ -118,10 +118,10 @@ npx install-electron
 
 - 项目命中已登记且启用注入的项目时使用项目 `activeSkillIds`；未托管项目、未匹配目录或项目关闭注入时使用 `config.injection.defaultSkillIds`（默认 `opencode`、`report`、`browser`）；不在集合中的技能默认隐藏。
 - 全局注入开关关闭时状态文件 `enabled=false`，插件保留安装但停用（不过滤、不拦截）；需要彻底移除时用“停用并移除插件”（确认后关闭开关并把插件文件移入回收站）。
-- 插件在 OpenCode 激活完成后追加最终 `ctx.skill.transform`：允许集合内技能保持 `autoinvoke=true`，其余调用 `editor.remove(id)` 从该 location 的注册表移除；因此真实项目与未托管目录的 `/api/skill` 及 TUI `@` 补全都只显示当前注入技能。编辑器不支持 `remove` 时回退为 `autoinvoke=false`。`ctx.permission.hook('evaluate')` 拦截未允许的 `skill` 工具调用（含 MCP `id@sha256:*` 资源），`ctx.session.hook('prompt')` 过滤未允许的 `@技能` 附件。
+- 插件通过 `ctx.skill.transform` 保持注册表为当前注入集合：允许集合内技能设 `autoinvoke=true`，其余调用 `editor.remove(id)` 从该 location 的注册表移除；因此真实项目与未托管目录的 `/api/skill` 及 TUI `@` 补全都只显示当前注入技能。编辑器不支持 `remove` 时回退为 `autoinvoke=false`。OpenCode 每次 reload 都从空注册表按 transform 注册顺序执行，且内置 `config.skill` 会在外部插件之后重新加入全部技能，所以插件在 setup 最开始订阅 `skill.updated`，每次事件、请求 hook 或状态变化时检查有效注册表并在需要时“先注册新 transform 到末尾、成功后 dispose 旧 transform”，确保自身始终排在内置 transform 之后。`ctx.permission.hook('evaluate')` 拦截未允许的 `skill` 工具调用（含 MCP `id@sha256:*` 资源），`ctx.session.hook('prompt')` 过滤未允许的 `@技能` 附件。
 - 羽书在 `%APPDATA%\羽书\injection-catalog-probe` 保留空探测目录，插件对该目录不过滤，`/api/skill`、`/api/plugin`、`/api/mcp` 仍可返回完整目录供统一管理；项目扫描与静态检查仍以真实项目 location 的注册表为准。
 - 状态文件由羽书原子写入并带内容哈希修订号，插件轮询检测变化后调用 `ctx.skill.reload()` 热重载，无需重启 OpenCode；状态文件缺失、损坏或版本不匹配时插件 fail-open 不过滤，设置页、默认技能页与 `writ doctor` 会报告。
-- 插件文件更新后不会热替换已运行的插件模块：羽书返回 `restartRequired`，在“默认技能”/设置页与启动 toast 提示，用户显式确认后由 `opencode service restart` 重启 OpenCode 共享服务（会中断共享该服务的所有会话与运行中任务；CLI/REST 需 `--yes`/`confirm=true`，MCP 不自动重启）。插件启动时写 `opencode-injection-runtime.json`（插件版本/加载时间/PID），已加载版本与当前插件一致时提示自动消失。
+- 插件文件更新后不会热替换已运行的插件模块：羽书返回 `restartRequired`，在“默认技能”/设置页与启动 toast 提示，用户显式确认后由 `opencode service restart` 重启 OpenCode 共享服务（会中断共享该服务的所有会话与运行中任务；CLI/REST 需 `--yes`/`confirm=true`，MCP 不自动重启）。插件启动时写 `opencode-injection-runtime.json`（插件版本/加载时间/服务进程启动时间/PID），只有已加载版本一致且服务进程启动时间不早于插件文件更新时间时提示才自动消失。
 - 所有来源（文件、内置、MCP、第三方插件/运行时、羽书自身技能）使用同一套激活集合和开关；项目级可见性由插件移除未注入注册表条目实现，统一目录通过探测目录保留完整清单。
 - 项目 OpenCode 配置只维护用户配置与 `.writ/PROJECT.md` 的 `instructions`；同步/清理会移除旧 sidecar 记录的托管 policies/instructions，写前备份，失败中止；保留用户注释与无关字段。
 - 项目路径与配置目标必须位于真实项目目录内，经过符号链接/junction 的路径会被拒绝；启动迁移会按 sidecar 记录清理旧项目中的羽书托管策略（写前备份，保留用户策略与注释）。

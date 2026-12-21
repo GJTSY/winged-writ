@@ -16,8 +16,8 @@
   - `ctx.permission.hook("evaluate")` 对 `action === "skill"` 且资源不在允许集合（含 MCP `id@sha256:*` 版本资源）的调用强制 `deny`。
   - `ctx.session.hook("prompt")` 过滤不允许的 `prompt.skills` 附件（`@技能`）。
 - MCP 技能 resolver 仍可能先触发一次 `skills/get` 再被 permission hook 拦截（不返回/泄漏技能正文）。
-  - 最终 transform 会在激活结束的 `skill.updated` 事件后追加，prompt/context/compaction/generate hook 也会确保其已注册，从而排在 `opencode.config.skill`、`opencode.config.compatibility`、`opencode.mcp.skill`、`opencode.config.policy` 之后。
-  - 插件更新（0.7.1）：插件只在 OpenCode 正常启动与状态文件变化时注册/应用 transform，不再尝试热替换已经运行的插件模块。插件文件更新后羽书记录 `restartRequired`，由用户在界面/CLI/REST 显式确认重启 OpenCode 共享服务（`opencode service restart`，会中断共享该服务的所有会话与运行中任务）后生效。插件 setup 会写 `%APPDATA%\羽书\opencode-injection-runtime.json`（`pluginVersion`/`loadedAt`/`processStartedAt`/`pid`）；只有当已加载版本等于当前版本且 `processStartedAt` 不早于插件文件更新时间（允许 2 秒误差）时 `restartRequired` 才为 false，因此 OpenCode 文件监听把新插件热重载进旧进程仍会保持待重启提示，手动重启服务后会变为 false。
+  - 最终 transform 顺序（0.7.2 修复）：OpenCode 2.6.6 每个 location 依次激活内置 pre、外部插件、内置 post（`opencode.config.compatibility` → `opencode.config.skill` → `opencode.config.policy` 等）；skill 注册表每次 reload 都从空重建并按 transform 注册顺序执行，外部插件若排在 `opencode.config.skill` 之前，其移除结果会被后者重新 `editor.add` 的全部技能覆盖。0.7.2 在 setup 最开始（任何 await 之前）订阅 `skill.updated` 并保存 transform 句柄；每次 `skill.updated` 事件、prompt/context/compaction/generate hook 与状态文件变化后调用 `ctx.skill.list()` 检查注册表，若发现未允许技能或允许技能 `autoinvoke !== true`，先注册新 transform（追加到末尾）成功后再 `dispose` 旧 transform 并 `ctx.skill.reload()`，避免中间出现未过滤快照；setup 末尾也注册一次兜底 transform。若内置 transform 在当前插件之后才注册，其产生的 `skill.updated` 会再次把插件 transform 移到末尾。全程不使用定时器，也不热替换已运行的插件模块。
+  - 插件更新（0.7.1 起）：插件只在 OpenCode 正常启动与状态文件变化时注册/应用 transform，不再尝试热替换已经运行的插件模块。插件文件更新后羽书记录 `restartRequired`，由用户在界面/CLI/REST 显式确认重启 OpenCode 共享服务（`opencode service restart`，会中断共享该服务的所有会话与运行中任务）后生效。插件 setup 会写 `%APPDATA%\羽书\opencode-injection-runtime.json`（`pluginVersion`/`loadedAt`/`processStartedAt`/`pid`）；只有当已加载版本等于当前版本且 `processStartedAt` 不早于插件文件更新时间（允许 2 秒误差）时 `restartRequired` 才为 false，因此 OpenCode 文件监听把新插件热重载进旧进程仍会保持待重启提示，手动重启服务后会变为 false。
 - 状态文件：`%APPDATA%\羽书\opencode-injection.json`（尊重 `WRIT_HOME`）：
 
 ```json
@@ -109,9 +109,9 @@
 
 ## 测试
 
-- `tests/unit/injection.test.ts`：状态文件/修订稳定、探测目录创建、插件安装/移除、`restartRequired` 与运行时版本标记、插件运行时 transform（`editor.remove` 与回退 `autoinvoke=false`）/permission/prompt、探测 location 豁免、OpenCode location 查询参数编码、无效状态 fail-open、0.6→0.7 迁移与幂等。
+- `tests/unit/injection.test.ts`：状态文件/修订稳定、探测目录创建、插件安装/移除、`restartRequired` 与运行时版本标记、插件运行时 transform（`editor.remove` 与回退 `autoinvoke=false`）/permission/prompt、探测 location 豁免、OpenCode location 查询参数编码、无效状态 fail-open、0.6→0.7 迁移与幂等；以及 0.7.2 顺序回归：外部插件先于内置 `config.skill` 注册时经 `skill.updated` 移到末尾、内置先注册时不重复移动、内置再次追加时重新移到末尾、状态文件热更新后保持末尾、重复事件不震荡。
 - `tests/unit/skill-catalog.test.ts`：探测 location 返回完整目录、项目 location 只返回有效注入集合、完整目录缓存写入全局 location。
 - `tests/unit/api-injection.test.ts`：REST 注入状态/默认技能/修复/确认重启 OpenCode/确认移除/settings 注入开关。
 - `tests/unit/cli.test.ts`、`tests/unit/mcp.test.ts`：新命令与 44 个 MCP 工具。
-- 当前 `npm test`：39 个测试文件 / 230 个用例全部通过。
-- 隔离真实 OpenCode 2.6.6 冒烟（本地 `scripts/smoke-injection.ts`）：旧插件启动只设置 `autoinvoke` → 写入新插件并重启隔离服务 → 已管理项目只出现 active、未托管项目只出现默认集合、探测目录保留完整目录、状态文件原子更新后热重载、插件的 `winged-writ.injection` active。
+- 当前 `npm test`：39 个测试文件 / 234 个用例全部通过。
+- 隔离真实 OpenCode 2.6.6 冒烟（本地 `scripts/smoke-injection.ts`）：旧插件启动只设置 `autoinvoke` → 写入新插件并重启隔离服务 → 6 个托管项目首次启动加载完成后均只出现各自 active（并持续稳定）、未托管项目只出现默认集合、探测目录保留完整目录、状态文件原子更新后热重载且其他项目保持正确、插件的 `winged-writ.injection` active。

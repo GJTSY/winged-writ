@@ -3,7 +3,7 @@ export const INJECTION_PLUGIN_FILENAME = 'winged-writ-injection.js'
 export const INJECTION_STATE_FILENAME = 'opencode-injection.json'
 export const INJECTION_RUNTIME_FILENAME = 'opencode-injection-runtime.json'
 export const INJECTION_STATE_SCHEMA_VERSION = 1
-export const INJECTION_PLUGIN_VERSION = '0.7.1'
+export const INJECTION_PLUGIN_VERSION = '0.7.2'
 export const INJECTION_CATALOG_PROBE_DIRNAME = 'injection-catalog-probe'
 
 export const INJECTION_PLUGIN_SOURCE = String.raw`// Winged Writ (羽书) OpenCode skill injection plugin.
@@ -13,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const PLUGIN_ID = 'winged-writ.injection'
-const PLUGIN_VERSION = '0.7.1'
+const PLUGIN_VERSION = '0.7.2'
 const SCHEMA_VERSION = 1
 const STATE_FILE = 'opencode-injection.json'
 const RUNTIME_FILE = 'opencode-injection-runtime.json'
@@ -140,9 +140,13 @@ export default {
     let state = readState(file)
     let lastSignature = JSON.stringify(state)
     let cleaned = false
-    let finalPromise
-    let reloadChain = Promise.resolve()
+    let transformHandle
+    let transformChain = Promise.resolve()
     const controller = new AbortController()
+
+    function logError(label, error) {
+      console.error('[winged-writ.injection] ' + label, error)
+    }
 
     function resourceId(value) {
       const text = String(value || '')
@@ -150,77 +154,129 @@ export default {
       return marker > 0 ? text.slice(0, marker) : text
     }
 
-    function ensureFinalTransform() {
-      if (!ctx.skill || typeof ctx.skill.transform !== 'function') return Promise.resolve()
-      if (finalPromise) return finalPromise
-      try {
-        finalPromise = ctx.skill
-          .transform((editor) => {
+    function applyAllowed(editor, allowed) {
+      const skills = Array.from(editor.list())
+      const canRemove = typeof editor.remove === 'function'
+      for (const skill of skills) {
+        try {
+          if (allowed.has(skill.id)) {
+            editor.update(skill.id, (draft) => {
+              draft.autoinvoke = true
+            })
+          } else if (canRemove) {
             try {
-              const allowed = allowedForLocation(state, ctx.location, catalogProbe)
-              if (allowed === null) return
-              const skills = Array.from(editor.list())
-              const canRemove = typeof editor.remove === 'function'
-              for (const skill of skills) {
-                try {
-                  if (allowed.has(skill.id)) {
-                    editor.update(skill.id, (draft) => {
-                      draft.autoinvoke = true
-                    })
-                  } else if (canRemove) {
-                    try {
-                      editor.remove(skill.id)
-                    } catch {
-                      try {
-                        editor.update(skill.id, (draft) => {
-                          draft.autoinvoke = false
-                        })
-                      } catch {}
-                    }
-                  } else {
-                    editor.update(skill.id, (draft) => {
-                      draft.autoinvoke = false
-                    })
-                  }
-                } catch {}
-              }
-            } catch (error) {
-              console.error('[winged-writ.injection] transform failed', error)
+              editor.remove(skill.id)
+            } catch {
+              try {
+                editor.update(skill.id, (draft) => {
+                  draft.autoinvoke = false
+                })
+              } catch {}
             }
-          })
-          .catch((error) => {
-            finalPromise = undefined
-            console.error('[winged-writ.injection] transform registration failed', error)
-          })
-      } catch (error) {
-        finalPromise = undefined
-        console.error('[winged-writ.injection] transform registration threw', error)
-      }
-      return finalPromise || Promise.resolve()
-    }
-
-    function reloadSkills() {
-      reloadChain = reloadChain
-        .then(async () => {
-          if (!cleaned && ctx.skill && typeof ctx.skill.reload === 'function') {
-            await ensureFinalTransform()
-            await ctx.skill.reload()
+          } else {
+            editor.update(skill.id, (draft) => {
+              draft.autoinvoke = false
+            })
           }
-        })
-        .catch((error) => {
-          console.error('[winged-writ.injection] skill reload failed', error)
-        })
-      return reloadChain
+        } catch {}
+      }
     }
 
-    async function refreshState() {
+    function registerTransform() {
+      return ctx.skill.transform((editor) => {
+        try {
+          const allowed = allowedForLocation(state, ctx.location, catalogProbe)
+          if (allowed === null) return
+          applyAllowed(editor, allowed)
+        } catch (error) {
+          logError('transform failed', error)
+        }
+      })
+    }
+
+    async function transformIsEffective(allowed) {
+      if (!ctx.skill || typeof ctx.skill.list !== 'function') return false
+      try {
+        const skills = await ctx.skill.list()
+        if (!Array.isArray(skills)) return false
+        for (const skill of skills) {
+          if (!skill || typeof skill.id !== 'string') continue
+          if (!allowed.has(skill.id)) return false
+          if (skill.autoinvoke !== true) return false
+        }
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    async function applyTransformPosition(force) {
       if (cleaned) return
+      if (!ctx.skill || typeof ctx.skill.transform !== 'function') return
+      const allowed = allowedForLocation(state, ctx.location, catalogProbe)
+      if (allowed === null) return
+      if (!force && transformHandle && (await transformIsEffective(allowed))) return
+      if (cleaned) return
+      const handle = await registerTransform()
+      if (cleaned) {
+        try {
+          if (handle && typeof handle.dispose === 'function') await handle.dispose()
+        } catch {}
+        return
+      }
+      const previous = transformHandle
+      transformHandle = handle
+      if (previous && typeof previous.dispose === 'function') {
+        try {
+          await previous.dispose()
+        } catch (error) {
+          logError('transform dispose failed', error)
+        }
+      }
+      if (ctx.skill && typeof ctx.skill.reload === 'function') {
+        try {
+          await ctx.skill.reload()
+        } catch (error) {
+          logError('skill reload failed', error)
+        }
+      }
+    }
+
+    function ensureTransformLast(force) {
+      const run = () =>
+        applyTransformPosition(force === true).catch((error) => {
+          logError('transform sync failed', error)
+        })
+      transformChain = transformChain.then(run, run)
+      return transformChain
+    }
+
+    function refreshState() {
+      if (cleaned) return Promise.resolve()
       const next = readState(file)
       const signature = JSON.stringify(next)
-      if (signature === lastSignature) return
+      if (signature === lastSignature) return transformChain
       lastSignature = signature
       state = next
-      await reloadSkills()
+      return ensureTransformLast(true)
+    }
+
+    // Subscribe before any await so the plugin cannot miss skill.updated
+    // events emitted by built-in transforms (config.compatibility /
+    // config.skill / config.policy) during OpenCode plugin activation.
+    if (ctx.event && typeof ctx.event.subscribe === 'function') {
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({
+            types: ['skill.updated'],
+            signal: controller.signal
+          })) {
+            if (event && event.type === 'skill.updated') await ensureTransformLast(false)
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) logError('event subscription failed', error)
+        }
+      })()
     }
 
     const onStateStat = () => {
@@ -230,14 +286,14 @@ export default {
     try {
       fs.watchFile(file, { persistent: false, interval: POLL_INTERVAL_MS }, onStateStat)
     } catch (error) {
-      console.error('[winged-writ.injection] state watch failed', error)
+      logError('state watch failed', error)
     }
 
     if (ctx.session && typeof ctx.session.hook === 'function') {
       try {
         await ctx.session.hook('prompt', async (event) => {
           try {
-            await ensureFinalTransform()
+            await ensureTransformLast(false)
             const allowed = allowedForLocation(state, ctx.location, catalogProbe)
             if (allowed === null) return
             if (event && event.prompt && Array.isArray(event.prompt.skills)) {
@@ -248,23 +304,23 @@ export default {
               })
             }
           } catch (error) {
-            console.error('[winged-writ.injection] prompt hook failed', error)
+            logError('prompt hook failed', error)
           }
         })
       } catch (error) {
-        console.error('[winged-writ.injection] prompt hook registration failed', error)
+        logError('prompt hook registration failed', error)
       }
       for (const hookName of ['context', 'compaction', 'generate']) {
         try {
           await ctx.session.hook(hookName, async () => {
             try {
-              await ensureFinalTransform()
+              await ensureTransformLast(false)
             } catch (error) {
-              console.error('[winged-writ.injection] request hook failed', error)
+              logError('request hook failed', error)
             }
           })
         } catch (error) {
-          console.error('[winged-writ.injection] request hook registration failed', error)
+          logError('request hook registration failed', error)
         }
       }
     }
@@ -273,6 +329,7 @@ export default {
       try {
         await ctx.permission.hook('evaluate', (event) => {
           try {
+            void ensureTransformLast(false)
             if (!event || event.action !== 'skill') return
             const allowed = allowedForLocation(state, ctx.location, catalogProbe)
             if (allowed === null) return
@@ -287,30 +344,17 @@ export default {
               event.message = '该技能未注入当前项目'
             }
           } catch (error) {
-            console.error('[winged-writ.injection] permission hook failed', error)
+            logError('permission hook failed', error)
           }
         })
       } catch (error) {
-        console.error('[winged-writ.injection] permission hook registration failed', error)
+        logError('permission hook registration failed', error)
       }
     }
 
-    if (ctx.event && typeof ctx.event.subscribe === 'function') {
-      void (async () => {
-        try {
-          for await (const event of ctx.event.subscribe({
-            types: ['skill.updated'],
-            signal: controller.signal
-          })) {
-            if (event && event.type === 'skill.updated') await ensureFinalTransform()
-          }
-        } catch (error) {
-          if (!controller.signal.aborted) {
-            console.error('[winged-writ.injection] event subscription failed', error)
-          }
-        }
-      })()
-    }
+    // Register an initial transform as a fallback. If built-in transforms are
+    // registered after ours, their skill.updated events move ours to the end.
+    await ensureTransformLast(false)
 
     return () => {
       cleaned = true

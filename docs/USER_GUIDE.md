@@ -1,10 +1,10 @@
 # 羽书使用指南
 
-羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.7.1。
+羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.7.2。
 
 > 安全边界：**扫描技能和用量统计不会调用模型**，只读本地技能目录、本机 OpenCode API 和 OpenCode 会话库；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。技能可见性由羽书安装的 OpenCode 全局注入插件按默认/项目注入集合控制；该机制不是安全沙箱，隐藏技能不等于阻止模型通过 shell/read 访问磁盘文件。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
 
-> 从旧版本升级：新版使用独立安装标识，请先卸载旧版；首次启动会把旧数据目录复制到 `%APPDATA%\羽书`，旧目录保留。旧项目里的 `.skilldeck` 仍可读取，首次保存或同步后生成 `.writ`。旧 `skilldeck` 命令不再提供，统一使用 `writ`。从 0.6 升级到 0.7 时，启动会自动把旧项目托管的 `skill.use` deny/allow 策略清理（备份后只移除羽书托管项，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 并入 `activeSkillIds`，并安装 `winged-writ-injection` 全局注入插件；旧“严格模式”开关被忽略。0.7.1 起插件会从普通 location 注册表移除未注入技能，使 TUI `@` 补全也只显示当前注入集合；升级后首次启动会自动更新已安装插件，并提示重启 OpenCode 共享服务后加载新版本；统一目录通过 `injection-catalog-probe` 保留完整技能清单。
+> 从旧版本升级：新版使用独立安装标识，请先卸载旧版；首次启动会把旧数据目录复制到 `%APPDATA%\羽书`，旧目录保留。旧项目里的 `.skilldeck` 仍可读取，首次保存或同步后生成 `.writ`。旧 `skilldeck` 命令不再提供，统一使用 `writ`。从 0.6 升级到 0.7 时，启动会自动把旧项目托管的 `skill.use` deny/allow 策略清理（备份后只移除羽书托管项，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 并入 `activeSkillIds`，并安装 `winged-writ-injection` 全局注入插件；旧“严格模式”开关被忽略。0.7.1 起插件会从普通 location 注册表移除未注入技能，使 TUI `@` 补全也只显示当前注入集合；0.7.2 修复插件 transform 与 OpenCode 内置 `config.skill` transform 的注册顺序竞争，所有项目 location 启动后都稳定只显示注入集合；升级后首次启动会自动更新已安装插件，并提示重启 OpenCode 共享服务后加载新版本；统一目录通过 `injection-catalog-probe` 保留完整技能清单。
 
 ## 1. 首次启动
 
@@ -92,7 +92,7 @@
 - 新建/导入项目的初始注入集合使用这里的“默认注入技能”加上项目类型预设。
 - “设置”页的“注入式技能管理”卡片提供同一注入开关、状态、修复/重装与移除入口；旧“技能激活默认值”占位面板已移除。
 
-注入插件安装到 `~/.config/opencode/plugins/winged-writ-injection.js`（遵循 `XDG_CONFIG_HOME`，插件 ID `winged-writ.injection`），读取 `%APPDATA%\羽书\opencode-injection.json`（尊重 `WRIT_HOME`）。状态文件变化会触发热重载，无需重启 OpenCode。插件通过最终 `ctx.skill.transform` 设置每个注册技能的 `autoinvoke`，从普通 location 移除未注入技能（TUI `@` 补全同步隐藏），并用 permission hook 拦截未允许的 `skill` 工具调用（含 MCP 版本资源），prompt hook 过滤未允许的 `@技能` 附件；统一目录通过 `injection-catalog-probe` 探测目录读取完整清单。插件文件更新后需要重启 OpenCode 共享服务才能加载新版本：羽书会显示待重启提示和“重启 OpenCode 服务”按钮（需确认，会中断共享会话与运行中任务），手动执行 `opencode service restart` 也会被运行时版本标记识别。状态文件缺失、损坏或版本不匹配时插件 fail-open（不过滤），设置页、默认技能页与 `writ doctor` 会提示修复。
+注入插件安装到 `~/.config/opencode/plugins/winged-writ-injection.js`（遵循 `XDG_CONFIG_HOME`，插件 ID `winged-writ.injection`），读取 `%APPDATA%\羽书\opencode-injection.json`（尊重 `WRIT_HOME`）。状态文件变化会触发热重载，无需重启 OpenCode。插件通过 `ctx.skill.transform` 设置每个注册技能的 `autoinvoke`，从普通 location 移除未注入技能（TUI `@` 补全同步隐藏），并用 permission hook 拦截未允许的 `skill` 工具调用（含 MCP 版本资源），prompt hook 过滤未允许的 `@技能` 附件；插件在 setup 最开始订阅 `skill.updated`，在内置 `config.skill` 等 transform 之后把自身 transform 重新追加到末尾，保证启动顺序稳定；统一目录通过 `injection-catalog-probe` 探测目录读取完整清单。插件文件更新后需要重启 OpenCode 共享服务才能加载新版本：羽书会显示待重启提示和“重启 OpenCode 服务”按钮（需确认，会中断共享会话与运行中任务），手动执行 `opencode service restart` 也会被运行时版本标记识别。状态文件缺失、损坏或版本不匹配时插件 fail-open（不过滤），设置页、默认技能页与 `writ doctor` 会提示修复。
 
 ### 项目注入与同步
 

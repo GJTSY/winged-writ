@@ -62,13 +62,71 @@ async function writeProjectFixture(
   await fs.writeFile(registryPath, `${JSON.stringify(registry, null, 2)}\n`, 'utf8')
 }
 
+type FakeSkill = { id: string; autoinvoke?: boolean; description?: string }
+
 function createPluginContext(locationDir: string) {
   const transforms: Array<(editor: any) => void> = []
   const promptHooks: Array<(event: any) => Promise<void> | void> = []
   const requestHooks: Record<string, (event: any) => Promise<void> | void> = {}
   const permissionHooks: Array<(event: any) => Promise<void> | void> = []
+  const eventQueues: Array<{
+    queue: any[]
+    waiter?: (result: { value: any; done: boolean }) => void
+    closed: boolean
+  }> = []
+  const ops: string[] = []
   let reloads = 0
   let disposes = 0
+  let registrations = 0
+  let appliedSkills: FakeSkill[] = []
+  let lastSnapshot = JSON.stringify([])
+
+  const editorFor = (state: FakeSkill[]) => ({
+    list: () => state.map((item) => ({ ...item })),
+    update: (id: string, update: (skill: any) => void) => {
+      const target = state.find((item) => item.id === id)
+      if (target) update(target)
+    },
+    remove: (id: string) => {
+      const index = state.findIndex((item) => item.id === id)
+      if (index >= 0) state.splice(index, 1)
+    },
+    add: (skill: FakeSkill) => {
+      const index = state.findIndex((item) => item.id === skill.id)
+      const copy = { ...skill }
+      if (index >= 0) state[index] = copy
+      else state.push(copy)
+    }
+  })
+
+  const queueEvent = (event: { type: string }) => {
+    for (const entry of eventQueues) {
+      if (entry.closed) continue
+      if (entry.waiter) {
+        const resolve = entry.waiter
+        entry.waiter = undefined
+        resolve({ value: event, done: false })
+      } else {
+        entry.queue.push(event)
+      }
+    }
+  }
+
+  const recompute = () => {
+    const state: FakeSkill[] = []
+    for (const callback of [...transforms]) {
+      try {
+        callback(editorFor(state))
+      } catch {}
+    }
+    appliedSkills = state
+    const snapshot = JSON.stringify(state.map((item) => [item.id, item.autoinvoke, item.description]))
+    if (snapshot !== lastSnapshot) {
+      lastSnapshot = snapshot
+      queueEvent({ type: 'skill.updated' })
+    }
+  }
+
   const ctx = {
     app: { version: '2.6.6' },
     location: {
@@ -79,16 +137,27 @@ function createPluginContext(locationDir: string) {
     skill: {
       transform: async (callback: (editor: any) => void) => {
         transforms.push(callback)
+        registrations += 1
+        ops.push('register')
+        recompute()
+        let active = true
         return {
           dispose: async () => {
+            if (!active) return
+            active = false
             disposes += 1
+            ops.push('dispose')
+            const index = transforms.indexOf(callback)
+            if (index >= 0) transforms.splice(index, 1)
+            recompute()
           }
         }
       },
       reload: async () => {
         reloads += 1
+        recompute()
       },
-      list: async () => ({ data: [] })
+      list: async () => appliedSkills.map((item) => ({ ...item }))
     },
     session: {
       hook: async (name: string, callback: (event: any) => Promise<void> | void) => {
@@ -104,10 +173,35 @@ function createPluginContext(locationDir: string) {
       }
     },
     event: {
-      subscribe: () => ({
-        [Symbol.asyncIterator]: () => ({
-          next: () => new Promise(() => undefined)
-        })
+      subscribe: (options?: { types?: string[]; signal?: AbortSignal }) => ({
+        [Symbol.asyncIterator]: () => {
+          const entry: { queue: any[]; waiter?: (result: { value: any; done: boolean }) => void; closed: boolean } = {
+            queue: [],
+            closed: false
+          }
+          eventQueues.push(entry)
+          const onAbort = () => {
+            entry.closed = true
+            const resolve = entry.waiter
+            entry.waiter = undefined
+            resolve?.({ value: undefined, done: true })
+          }
+          if (options?.signal?.aborted) onAbort()
+          else options?.signal?.addEventListener('abort', onAbort, { once: true })
+          return {
+            next: () => {
+              if (entry.queue.length > 0) return Promise.resolve({ value: entry.queue.shift(), done: false })
+              if (entry.closed) return Promise.resolve({ value: undefined, done: true })
+              return new Promise<{ value: any; done: boolean }>((resolve) => {
+                entry.waiter = resolve
+              })
+            },
+            return: async () => {
+              onAbort()
+              return { value: undefined, done: true }
+            }
+          }
+        }
       })
     }
   }
@@ -117,9 +211,64 @@ function createPluginContext(locationDir: string) {
     promptHooks,
     requestHooks,
     permissionHooks,
+    ops,
     getReloads: () => reloads,
-    getDisposes: () => disposes
+    getDisposes: () => disposes,
+    getRegistrations: () => registrations,
+    getAppliedSkills: () => appliedSkills.map((item) => ({ ...item })),
+    addConfigSkillTransform: (skills: FakeSkill[]) => {
+      const callback = (editor: any) => {
+        for (const skill of skills) editor.add(skill)
+      }
+      transforms.push(callback)
+      recompute()
+      return async () => {
+        const index = transforms.indexOf(callback)
+        if (index >= 0) transforms.splice(index, 1)
+        recompute()
+      }
+    },
+    emitSkillUpdated: () => queueEvent({ type: 'skill.updated' })
   }
+}
+
+async function settlePlugin() {
+  for (let index = 0; index < 8; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+async function writeInjectionState(
+  projectDir: string,
+  activeSkillIds: string[],
+  options: { defaultSkillIds?: string[]; projectId?: string } = {}
+) {
+  const stateFile = injection.injectionStatePath()
+  await fs.mkdir(path.dirname(stateFile), { recursive: true })
+  await fs.writeFile(
+    stateFile,
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        revision: randomUUID(),
+        updatedAt: new Date().toISOString(),
+        enabled: true,
+        defaultSkillIds: options.defaultSkillIds ?? ['opencode'],
+        projects: [
+          {
+            id: options.projectId ?? 'prj_order',
+            path: projectDir,
+            canonicalPath: projectDir,
+            injectionEnabled: true,
+            activeSkillIds
+          }
+        ]
+      },
+      null,
+      2
+    )}\n`,
+    'utf8'
+  )
 }
 
 describe('injection state and plugin lifecycle', () => {
@@ -221,7 +370,7 @@ describe('injection state and plugin lifecycle', () => {
     expect(runtimeMarker.pluginVersion).toBe(pluginSource.INJECTION_PLUGIN_VERSION)
     expect(typeof runtimeMarker.processStartedAt).toBe('number')
 
-    expect(fake.transforms).toHaveLength(0)
+    expect(fake.transforms).toHaveLength(1)
     const promptEvent = {
       prompt: {
         skills: [{ id: 'proj-a' }, { id: 'global-a' }, { id: 'opencode' }, { id: 'mcp:skill' }]
@@ -355,24 +504,21 @@ describe('injection state and plugin lifecycle', () => {
     const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-probe`)
     const fake = createPluginContext(injection.injectionCatalogProbePath())
     const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    expect(fake.transforms).toHaveLength(0)
     const promptEvent = { prompt: { skills: [{ id: 'proj-a' }, { id: 'global-a' }] } }
     await fake.promptHooks[0](promptEvent)
     expect(promptEvent.prompt.skills.map((item: { id: string }) => item.id)).toEqual(['proj-a', 'global-a'])
-    const skills = [
+    await fake.addConfigSkillTransform([
       { id: 'proj-a', autoinvoke: false, description: 'project' },
       { id: 'global-a', autoinvoke: false, description: 'global' }
-    ]
-    const removed: string[] = []
-    fake.transforms[0]({
-      list: () => skills,
-      update: (id: string, update: (skill: any) => void) => {
-        const target = skills.find((item) => item.id === id)
-        if (target) update(target)
-      },
-      remove: (id: string) => removed.push(id)
-    })
-    expect(removed).toEqual([])
-    expect(skills.map((item) => item.autoinvoke)).toEqual([false, false])
+    ])
+    await settlePlugin()
+    expect(fake.transforms).toHaveLength(1)
+    expect(fake.getAppliedSkills()).toEqual([
+      { id: 'proj-a', autoinvoke: false, description: 'project' },
+      { id: 'global-a', autoinvoke: false, description: 'global' }
+    ])
     const permission = { action: 'skill', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](permission)
     expect(permission.effect).toBe('allow')
@@ -394,24 +540,147 @@ describe('injection state and plugin lifecycle', () => {
     const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-invalid`)
     const fake = createPluginContext(projectDir)
     const cleanup = await mod.default.setup(fake.ctx)
-    await fake.promptHooks[0]({ prompt: { skills: [{ id: 'global-a' }] } })
+    const promptEvent = { prompt: { skills: [{ id: 'global-a' }] } }
+    await fake.promptHooks[0](promptEvent)
     expect(fake.promptHooks).toHaveLength(1)
+    expect(fake.transforms).toHaveLength(0)
+    expect(promptEvent.prompt.skills.map((item: { id: string }) => item.id)).toEqual(['global-a'])
+    await fake.addConfigSkillTransform([{ id: 'global-a', autoinvoke: undefined as boolean | undefined }])
+    await settlePlugin()
     expect(fake.transforms).toHaveLength(1)
-    const skills = [{ id: 'global-a', autoinvoke: undefined as boolean | undefined }]
-    const removed: string[] = []
-    fake.transforms[0]({
-      list: () => skills,
-      update: (id: string, update: (skill: any) => void) => {
-        const target = skills.find((item) => item.id === id)
-        if (target) update(target)
-      },
-      remove: (id: string) => removed.push(id)
-    })
-    expect(removed).toEqual([])
-    expect(skills[0].autoinvoke).toBeUndefined()
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'global-a', autoinvoke: undefined }])
     const permission = { action: 'skill', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](permission)
     expect(permission.effect).toBe('allow')
+    cleanup()
+  })
+
+  it('keeps our transform last when built-in skill transforms register after plugin setup', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-order-race')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-order-race.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-order-race`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    expect(fake.transforms).toHaveLength(1)
+
+    const allSkills: FakeSkill[] = [
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'global-a', description: 'global' },
+      { id: 'proj-a', description: 'project' },
+      { id: 'proj-b', description: 'project' }
+    ]
+    // OpenCode activates external plugins before post built-ins; simulate
+    // config.skill registering after us and re-adding every discovered skill.
+    await fake.addConfigSkillTransform(allSkills)
+    expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['opencode', 'global-a', 'proj-a', 'proj-b'])
+    await settlePlugin()
+
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+    expect(fake.transforms).toHaveLength(2)
+    expect(fake.getRegistrations()).toBe(2)
+    expect(fake.getDisposes()).toBe(1)
+    expect(fake.ops).toEqual(['register', 'register', 'dispose'])
+
+    fake.emitSkillUpdated()
+    await settlePlugin()
+    expect(fake.getRegistrations()).toBe(2)
+    expect(fake.getDisposes()).toBe(1)
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+
+    const promptEvent = { prompt: { skills: [{ id: 'proj-a' }, { id: 'proj-b' }, { id: 'opencode' }] } }
+    await fake.promptHooks[0](promptEvent)
+    expect(promptEvent.prompt.skills.map((item: { id: string }) => item.id)).toEqual(['proj-a'])
+    expect(fake.getRegistrations()).toBe(2)
+    cleanup()
+  })
+
+  it('registers after built-in transforms that already exist without redundant moves', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-builtins-first')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-builtins-first.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-builtins-first`)
+    const fake = createPluginContext(projectDir)
+    await fake.addConfigSkillTransform([
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'global-a', description: 'global' },
+      { id: 'proj-a', description: 'project' },
+      { id: 'proj-b', description: 'project' }
+    ])
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    expect(fake.transforms).toHaveLength(2)
+    expect(fake.getRegistrations()).toBe(1)
+    expect(fake.getDisposes()).toBe(0)
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+    cleanup()
+  })
+
+  it('moves the transform again when another built-in registers after it', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-late-builtin')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-late-builtin.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-late-builtin`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    const allSkills: FakeSkill[] = [
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'global-a', description: 'global' },
+      { id: 'proj-a', description: 'project' },
+      { id: 'proj-b', description: 'project' }
+    ]
+    await fake.addConfigSkillTransform(allSkills)
+    await settlePlugin()
+    expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['proj-a'])
+
+    await fake.addConfigSkillTransform(allSkills)
+    expect(fake.getAppliedSkills().map((item) => item.id)).toContain('proj-b')
+    await settlePlugin()
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+    expect(fake.getRegistrations()).toBe(3)
+    expect(fake.getDisposes()).toBe(2)
+    cleanup()
+  })
+
+  it('applies state file changes and keeps the transform last after the boot race', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-state-reload-race')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-state-reload-race.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-state-reload-race`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    await fake.addConfigSkillTransform([
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'global-a', description: 'global' },
+      { id: 'proj-a', description: 'project' },
+      { id: 'proj-b', description: 'project' }
+    ])
+    await settlePlugin()
+    expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['proj-a'])
+
+    await writeInjectionState(projectDir, ['proj-b'])
+    let applied = fake.getAppliedSkills()
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      applied = fake.getAppliedSkills()
+      if (applied.length === 1 && applied[0].id === 'proj-b' && applied[0].autoinvoke === true) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect(applied).toEqual([{ id: 'proj-b', autoinvoke: true, description: 'project' }])
+    expect(fake.transforms).toHaveLength(2)
+    expect(fake.getRegistrations()).toBe(3)
+    expect(fake.getDisposes()).toBe(2)
     cleanup()
   })
 })
