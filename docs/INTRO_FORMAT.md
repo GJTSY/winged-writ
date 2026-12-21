@@ -77,7 +77,9 @@ Zod 的 `z.object(...)` 对未知字段采取“忽略/剥离”策略：多余�
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `label` | `string`，trim 后非空 | **是** | 链接显示名。 |
-| `url` | `string`，trim 后非空 | **是** | URL 或相对路径，如 `README.md`。 |
+| `url` | `string`，trim 后非空 | **是** | URL 或相对路径，如 `README.md`。相对路径按项目根解析并校验不越界；可执行/脚本文件不会直接打开。 |
+
+> 注：项目页的“工作上下文”提示只对 `real` 和 `coursework` 项目类型输出，`experiment`/`other` 不强制提示作业流程。
 
 ## Markdown 能力
 
@@ -138,7 +140,7 @@ Zod 的 `z.object(...)` 对未知字段采取“忽略/剥离”策略：多余�
 4. 输出必须是**符合上面格式的 JSON**，不要只输出 Markdown 或自然语言描述。
 5. 生成后**调用 `set_project_intro` 工具写入**（或由用户执行 `writ intro set --file <文件>`）；不要只把 JSON 贴在对话里就结束。可先用 `validate_project_intro` 检查。
 6. 如果当前工作目录属于某个羽书项目，可省略 `project` 参数；否则传入项目路径或项目 ID。
-7. 写入会同时刷新 `.writ/PROJECT.md`；若项目开启了同步，还会更新 OpenCode 配置。`updatedAt` 由应用覆盖，不需要提供。
+7. 写入会同时刷新 `.writ/PROJECT.md`；若项目开启了同步，还会维护 OpenCode 配置的 `instructions` 并清理羽书托管旧策略（不再写新的 `policies` deny）。`updatedAt` 由应用覆盖，不需要提供。
 
 ## 完整度计算
 

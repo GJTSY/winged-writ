@@ -2,8 +2,10 @@ import { create } from 'zustand'
 import type {
   AppBootstrap,
   AppConfig,
+  InjectionStatus,
   OpencodeStatus,
   ProjectSummary,
+  RegistryPluginSummary,
   SkillScope,
   SkillSourceInfo,
   SkillSummary,
@@ -34,6 +36,8 @@ interface AppState {
   projects: ProjectSummary[]
   skills: SkillSummary[]
   sources: SkillSourceInfo[]
+  registryPlugins: RegistryPluginSummary[]
+  injection: InjectionStatus | null
   opencode: OpencodeStatus | null
   view: View
   history: View[]
@@ -85,6 +89,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   projects: [],
   skills: [],
   sources: [],
+  registryPlugins: [],
+  injection: null,
   opencode: null,
   view: { name: 'skills' },
   history: [{ name: 'skills' }],
@@ -109,10 +115,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         projects: boot.projects,
         skills: boot.skills,
         sources: boot.sources,
+        registryPlugins: boot.registryPlugins ?? [],
+        injection: boot.injection ?? null,
         opencode: boot.opencode,
         loading: false,
         ready: true
       })
+      if (boot.injection?.restartRequired) {
+        get().notify('注入插件已更新，请到“默认技能”或设置页重启 OpenCode 服务后生效', 'warning')
+      }
     } catch (error) {
       set({
         loading: false,
@@ -123,8 +134,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async refreshSkills() {
     try {
-      const result = await window.writ.skills.scan()
-      set({ skills: result.skills, sources: result.sources })
+      const [result, injection] = await Promise.all([
+        window.writ.skills.scan(),
+        window.writ.injection.status().catch(() => get().injection)
+      ])
+      set({
+        skills: result.skills,
+        sources: result.sources,
+        registryPlugins: result.registryPlugins ?? [],
+        injection: injection ?? null
+      })
     } catch (error) {
       get().notify(error instanceof Error ? error.message : String(error), 'error')
     }
@@ -226,6 +245,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openProject(id) {
     get().navigate({ name: 'project', id })
+    const stamp = new Date().toISOString()
+    set((state) => ({
+      projects: state.projects.map((project) =>
+        project.id === id ? { ...project, lastOpenedAt: stamp } : project
+      )
+    }))
     void window.writ.projects.touch(id).catch(() => undefined)
   },
 

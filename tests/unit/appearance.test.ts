@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import {
   backgroundMediaUrl,
   backgroundStyleVars,
@@ -8,6 +9,7 @@ import {
   hexToRgb,
   normalizeHex,
   oklchToHex,
+  paletteAfterBackgroundImage,
   pickSeedColor,
   resolveThemeVars,
   rgbChannels,
@@ -127,6 +129,51 @@ describe('theme derivation', () => {
     })
     expect(vars['--accent-rgb']).toBe(CLASSIC_THEME['--accent-rgb'])
     expect(Number(vars['--panel-alpha'])).toBeGreaterThan(Number(CLASSIC_THEME['--panel-alpha']))
+  })
+})
+
+describe('background palette choice', () => {
+  it('updates the seed in auto mode for a vivid image', () => {
+    const result = paletteAfterBackgroundImage({ mode: 'auto', seed: '#67e8f9' }, '#ff6b6b')
+    expect(result.palette).toEqual({ mode: 'auto', seed: '#ff6b6b' })
+    expect(result.grayscaleFallback).toBe(false)
+  })
+
+  it('falls back to classic for grayscale images in auto mode', () => {
+    const result = paletteAfterBackgroundImage({ mode: 'auto', seed: '#ff6b6b' }, null)
+    expect(result.palette.mode).toBe('classic')
+    expect(result.grayscaleFallback).toBe(true)
+  })
+
+  it('keeps explicit classic and manual choices for grayscale images', () => {
+    const classic = paletteAfterBackgroundImage({ mode: 'classic', seed: '#67e8f9' }, '#ff6b6b')
+    expect(classic.palette).toEqual({ mode: 'auto', seed: '#ff6b6b' })
+    const classicGray = paletteAfterBackgroundImage({ mode: 'classic', seed: '#67e8f9' }, null)
+    expect(classicGray.palette).toEqual({ mode: 'classic', seed: '#67e8f9' })
+    expect(classicGray.grayscaleFallback).toBe(true)
+    const manualVivid = paletteAfterBackgroundImage({ mode: 'manual', seed: '#22c55e' }, '#ff6b6b')
+    expect(manualVivid.palette).toEqual({ mode: 'manual', seed: '#22c55e' })
+    const manualGray = paletteAfterBackgroundImage({ mode: 'manual', seed: '#22c55e' }, null)
+    expect(manualGray.palette).toEqual({ mode: 'manual', seed: '#22c55e' })
+    expect(manualGray.grayscaleFallback).toBe(false)
+  })
+
+  it('keeps classic theme tokens valid in :root before theme vars are applied', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    const literalTokens = [
+      '--accent-bright',
+      '--secondary-bright',
+      '--primary-bright',
+      '--green-bright',
+      '--amber-bright',
+      '--red-bright',
+      '--on-accent'
+    ]
+    const rootBlock = css.slice(css.indexOf(':root'), css.indexOf('}', css.indexOf(':root')))
+    for (const token of literalTokens) {
+      expect(rootBlock).not.toContain(`${token}: var(${token})`)
+      expect(rootBlock).toContain(`${token}: ${CLASSIC_THEME[token]};`)
+    }
   })
 })
 

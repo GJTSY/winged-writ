@@ -6,11 +6,14 @@ import {
   CheckCircle2,
   Clipboard,
   Database,
+  Eye,
+  EyeOff,
   FolderOpen,
   Image as ImageIcon,
   KeyRound,
   Palette,
   Plug,
+  Power,
   RefreshCw,
   RotateCcw,
   Server,
@@ -20,13 +23,20 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react'
-import type { AppConfig, DiagnosticsInfo, OpencodeStatus, UsageDbStatus } from '../../../shared/types'
+import type {
+  AppConfig,
+  DiagnosticsInfo,
+  DirectoryInspection,
+  InjectionStatus,
+  OpencodeStatus,
+  UsageDbStatus
+} from '../../../shared/types'
 import type { AppearanceConfig, BackgroundConfig, PaletteMode } from '../../../shared/appearance'
-import { DEFAULT_APPEARANCE } from '../../../shared/appearance'
+import { DEFAULT_APPEARANCE, paletteAfterBackgroundImage } from '../../../shared/appearance'
 import type { SettingsUpdateOptions } from '../../../shared/ipc'
 import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
-import { Badge, Button, Callout, Field, SectionTitle, Stat } from '../components/ui'
+import { Badge, Button, Callout, Field, IconButton, SectionTitle, Stat } from '../components/ui'
 import { formatDate, shortPath } from '../lib/format'
 import {
   applyAppearance,
@@ -35,6 +45,64 @@ import {
   storedBackgroundUrl,
   type NormalizedBackground
 } from '../lib/appearance'
+
+function sameJson(first: unknown, second: unknown): boolean {
+  return JSON.stringify(first) === JSON.stringify(second)
+}
+
+function pickValue<T>(baseValue: T, currentValue: T, savedValue: T): T {
+  return sameJson(currentValue, baseValue) ? savedValue : currentValue
+}
+
+/**
+ * Merges the server-saved config back into the form without discarding edits
+ * made while the save request was in flight.
+ */
+function mergeConfigAfterSave(
+  base: AppConfig,
+  current: AppConfig,
+  saved: AppConfig,
+  pendingImageChanged: boolean
+): AppConfig {
+  let ui = current.ui
+  if (sameJson(current.ui, base.ui)) {
+    ui = saved.ui
+  } else {
+    const baseBackground = base.ui.appearance.background
+    const currentBackground = current.ui.appearance.background
+    const backgroundIdentityUnchanged =
+      baseBackground.kind === currentBackground.kind &&
+      baseBackground.image === currentBackground.image &&
+      baseBackground.hash === currentBackground.hash
+    const appearance =
+      backgroundIdentityUnchanged && !pendingImageChanged
+        ? {
+            ...current.ui.appearance,
+            background: {
+              ...currentBackground,
+              image: saved.ui.appearance.background.image,
+              hash: saved.ui.appearance.background.hash
+            }
+          }
+        : current.ui.appearance
+    ui = { ...current.ui, appearance }
+  }
+  const api = sameJson(current.api, base.api)
+    ? saved.api
+    : { ...current.api, token: saved.api.token }
+  return {
+    ...saved,
+    activation: pickValue(base.activation, current.activation, saved.activation),
+    injection: pickValue(base.injection, current.injection, saved.injection),
+    api,
+    backups: pickValue(base.backups, current.backups, saved.backups),
+    ui,
+    opencode: pickValue(base.opencode, current.opencode, saved.opencode),
+    scanner: pickValue(base.scanner, current.scanner, saved.scanner),
+    projects: pickValue(base.projects, current.projects, saved.projects),
+    usage: pickValue(base.usage, current.usage, saved.usage)
+  }
+}
 
 export function SettingsPage(): ReactNode {
   const config = useAppStore((state) => state.config)
@@ -56,11 +124,48 @@ export function SettingsPage(): ReactNode {
   const [checkingUsage, setCheckingUsage] = useState(false)
   const [pendingImage, setPendingImage] = useState<NormalizedBackground | null>(null)
   const [choosingImage, setChoosingImage] = useState(false)
+  const [showToken, setShowToken] = useState(false)
+  const [rootCheck, setRootCheck] = useState<DirectoryInspection | null>(null)
+  const [injectionStatus, setInjectionStatus] = useState<InjectionStatus | null>(null)
+  const [injectionLoading, setInjectionLoading] = useState(false)
+  const [injectionToggling, setInjectionToggling] = useState(false)
+  const [injectionRepairing, setInjectionRepairing] = useState(false)
+  const [injectionRestarting, setInjectionRestarting] = useState(false)
+  const [injectionRemoving, setInjectionRemoving] = useState(false)
   const pendingImageRef = useRef<NormalizedBackground | null>(null)
+  const formRef = useRef<AppConfig | null>(form)
+  const injectionSeqRef = useRef(0)
+  const injectionMountedRef = useRef(true)
+  formRef.current = form
+  const rootValue = form?.projects?.defaultRoot ?? ''
 
   useEffect(() => {
-    if (config) setForm(config)
+    setForm((current) => current ?? config)
   }, [config])
+
+  useEffect(() => {
+    if (!form) return
+    const value = (form.projects?.defaultRoot ?? '').trim()
+    if (!value) {
+      setRootCheck(null)
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void window.writ.app
+        .checkDirectory(value)
+        .then((result) => {
+          if (!cancelled) setRootCheck(result)
+        })
+        .catch(() => {
+          if (!cancelled) setRootCheck(null)
+        })
+    }, 300)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [form?.projects?.defaultRoot])
 
   useEffect(() => {
     if (!form) return
@@ -89,8 +194,44 @@ export function SettingsPage(): ReactNode {
     }
   }
 
+  const applyInjectionStatus = (status: InjectionStatus) => {
+    if (!injectionMountedRef.current) return
+    injectionSeqRef.current += 1
+    setInjectionStatus(status)
+    setInjectionLoading(false)
+    useAppStore.setState({ injection: status })
+  }
+
+  const refreshInjection = async () => {
+    const seq = ++injectionSeqRef.current
+    setInjectionLoading(true)
+    try {
+      const status = await window.writ.injection.status()
+      if (!injectionMountedRef.current || seq !== injectionSeqRef.current) return
+      setInjectionStatus(status)
+      useAppStore.setState({ injection: status })
+    } catch (error) {
+      if (!injectionMountedRef.current || seq !== injectionSeqRef.current) return
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      if (injectionMountedRef.current && seq === injectionSeqRef.current) {
+        setInjectionLoading(false)
+      }
+    }
+  }
+
   useEffect(() => {
     void refreshStatus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    injectionMountedRef.current = true
+    void refreshInjection()
+    return () => {
+      injectionMountedRef.current = false
+      injectionSeqRef.current += 1
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -119,36 +260,61 @@ export function SettingsPage(): ReactNode {
   const shade = Math.max(0, Math.min(90, background.dim)) / 100
 
   const save = async () => {
+    if (!form) return
     setSaving(true)
+    const formAtSave = form
+    const pendingAtSave = pendingImageRef.current
+    let savedMessage = '设置已保存'
     try {
+      const root = (formAtSave.projects?.defaultRoot ?? '').trim()
+      if (root) {
+        const check = await window.writ.app.checkDirectory(root)
+        setRootCheck(check)
+        if (!check.ok) {
+          notify(check.message ?? '默认项目根目录不可用', 'error')
+          return
+        }
+      }
+      const payload: AppConfig = {
+        ...formAtSave,
+        projects: { ...formAtSave.projects, defaultRoot: root }
+      }
       const options: SettingsUpdateOptions = {}
-      if (pendingImageRef.current && form.ui.appearance.background.kind === 'image') {
+      if (pendingAtSave && formAtSave.ui.appearance.background.kind === 'image') {
         options.image = {
-          bytes: pendingImageRef.current.bytes,
-          width: pendingImageRef.current.width,
-          height: pendingImageRef.current.height
+          bytes: pendingAtSave.bytes,
+          width: pendingAtSave.width,
+          height: pendingAtSave.height
         }
       } else if (
-        form.ui.appearance.background.kind === 'none' ||
-        (form.ui.appearance.background.kind !== 'image' && form.ui.appearance.background.image)
+        formAtSave.ui.appearance.background.kind === 'none' ||
+        (formAtSave.ui.appearance.background.kind !== 'image' && formAtSave.ui.appearance.background.image)
       ) {
         options.clearImage = true
       }
-      const next = await window.writ.settings.update(form, options)
+      const next = await window.writ.settings.update(payload, options)
       const usageChanged = config ? config.usage.enabled !== next.usage.enabled : false
       setConfig(next)
-      setForm(next)
-      applyAppearance(next.ui.appearance)
-      releasePreview(pendingImageRef.current?.previewUrl)
-      pendingImageRef.current = null
-      setPendingImage(null)
+      const currentForm = formRef.current ?? formAtSave
+      const pendingChanged = pendingImageRef.current !== pendingAtSave
+      const merged = mergeConfigAfterSave(formAtSave, currentForm, next, pendingChanged)
+      if (pendingImageRef.current === pendingAtSave) {
+        releasePreview(pendingAtSave?.previewUrl)
+        pendingImageRef.current = null
+        setPendingImage(null)
+      }
+      setForm(merged)
+      applyAppearance(merged.ui.appearance, pendingImageRef.current?.previewUrl ?? null)
+      if (!sameJson(merged, next)) {
+        savedMessage = '设置已保存；保存期间的新修改尚未保存'
+      }
       if (usageChanged) {
         if (next.usage.enabled) void useAppStore.getState().refreshUsage(true)
         else useAppStore.getState().clearUsage()
       }
       await new Promise((resolve) => setTimeout(resolve, 250))
       await refreshStatus()
-      notify('设置已保存', 'success')
+      notify(savedMessage, 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -183,17 +349,18 @@ export function SettingsPage(): ReactNode {
       if (!chosen) return
       const normalized = await normalizeBackgroundFile(chosen)
       replacePendingImage(normalized)
+      const mode = formRef.current?.ui.appearance.palette.mode ?? 'auto'
       updateAppearance((appearance) => ({
         ...appearance,
         background: { ...appearance.background, kind: 'image' },
-        palette: {
-          ...appearance.palette,
-          mode: appearance.palette.mode === 'classic' ? 'auto' : appearance.palette.mode,
-          seed: normalized.seed ?? appearance.palette.seed
-        }
+        palette: paletteAfterBackgroundImage(appearance.palette, normalized.seed).palette
       }))
       if (!normalized.seed) {
-        notify('这张图接近灰度，已保留当前强调色', 'warning')
+        if (mode === 'manual') {
+          notify('这张图接近灰度，已保留手动主题色', 'warning')
+        } else {
+          notify('这张图接近灰度，自动回退经典主题', 'warning')
+        }
       }
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -237,6 +404,14 @@ export function SettingsPage(): ReactNode {
   }
 
   const setPaletteMode = (mode: PaletteMode) => {
+    if (mode === 'auto' && pendingImageRef.current && pendingImageRef.current.seed === null) {
+      updateAppearance((appearance) => ({
+        ...appearance,
+        palette: { ...appearance.palette, mode: 'classic' }
+      }))
+      notify('当前背景接近灰度，已使用经典主题', 'warning')
+      return
+    }
     updateAppearance((appearance) => ({
       ...appearance,
       palette: {
@@ -291,7 +466,9 @@ export function SettingsPage(): ReactNode {
     try {
       const next = await window.writ.settings.rotateToken()
       setConfig(next)
-      setForm(next)
+      setForm((current) =>
+        current ? { ...current, api: { ...current.api, token: next.api.token } } : next
+      )
       await new Promise((resolve) => setTimeout(resolve, 250))
       await refreshStatus()
       notify('API token 已轮换', 'success')
@@ -341,7 +518,7 @@ export function SettingsPage(): ReactNode {
     setCleaning(true)
     try {
       const result = await window.writ.settings.cleanupBackups()
-      notify(`已清理 ${result.removed} 个过期备份目录`, 'success')
+      notify(`已清理 ${result.removed} 项过期或超出数量限制的备份`, 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -360,10 +537,135 @@ export function SettingsPage(): ReactNode {
     }
   }
 
+  const toggleInjection = async (enabled: boolean) => {
+    setInjectionToggling(true)
+    try {
+      const nextConfig = await window.writ.injection.setEnabled(enabled)
+      setConfig(nextConfig)
+      setForm((current) => (current ? { ...current, injection: nextConfig.injection } : current))
+      if (injectionMountedRef.current) {
+        setInjectionStatus((current) =>
+          current ? { ...current, enabled: nextConfig.injection.enabled } : current
+        )
+      }
+      await refreshInjection()
+      notify(enabled ? '已启用注入式技能管理' : '已停用注入式技能管理', 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setInjectionToggling(false)
+    }
+  }
+
+  const repairInjection = async () => {
+    setInjectionRepairing(true)
+    try {
+      const status = await window.writ.injection.repair()
+      applyInjectionStatus(status)
+      await refreshInjection()
+      if (status.restartRequired) {
+        notify('注入插件已更新，需要重启 OpenCode 服务后生效', 'warning')
+      } else {
+        notify('注入插件已修复/重装', 'success')
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setInjectionRepairing(false)
+    }
+  }
+
+  const restartInjectionOpencode = async () => {
+    if (
+      !window.confirm(
+        '重启 OpenCode 服务？这会中断共享该服务的所有 OpenCode 会话与正在运行的任务，客户端重连后可继续。'
+      )
+    ) {
+      return
+    }
+    setInjectionRestarting(true)
+    try {
+      const status = await window.writ.injection.restartOpencode()
+      applyInjectionStatus(status)
+      await refreshInjection()
+      await refreshStatus()
+      notify('已重启 OpenCode 服务并重新加载注入插件', 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setInjectionRestarting(false)
+    }
+  }
+
+  const removeInjectionPlugin = async () => {
+    setInjectionRemoving(true)
+    try {
+      const status = await window.writ.injection.removePlugin()
+      applyInjectionStatus(status)
+      const nextConfig = await window.writ.settings.get()
+      setConfig(nextConfig)
+      setForm((current) => (current ? { ...current, injection: nextConfig.injection } : current))
+      await refreshInjection()
+      notify('已停用注入式技能管理并移除插件', 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setInjectionRemoving(false)
+    }
+  }
+
   const copy = async (text: string, label: string) => {
     await window.writ.app.copyText(text)
     notify(`${label}已复制`, 'success')
   }
+
+  const rootCheckReady = rootCheck?.input === rootValue.trim()
+  const chooseRoot = async () => {
+    const dir = await window.writ.app.chooseDirectory({
+      title: '选择默认项目根目录',
+      defaultPath: rootValue.trim() || undefined
+    })
+    if (!dir) return
+    setForm((current) =>
+      current ? { ...current, projects: { ...current.projects, defaultRoot: dir } } : current
+    )
+  }
+  const clearRoot = () => {
+    setForm((current) =>
+      current ? { ...current, projects: { ...current.projects, defaultRoot: '' } } : current
+    )
+  }
+
+  const injectionEnabled = injectionStatus?.enabled ?? form.injection.enabled
+  const injectionBusy =
+    injectionLoading || injectionToggling || injectionRepairing || injectionRestarting || injectionRemoving
+  const runtimeState = injectionStatus?.runtimePlugin?.status ?? 'unknown'
+  const runtimeLabel =
+    runtimeState === 'active'
+      ? 'active（已加载）'
+      : runtimeState === 'failed'
+        ? 'failed（加载失败）'
+        : runtimeState === 'missing'
+          ? 'missing（未发现）'
+          : 'unknown（未确认）'
+  const runtimeTone: 'green' | 'red' | 'amber' | 'slate' =
+    runtimeState === 'active'
+      ? 'green'
+      : runtimeState === 'failed'
+        ? 'red'
+        : runtimeState === 'missing'
+          ? 'amber'
+          : 'slate'
+  const pluginTone: 'green' | 'amber' | 'red' = !injectionStatus?.pluginInstalled
+    ? 'red'
+    : injectionStatus.pluginCurrent
+      ? 'green'
+      : 'amber'
+  const pluginLabel = !injectionStatus?.pluginInstalled
+    ? '未安装'
+    : injectionStatus.pluginCurrent
+      ? '已安装且版本一致'
+      : '版本不一致'
 
   const mcpCommand = cliPath ? `["${cliPath}", "mcp"]` : '["<羽书 CLI 路径>", "mcp"]'
   const mcpSnippet = `{
@@ -751,8 +1053,27 @@ export function SettingsPage(): ReactNode {
             </div>
             <Field label="Token" hint="复制给需要的客户端；不要在不可信页面里暴露">
               <div className="flex gap-2">
-                <input className="input mono" readOnly value={form.api.token} type="password" />
-                <Button size="sm" variant="ghost" onClick={() => void copy(form.api.token, 'Token')}>
+                <input
+                  className="input mono"
+                  readOnly
+                  value={form.api.token}
+                  type={showToken ? 'text' : 'password'}
+                  aria-label="API Token"
+                />
+                <IconButton
+                  type="button"
+                  label={showToken ? '隐藏 Token' : '显示 Token'}
+                  onClick={() => setShowToken((value) => !value)}
+                >
+                  {showToken ? <EyeOff /> : <Eye />}
+                </IconButton>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void copy(form.api.token, 'Token')}
+                  aria-label="复制 Token"
+                  title="复制 Token"
+                >
                   <Clipboard />
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => void rotateToken()}>
@@ -776,73 +1097,239 @@ export function SettingsPage(): ReactNode {
         <div className="panel">
           <div className="panel-header">
             <div>
-              <div className="panel-title">技能激活默认值</div>
-              <div className="panel-subtitle">新建项目或未单独设置时使用</div>
+              <div className="panel-title">项目默认值</div>
+              <div className="panel-subtitle">新建项目的默认父目录；导入/选择目录时从此处开始</div>
+            </div>
+            <FolderOpen size={17} className="text-[var(--accent)]" />
+          </div>
+          <div className="panel-body flex flex-col gap-3">
+            <Field
+              label="默认项目根目录"
+              hint="不会移动已有项目；单个项目仍可改选其他父目录或文件夹"
+            >
+              <div className="flex gap-2">
+                <input
+                  className="input mono"
+                  value={rootValue}
+                  onChange={(event) =>
+                    setForm((current) =>
+                      current
+                        ? {
+                            ...current,
+                            projects: { ...current.projects, defaultRoot: event.target.value }
+                          }
+                        : current
+                    )
+                  }
+                  placeholder="未设置（新建项目时需手动选择父目录）"
+                />
+                <Button variant="ghost" className="shrink-0" onClick={() => void chooseRoot()}>
+                  选择
+                </Button>
+                {rootValue.trim() ? (
+                  <Button variant="ghost" className="shrink-0" onClick={clearRoot}>
+                    清空
+                  </Button>
+                ) : null}
+              </div>
+            </Field>
+            {!rootValue.trim() ? (
+              <div className="text-[11px] text-[var(--muted)]">
+                尚未设置默认项目目录。新建项目时需手动选择父目录；导入项目的“选择”会从系统默认位置开始。
+              </div>
+            ) : rootCheckReady && rootCheck ? (
+              rootCheck.ok ? (
+                <div className="text-[11px] text-[var(--green)]">
+                  目录可用：{rootCheck.path}。新建项目将创建在此目录下。
+                </div>
+              ) : (
+                <Callout tone="warning">
+                  {rootCheck.message ?? '目录不可用'}；请重新选择、把路径改为有效目录或清空。
+                </Callout>
+              )
+            ) : (
+              <div className="text-[11px] text-[var(--muted)]">正在检查目录…</div>
+            )}
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <div className="panel-title">注入式技能管理</div>
+              <div className="panel-subtitle">通过 OpenCode 全局插件按项目注入技能，对所有项目生效</div>
             </div>
             <Settings2 size={17} className="text-[var(--violet)]" />
           </div>
-          <div className="panel-body flex flex-col gap-2">
+          <div className="panel-body flex flex-col gap-3">
             <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
               <span>
-                <span className="block text-[12px] font-semibold">默认允许内置技能</span>
-                <span className="block text-[11px] text-[var(--muted-2)]">opencode / report / browser</span>
+                <span className="block text-[12px] font-semibold">启用注入式技能管理</span>
+                <span className="block text-[11px] text-[var(--muted-2)]">
+                  关闭后不再向 OpenCode 注入按项目技能列表
+                </span>
               </span>
               <input
                 type="checkbox"
-                checked={form.activation.includeBuiltins}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    activation: { ...form.activation, includeBuiltins: event.target.checked }
-                  })
-                }
+                checked={injectionEnabled}
+                disabled={!injectionStatus || injectionBusy}
+                onChange={(event) => void toggleInjection(event.target.checked)}
               />
             </label>
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
-              <span>
-                <span className="block text-[12px] font-semibold">新项目默认同步</span>
-                <span className="block text-[11px] text-[var(--muted-2)]">写入项目 OpenCode policies</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.activation.syncEnabled}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    activation: { ...form.activation, syncEnabled: event.target.checked }
-                  })
+
+            {injectionStatus ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={injectionStatus.enabled ? 'green' : 'slate'}>
+                    {injectionStatus.enabled ? '已启用' : '已停用'}
+                  </Badge>
+                  <Badge tone={pluginTone}>{pluginLabel}</Badge>
+                  <Badge tone={runtimeTone}>运行时：{runtimeLabel}</Badge>
+                  <Badge tone={injectionStatus.stateValid ? 'green' : 'red'}>
+                    状态文件{injectionStatus.stateValid ? '有效' : '无效'}
+                  </Badge>
+                </div>
+
+                <div className="text-[11px] text-[var(--muted)]">
+                  <div>
+                    插件路径：
+                    <span className="mono break-all" title={injectionStatus.pluginPath}>
+                      {injectionStatus.pluginPath ? shortPath(injectionStatus.pluginPath) : '—'}
+                    </span>
+                    {injectionStatus.pluginPath ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="ml-2"
+                        onClick={() => void copy(injectionStatus.pluginPath, '插件路径')}
+                      >
+                        <Clipboard /> 复制
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div className="mt-1">
+                    状态文件：
+                    <span className="mono break-all" title={injectionStatus.statePath}>
+                      {injectionStatus.statePath ? shortPath(injectionStatus.statePath) : '—'}
+                    </span>
+                    {injectionStatus.statePath ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="ml-2"
+                        onClick={() => void copy(injectionStatus.statePath, '状态文件路径')}
+                      >
+                        <Clipboard /> 复制
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div className="mt-1">
+                    插件版本：{injectionStatus.pluginVersion || '—'} · 最近同步：
+                    {formatDate(injectionStatus.stateUpdatedAt)}
+                  </div>
+                  {injectionStatus.catalogUpdatedAt ? (
+                    <div className="mt-1">
+                      技能目录更新：{formatDate(injectionStatus.catalogUpdatedAt)}
+                    </div>
+                  ) : null}
+                  {injectionStatus.stateRevision ? (
+                    <div className="mt-1">
+                      状态修订：<span className="mono">{injectionStatus.stateRevision}</span>
+                    </div>
+                  ) : null}
+                  <div className="mt-1">默认技能：{injectionStatus.defaultSkillIds.length} 个</div>
+                  {injectionStatus.runtimePlugin?.error ? (
+                    <div className="mt-1 text-[var(--red)]">
+                      运行时插件错误：{injectionStatus.runtimePlugin.error}
+                    </div>
+                  ) : null}
+                  {injectionStatus.error ? (
+                    <div className="mt-1 text-[var(--red)]">{injectionStatus.error}</div>
+                  ) : null}
+                </div>
+
+                {injectionStatus.restartRequired ? (
+                  <Callout tone="warning">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        注入插件已更新，需要重启 OpenCode 服务后才会加载新版本；重启会中断共享该服务的所有 OpenCode 会话与运行中任务。
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={injectionRestarting}
+                        disabled={injectionBusy}
+                        onClick={() => void restartInjectionOpencode()}
+                      >
+                        <Power /> 重启 OpenCode 服务
+                      </Button>
+                    </div>
+                  </Callout>
+                ) : null}
+                {!injectionStatus.stateValid && !injectionStatus.error ? (
+                  <Callout tone="warning">
+                    注入状态文件无效，请点击“修复/重装插件”重新同步。
+                  </Callout>
+                ) : null}
+              </>
+            ) : (
+              <div className="text-[11px] text-[var(--muted)]">
+                {injectionLoading ? '正在读取注入状态…' : '尚未获取注入状态，请点击“刷新状态”。'}
+              </div>
+            )}
+
+            <div className="actions-row">
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={injectionLoading}
+                disabled={injectionToggling || injectionRepairing || injectionRestarting || injectionRemoving}
+                onClick={() => void refreshInjection()}
+              >
+                <RefreshCw /> 刷新状态
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={injectionRepairing}
+                disabled={!injectionStatus || injectionToggling || injectionLoading || injectionRestarting || injectionRemoving}
+                onClick={() => void repairInjection()}
+              >
+                <RotateCcw /> 修复/重装插件
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={injectionRestarting}
+                disabled={!injectionStatus || injectionToggling || injectionLoading || injectionRepairing || injectionRemoving}
+                onClick={() => void restartInjectionOpencode()}
+              >
+                <Power /> 重启 OpenCode 服务
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={injectionRemoving}
+                disabled={
+                  !injectionStatus ||
+                  injectionToggling ||
+                  injectionLoading ||
+                  injectionRepairing ||
+                  injectionRestarting ||
+                  (!injectionStatus.enabled && !injectionStatus.pluginInstalled)
                 }
-              />
-            </label>
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
-              <span>
-                <span className="block text-[12px] font-semibold">默认注入项目介绍</span>
-                <span className="block text-[11px] text-[var(--muted-2)]">.writ/PROJECT.md</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.activation.injectIntro}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    activation: { ...form.activation, injectIntro: event.target.checked }
-                  })
-                }
-              />
-            </label>
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
-              <span>
-                <span className="block text-[12px] font-semibold">严格模式</span>
-                <span className="block text-[11px] text-[var(--muted-2)]">默认 deny 全部，再 allow 已激活</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.activation.strict}
-                onChange={(event) =>
-                  setForm({ ...form, activation: { ...form.activation, strict: event.target.checked } })
-                }
-              />
-            </label>
+                onClick={() => void removeInjectionPlugin()}
+              >
+                <Trash2 /> 停用并移除插件
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setView({ name: 'defaults' })}>
+                <Sparkles /> 管理默认技能
+              </Button>
+            </div>
+
+            <Callout tone="info">
+              注入插件安装到 OpenCode 全局 plugins 目录，对所有项目生效；未托管项目只看到“默认技能”页面选择的技能（含内置 / MCP / 插件技能，可开关），项目内只看到激活 / 注入的技能；旧 0.6 的 deny 策略会自动清理。
+            </Callout>
           </div>
         </div>
 

@@ -1,12 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react'
 import { LayoutGroup } from 'motion/react'
 import { AlertTriangle, Boxes, Plus, RefreshCw, Search } from 'lucide-react'
-import type { SkillScope } from '../../../shared/types'
+import type { SkillScope, SkillSummary } from '../../../shared/types'
 import { useAppStore } from '../store'
 import { Badge, Button, EmptyState, Field, Modal, Spinner } from '../components/ui'
 import { SkillCard } from '../components/SkillCard'
 import { cardColumns, focusCardAt, nextCardIndex, type CardDirection } from '../lib/card-nav'
-import { scopeLabel } from '../lib/format'
 
 const SCOPES: Array<{ value: 'all' | SkillScope; label: string }> = [
   { value: 'all', label: '全部' },
@@ -14,8 +22,12 @@ const SCOPES: Array<{ value: 'all' | SkillScope; label: string }> = [
   { value: 'global', label: '全局' },
   { value: 'project', label: '项目' },
   { value: 'compat', label: '兼容' },
-  { value: 'custom', label: '自定义' }
+  { value: 'custom', label: '自定义' },
+  { value: 'mcp', label: 'MCP' },
+  { value: 'plugin', label: '插件' }
 ]
+
+const LARGE_LIST_THRESHOLD = 60
 
 export function SkillsPage(): ReactNode {
   const skills = useAppStore((state) => state.skills)
@@ -43,18 +55,23 @@ export function SkillsPage(): ReactNode {
     activate: true
   })
 
+  const deferredQuery = useDeferredValue(query)
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
+    const needle = deferredQuery.trim().toLowerCase()
     return skills
       .filter((skill) => scope === 'all' || skill.scope === scope)
       .filter((skill) => !onlyWarnings || skill.warnings.length > 0)
       .filter(
         (skill) =>
           !needle ||
-          `${skill.id} ${skill.name} ${skill.description} ${skill.sourceLabel}`.toLowerCase().includes(needle)
+          `${skill.id} ${skill.name} ${skill.description} ${skill.sourceLabel} ${skill.ownerLabel ?? ''}`.toLowerCase().includes(needle)
       )
       .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-  }, [skills, scope, onlyWarnings, query])
+  }, [skills, scope, onlyWarnings, deferredQuery])
+  const filteredRef = useRef(filtered)
+  filteredRef.current = filtered
+  const useLayoutAnimations =
+    skills.length <= LARGE_LIST_THRESHOLD && filtered.length <= LARGE_LIST_THRESHOLD
 
   useLayoutEffect(() => {
     const main = document.querySelector('.main')
@@ -100,21 +117,42 @@ export function SkillsPage(): ReactNode {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setSkillsSelectedKey])
 
-  const openSkillFromCard = (key: string) => {
-    const main = document.querySelector('.main')
-    if (main) setSkillsScrollTop(main.scrollTop)
-    setSkillsSelectedKey(key)
-    openSkill(key)
-  }
+  const openSkillFromCard = useCallback(
+    (key: string) => {
+      const main = document.querySelector('.main')
+      if (main) setSkillsScrollTop(main.scrollTop)
+      setSkillsSelectedKey(key)
+      openSkill(key)
+    },
+    [openSkill, setSkillsScrollTop, setSkillsSelectedKey]
+  )
 
-  const moveSelection = (key: string, direction: CardDirection) => {
-    const index = filtered.findIndex((skill) => skill.key === key)
-    if (index < 0) return
-    const next = nextCardIndex(index, filtered.length, cardColumns(), direction)
-    if (next == null) return
-    setSkillsSelectedKey(filtered[next].key)
-    focusCardAt(next)
-  }
+  const handleSelect = useCallback(
+    (skill: SkillSummary) => {
+      setSkillsSelectedKey(skill.key)
+    },
+    [setSkillsSelectedKey]
+  )
+
+  const handleOpen = useCallback(
+    (skill: SkillSummary) => {
+      openSkillFromCard(skill.key)
+    },
+    [openSkillFromCard]
+  )
+
+  const handleMove = useCallback(
+    (skill: SkillSummary, direction: CardDirection) => {
+      const list = filteredRef.current
+      const index = list.findIndex((item) => item.key === skill.key)
+      if (index < 0) return
+      const next = nextCardIndex(index, list.length, cardColumns(), direction)
+      if (next == null) return
+      setSkillsSelectedKey(list[next].key)
+      focusCardAt(next)
+    },
+    [setSkillsSelectedKey]
+  )
 
   const counts = useMemo(() => {
     const result = new Map<string, number>()
@@ -183,7 +221,7 @@ export function SkillsPage(): ReactNode {
           <div className="page-eyebrow">Library</div>
           <h1 className="page-title">技能矩阵</h1>
           <p className="page-subtitle">
-            扫描 OpenCode 的全局、项目与兼容目录。单击选中，双击进入详情；所有写入都会先备份。
+            扫描 OpenCode 的全局、项目、兼容目录，以及内置、MCP、插件运行时技能。所有来源统一管理；单击选中，双击进入详情；所有写入都会先备份。
           </p>
         </div>
         <div className="header-actions">
@@ -231,29 +269,37 @@ export function SkillsPage(): ReactNode {
         <Badge tone="slate">{filtered.length} / {skills.length}</Badge>
       </div>
 
-      <LayoutGroup>
-        <div className="skill-grid">
-          {filtered.map((skill) => (
-            <SkillCard
-              key={skill.key}
-              skill={skill}
-              mode="library"
-              selected={selectedKey === skill.key}
-              usageCount={usageBySkillId[skill.id] ?? 0}
-              onSelect={() => setSkillsSelectedKey(skill.key)}
-              onOpen={() => openSkillFromCard(skill.key)}
-              onMove={(direction) => moveSelection(skill.key, direction)}
-            />
-          ))}
-        </div>
-      </LayoutGroup>
+      {(() => {
+        const grid = (
+          <div className="skill-grid">
+            {filtered.map((skill) => (
+              <SkillCard
+                key={skill.key}
+                skill={skill}
+                mode="library"
+                layoutAnimation={useLayoutAnimations}
+                selected={selectedKey === skill.key}
+                usageCount={usageBySkillId[skill.id] ?? 0}
+                onSelect={handleSelect}
+                onOpen={handleOpen}
+                onMove={handleMove}
+              />
+            ))}
+          </div>
+        )
+        return useLayoutAnimations ? <LayoutGroup>{grid}</LayoutGroup> : grid
+      })()}
 
       {!filtered.length ? (
         <div className="mt-4">
           <EmptyState
             icon={<Boxes />}
             title={skills.length ? '没有匹配的技能' : '还没有扫描到技能'}
-            description={skills.length ? '换个搜索词或筛选条件。' : '检查 ~/.config/opencode/skills 是否存在，或点击重新扫描。'}
+            description={
+              skills.length
+                ? '换个搜索词或筛选条件。'
+                : '检查 ~/.config/opencode/skills 是否存在，或 OpenCode 内置 / MCP / 插件运行时技能是否可用，然后点击重新扫描。'
+            }
             action={
               <Button variant="primary" onClick={() => void refreshSkills()}>
                 <RefreshCw /> 重新扫描
@@ -350,7 +396,7 @@ export function SkillsPage(): ReactNode {
               <span>
                 <span className="block text-[12px] font-semibold">创建后立即激活</span>
                 <span className="block text-[11px] text-[var(--muted-2)]">
-                  加入项目 activeSkillIds 并同步 OpenCode policies
+                  加入项目 activeSkillIds（注入集合）并同步项目注入配置
                 </span>
               </span>
               <input
@@ -364,8 +410,9 @@ export function SkillsPage(): ReactNode {
         {newSkill.scope === 'project' && !projects.length ? (
           <div className="mt-3 text-[12px] text-[var(--muted)]">还没有项目，请先在“项目”页导入或创建项目。</div>
         ) : null}
-        <div className="mt-4">
+        <div className="mt-4 flex flex-wrap gap-2">
           <Badge tone="slate">提示：全局技能会影响所有项目，修改前羽书会备份原文件。</Badge>
+          <Badge tone="slate">内置、MCP、插件技能来自 OpenCode 运行时，只读；在项目中加入注入集合即可控制是否注入。</Badge>
         </div>
       </Modal>
     </div>

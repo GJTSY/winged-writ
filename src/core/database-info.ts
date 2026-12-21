@@ -65,6 +65,7 @@ export async function backupDatabase(): Promise<{ path: string; size: number }> 
 }
 
 export async function checkDatabase(): Promise<{ ok: boolean; messages: string[] }> {
+  await getAppDb()
   const messages = quickCheckAppDb()
   return { ok: messages.every((message) => message.toLowerCase() === 'ok'), messages }
 }

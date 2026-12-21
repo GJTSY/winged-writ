@@ -38,29 +38,36 @@ export function UsagePage(): ReactNode {
   const [scanState, setScanState] = useState<UsageScanState | null>(null)
   const [scanning, setScanning] = useState(false)
   const queryRef = useRef({ days, projectId })
+  const loadSeqRef = useRef(0)
+  const statusSeqRef = useRef(0)
   queryRef.current = { days, projectId }
 
   const load = async () => {
+    const seq = ++loadSeqRef.current
+    const query = queryRef.current
     setLoading(true)
     setError(null)
     try {
-      const query = queryRef.current
       const overview = await window.writ.usage.overview({
         days: query.days,
         projectId: query.projectId || undefined
       })
+      if (seq !== loadSeqRef.current) return
       setData(overview)
       if (query.days === 0 && !query.projectId) applyUsage(overview)
     } catch (caught) {
+      if (seq !== loadSeqRef.current) return
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }
 
   const refreshStatus = async () => {
+    const seq = ++statusSeqRef.current
     try {
       const status = await window.writ.usage.status()
+      if (seq !== statusSeqRef.current) return
       setScanState({
         running: status.running,
         progress: status.progress,
@@ -106,6 +113,8 @@ export function UsagePage(): ReactNode {
     return () => {
       offProgress()
       offChanged()
+      loadSeqRef.current += 1
+      statusSeqRef.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -328,7 +337,10 @@ export function UsagePage(): ReactNode {
                       tabIndex={skillKey ? 0 : undefined}
                       onClick={() => skillKey && openSkill(skillKey, 'usage')}
                       onKeyDown={(event) => {
-                        if (event.key === 'Enter' && skillKey) openSkill(skillKey, 'usage')
+                        if (skillKey && (event.key === 'Enter' || event.key === ' ')) {
+                          event.preventDefault()
+                          openSkill(skillKey, 'usage')
+                        }
                       }}
                       title={skillKey ? '打开技能用量详情' : '当前技能列表里没有这个 ID'}
                     >

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
+  SkillSummary,
   SkillUsageResult,
   UsageDbStatus,
   UsageFileTool,
@@ -15,15 +16,23 @@ import type {
 } from '../shared/types.js'
 import { getAppDb, getDbPath, transaction } from './db.js'
 import { scanSkills } from './scanner.js'
+import { listProjects } from './projects.js'
 import {
   findOpencodeDb,
   getUsageOverviewFromRaw,
+  validateOpencodeSchema,
   type RawActivation,
   type RawFileTouch,
   type RawSession,
-  type RawUsageData
+  type RawUsageData,
+  type ResolvedFileTouch
 } from './opencode-usage.js'
-import { listProjects } from './projects.js'
+import {
+  createRangeMatcher,
+  loadProjectPathRefs,
+  reconcileUsageAttribution,
+  type RangeMatcher
+} from './project-path-history.js'
 
 type Row = Record<string, unknown>
 
@@ -59,23 +68,20 @@ interface SourceRow {
   wal_mtime: number | null
   last_scan_finished_at: number | null
   last_scan_status: string | null
-}
-
-interface ProjectRef {
-  id: string
-  key: string
+  fingerprint?: string | null
 }
 
 interface SkillRoots {
-  dirs: Array<{ key: string; display: string }>
-  flatFiles: Set<string>
-  ids: string[]
+  baseDirs: Array<{ key: string; dir: string; skillId: string }>
+  flatFiles: Map<string, string>
+  hasSkills: boolean
 }
 
 interface SessionRef {
   id: string
   parentId?: string
   directory?: string
+  opencodeProjectId?: string
   projectId?: string
 }
 
@@ -83,7 +89,7 @@ interface ScanContext {
   appDb: DatabaseSync
   source: SourceRow
   sessions: Map<string, SessionRef>
-  projects: ProjectRef[]
+  matcher: RangeMatcher
   opencodeProjects: Map<string, string>
   skillRoots: SkillRoots
   mode: UsageScanMode
@@ -126,11 +132,13 @@ function hashKey(value: string): string {
 }
 
 function isFailed(status?: string): boolean {
-  return status === 'error' || status === 'failed'
+  return status === 'error' || status === 'failed' || status === 'cancelled'
 }
 
-function isRunning(status?: string): boolean {
-  return status === 'running' || status === 'pending'
+const COMPLETED_STATUSES = new Set(['completed', 'success', 'done'])
+
+function isCompletedStatus(status?: string): boolean {
+  return Boolean(status && COMPLETED_STATUSES.has(status))
 }
 
 function normalizeTool(value: unknown): UsageFileTool | undefined {
@@ -185,6 +193,18 @@ function tableMaxRowid(db: DatabaseSync, table: string): number {
   }
 }
 
+function sourcePageSignature(db: DatabaseSync): string {
+  try {
+    const count = db.prepare('PRAGMA page_count').get() as Row | undefined
+    const size = db.prepare('PRAGMA page_size').get() as Row | undefined
+    const pages = num(Object.values(count ?? {})[0]) ?? 0
+    const pageSize = num(Object.values(size ?? {})[0]) ?? 0
+    return `pg:${pages}:${pageSize}`
+  } catch {
+    return 'pg:0:0'
+  }
+}
+
 function readCursor(db: DatabaseSync, sourceId: number, table: string): number {
   const row = db
     .prepare('SELECT last_rowid FROM usage_cursors WHERE source_id = ? AND table_name = ?')
@@ -234,7 +254,8 @@ function ensureSource(db: DatabaseSync, sourcePath: string, stat: { size: number
     wal_size: wal?.size ?? null,
     wal_mtime: wal?.mtime ?? null,
     last_scan_finished_at: null,
-    last_scan_status: 'idle'
+    last_scan_status: 'idle',
+    fingerprint: null
   }
 }
 
@@ -253,7 +274,12 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Sessio
   const read = (table: 'session_v2' | 'session', overwrite: boolean): void => {
     if (!tables.has(table)) return
     try {
-      const rows = db.prepare(`SELECT id, parent_id, directory FROM ${table}`).all() as Row[]
+      let rows: Row[]
+      try {
+        rows = db.prepare(`SELECT id, parent_id, directory, project_id FROM ${table}`).all() as Row[]
+      } catch {
+        rows = db.prepare(`SELECT id, parent_id, directory FROM ${table}`).all() as Row[]
+      }
       for (const row of rows) {
         const id = str(row.id)
         if (!id) continue
@@ -261,7 +287,8 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Sessio
         sessions.set(id, {
           id,
           parentId: str(row.parent_id),
-          directory: str(row.directory)
+          directory: str(row.directory),
+          opencodeProjectId: str(row.project_id)
         })
       }
     } catch {
@@ -289,54 +316,83 @@ function readOpencodeProjects(db: DatabaseSync, tables: Set<string>): Map<string
   return map
 }
 
-async function loadProjectRefs(): Promise<ProjectRef[]> {
+function loadMatcher(appDb: DatabaseSync): RangeMatcher {
   try {
-    const projects = await listProjects()
-    return projects
-      .filter((project) => project.exists)
-      .map((project) => ({ id: project.id, key: pathKey(project.path) }))
-      .sort((a, b) => b.key.length - a.key.length)
+    return createRangeMatcher(loadProjectPathRefs(appDb))
   } catch {
-    return []
+    return createRangeMatcher([])
   }
-}
-
-function matchProject(directory: string | undefined, projects: ProjectRef[]): string | undefined {
-  if (!directory) return undefined
-  const key = pathKey(directory)
-  for (const project of projects) {
-    if (key === project.key || key.startsWith(`${project.key}/`)) return project.id
-  }
-  return undefined
 }
 
 async function loadSkillRoots(): Promise<SkillRoots> {
   try {
-    const scan = await scanSkills({ includeBuiltins: true, queryOpencode: false })
-    const dirs: Array<{ key: string; display: string }> = []
-    const flatFiles = new Set<string>()
-    const ids: string[] = []
-    for (const skill of scan.skills) {
-      if (!skill.skillFilePath || !path.isAbsolute(skill.skillFilePath)) continue
-      ids.push(skill.id)
-      if (skill.flat) {
-        flatFiles.add(pathKey(skill.skillFilePath))
-      } else {
-        const dir = path.dirname(skill.skillFilePath)
-        dirs.push({ key: pathKey(dir), display: displayPath(dir) })
+    const byKey = new Map<string, SkillSummary>()
+    const addScan = async (projectPath: string | undefined, includeBuiltins: boolean): Promise<void> => {
+      const scan = await scanSkills({ projectPath, includeBuiltins, queryOpencode: false })
+      for (const skill of scan.skills) {
+        if (!skill.editable || !skill.skillFilePath || !path.isAbsolute(skill.skillFilePath)) continue
+        if (!byKey.has(skill.key)) byKey.set(skill.key, skill)
       }
     }
-    dirs.sort((a, b) => b.key.length - a.key.length)
-    return { dirs, flatFiles, ids }
+    await addScan(undefined, true)
+    try {
+      for (const project of await listProjects()) {
+        if (project.exists) await addScan(project.path, false)
+      }
+    } catch {
+      // A damaged project registry should not break global skill indexing.
+    }
+    const ordered = [...byKey.values()].sort((a, b) => Number(a.shadowed) - Number(b.shadowed))
+    const claimedIds = new Set<string>()
+    const baseDirs: Array<{ key: string; dir: string; skillId: string }> = []
+    const flatFiles = new Map<string, string>()
+    for (const skill of ordered) {
+      if (claimedIds.has(skill.id)) continue
+      claimedIds.add(skill.id)
+      if (skill.flat) {
+        flatFiles.set(pathKey(skill.skillFilePath), skill.id)
+      } else {
+        const dir = path.dirname(skill.skillFilePath)
+        baseDirs.push({ key: pathKey(dir), dir, skillId: skill.id })
+      }
+    }
+    baseDirs.sort((a, b) => b.key.length - a.key.length)
+    return { baseDirs, flatFiles, hasSkills: baseDirs.length > 0 || flatFiles.size > 0 }
   } catch {
-    return { dirs: [], flatFiles: new Set(), ids: [] }
+    return { baseDirs: [], flatFiles: new Map(), hasSkills: false }
   }
 }
 
-function isSkillPath(target: string, roots: SkillRoots): boolean {
+function isDirectorySafe(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function mapPathToSkill(
+  target: string,
+  roots: SkillRoots,
+  approximate: boolean
+): ResolvedFileTouch | null {
   const key = pathKey(target)
-  if (roots.flatFiles.has(key)) return true
-  return roots.dirs.some((root) => key === root.key || key.startsWith(`${root.key}/`))
+  const flatSkill = roots.flatFiles.get(key)
+  if (flatSkill) {
+    return { skillId: flatSkill, filePath: path.basename(target), kind: 'file', approximate }
+  }
+  for (const base of roots.baseDirs) {
+    if (key !== base.key && !key.startsWith(`${base.key}/`)) continue
+    const relative = displayPath(path.relative(base.dir, target)) || '.'
+    const directory = isDirectorySafe(target)
+    return {
+      skillId: base.skillId,
+      filePath: directory && relative !== '.' ? `${relative}/` : relative,
+      kind: directory ? 'directory' : 'file',
+      approximate
+    }
+  }
+  return null
 }
 
 function tokenizeCommand(command: string): string[] {
@@ -350,62 +406,70 @@ function tokenizeCommand(command: string): string[] {
   return tokens
 }
 
-function shouldStoreFileTouch(
+function resolveFileTouches(
   tool: UsageFileTool,
   filePath: string | undefined,
   workdir: string | undefined,
   command: string | undefined,
   sessionDirectory: string | undefined,
   roots: SkillRoots
-): boolean {
-  if (!roots.dirs.length && !roots.flatFiles.size) return true
+): ResolvedFileTouch[] {
+  if (!roots.hasSkills) return []
   if (tool === 'shell') {
-    if (!command) return false
+    if (!command) return []
     const base = workdir || sessionDirectory
+    const results: ResolvedFileTouch[] = []
+    const seen = new Set<string>()
     for (const token of tokenizeCommand(command)) {
       const cleaned = token
         .replace(/^[(("'`]+/, '')
         .replace(/[)"'`,;|&]+$/, '')
         .trim()
       if (!cleaned || cleaned.startsWith('-') || cleaned.startsWith('$') || cleaned.startsWith('%')) continue
-      if (roots.dirs.some((root) => cleaned.toLowerCase().includes(root.display.toLowerCase()))) return true
-      if (!cleaned.includes('/') && !cleaned.includes('\\')) continue
-      const target = path.isAbsolute(cleaned) ? cleaned : base ? path.resolve(base, cleaned) : cleaned
-      try {
-        if (isSkillPath(target, roots)) return true
-      } catch {
-        // Ignore invalid tokens.
+      if (/^[a-z]+=/i.test(cleaned) && !cleaned.includes('/') && !cleaned.includes('\\')) continue
+      if (
+        !cleaned.includes('/') &&
+        !cleaned.includes('\\') &&
+        !/\.(?:py|js|mjs|cjs|ts|tsx|ps1|sh|bash|rb|go|rs|java|md)$/i.test(cleaned)
+      ) {
+        continue
       }
+      const target = path.isAbsolute(cleaned) ? path.normalize(cleaned) : base ? path.resolve(base, cleaned) : cleaned
+      if (isDirectorySafe(target)) continue
+      const mapped = mapPathToSkill(target, roots, true)
+      if (!mapped) continue
+      const key = `${mapped.skillId}:${mapped.filePath}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      results.push(mapped)
     }
-    return false
+    return results
   }
 
   const target = filePath || (tool === 'grep' || tool === 'glob' ? workdir || sessionDirectory : undefined)
-  if (!target) return false
-  if (target.startsWith('skill://')) return false
-  const resolved = path.isAbsolute(target)
-    ? target
-    : path.resolve(workdir || sessionDirectory || process.cwd(), target)
-  try {
-    return isSkillPath(resolved, roots)
-  } catch {
-    return false
-  }
+  if (!target) return []
+  if (target.startsWith('skill://')) return []
+  const base = workdir || sessionDirectory
+  const resolved = path.isAbsolute(target) ? path.normalize(target) : base ? path.resolve(base, target) : target
+  if (!path.isAbsolute(resolved)) return []
+  const mapped = mapPathToSkill(resolved, roots, false)
+  return mapped ? [mapped] : []
 }
 
 function sessionProject(
   session: SessionRef | undefined,
   ctx: ScanContext,
+  timestamp: number,
   seen = new Set<string>()
 ): string | undefined {
   if (!session || seen.has(session.id)) return undefined
   seen.add(session.id)
-  const direct = matchProject(session.directory, ctx.projects)
+  const direct = ctx.matcher.matchDirectory(session.directory, timestamp)
   if (direct) return direct
-  const worktree = session.projectId ? ctx.opencodeProjects.get(session.projectId) : undefined
-  const fromWorktree = matchProject(worktree, ctx.projects)
+  const worktree = session.opencodeProjectId ? ctx.opencodeProjects.get(session.opencodeProjectId) : undefined
+  const fromWorktree = ctx.matcher.matchDirectory(worktree, timestamp)
   if (fromWorktree) return fromWorktree
-  if (session.parentId) return sessionProject(ctx.sessions.get(session.parentId), ctx, seen)
+  if (session.parentId) return sessionProject(ctx.sessions.get(session.parentId), ctx, timestamp, seen)
   return undefined
 }
 
@@ -477,22 +541,20 @@ function upsertFileTouch(
     sessionId: string
     projectId?: string
     tool: UsageFileTool
-    filePath?: string
-    workdir?: string
-    command?: string
+    skillId: string
+    filePath: string
+    kind: 'file' | 'directory'
+    approximate: boolean
     timestamp: number
   }
 ): boolean {
   const result = db
     .prepare(
       `INSERT INTO usage_file_touches
-         (source_id, event_key, session_id, project_id, tool, file_path, workdir, command, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (source_id, event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(source_id, event_key) DO UPDATE SET
          project_id = excluded.project_id,
-         file_path = COALESCE(excluded.file_path, usage_file_touches.file_path),
-         workdir = COALESCE(excluded.workdir, usage_file_touches.workdir),
-         command = COALESCE(excluded.command, usage_file_touches.command),
          timestamp = excluded.timestamp`
     )
     .run(
@@ -501,9 +563,10 @@ function upsertFileTouch(
       item.sessionId,
       item.projectId ?? null,
       item.tool,
-      item.filePath ?? null,
-      item.workdir ?? null,
-      item.command ?? null,
+      item.skillId,
+      item.filePath,
+      item.kind,
+      item.approximate ? 1 : 0,
       item.timestamp
     )
   return Number(result.changes) > 0
@@ -576,16 +639,19 @@ function processToolRow(
   const status = str(row.status)
   const timestamp = num(row.time_created) ?? Date.now()
   const session = ctx.sessions.get(sessionId)
-  const projectId = sessionProject(session, ctx)
   const directory = str(row.directory) ?? session?.directory
+  const projectId = sessionProject(session, ctx, timestamp)
 
   if (tool === 'skill') {
-    if (isRunning(status)) {
+    if (isFailed(status)) {
+      removePending(ctx.appDb, ctx.source.id, table, rowid)
+      return
+    }
+    if (!isCompletedStatus(status)) {
       addPending(ctx.appDb, ctx.source.id, table, rowid, sessionId, callId)
       return
     }
     removePending(ctx.appDb, ctx.source.id, table, rowid)
-    if (isFailed(status)) return
     const skillId = str(row.input_id) ?? str(row.input_name)
     if (!skillId) return
     const inserted = upsertEvent(ctx.appDb, ctx.source.id, {
@@ -605,38 +671,40 @@ function processToolRow(
 
   const fileTool = normalizeTool(tool)
   if (!fileTool) return
-  if (isRunning(status)) {
+  if (isFailed(status)) {
+    removePending(ctx.appDb, ctx.source.id, table, rowid)
+    return
+  }
+  if (!isCompletedStatus(status)) {
     addPending(ctx.appDb, ctx.source.id, table, rowid, sessionId, callId)
     return
   }
   removePending(ctx.appDb, ctx.source.id, table, rowid)
-  if (isFailed(status)) return
   const filePath = str(row.input_path) ?? str(row.input_file_path)
   const workdir = str(row.workdir)
   const command = str(row.command)
-  if (
-    !shouldStoreFileTouch(
-      fileTool,
-      filePath,
-      workdir,
-      command,
-      session?.directory,
-      ctx.skillRoots
-    )
-  ) {
-    return
-  }
-  const inserted = upsertFileTouch(ctx.appDb, ctx.source.id, {
-    key: `file:${callId}:${fileTool}:${filePath ?? command ?? ''}`,
-    sessionId,
-    projectId,
-    tool: fileTool,
+  const resolvedTouches = resolveFileTouches(
+    fileTool,
     filePath,
     workdir,
     command,
-    timestamp
-  })
-  if (inserted) ctx.eventsFound += 1
+    session?.directory,
+    ctx.skillRoots
+  )
+  for (const resolved of resolvedTouches) {
+    const inserted = upsertFileTouch(ctx.appDb, ctx.source.id, {
+      key: `file:${callId}:${fileTool}:${resolved.skillId}:${resolved.filePath}:${resolved.kind}`,
+      sessionId,
+      projectId,
+      tool: fileTool,
+      skillId: resolved.skillId,
+      filePath: resolved.filePath,
+      kind: resolved.kind,
+      approximate: Boolean(resolved.approximate),
+      timestamp
+    })
+    if (inserted) ctx.eventsFound += 1
+  }
 }
 
 const V2_TOOL_SELECT = `
@@ -790,9 +858,9 @@ async function scanMessages(ctx: ScanContext, openDb: DatabaseSync, upper: numbe
         const sessionId = str(row.session_id)
         if (!rowid || !sessionId) continue
         const session = ctx.sessions.get(sessionId)
-        const projectId = sessionProject(session, ctx)
-        const directory = session?.directory
         const timestamp = num(row.time_created) ?? Date.now()
+        const projectId = sessionProject(session, ctx, timestamp)
+        const directory = session?.directory
         const messageType = str(row.message_type)
         const payload = str(row.payload)
         if (!payload) continue
@@ -850,9 +918,9 @@ function refreshSessions(ctx: ScanContext, openDb: DatabaseSync): void {
     ctx.appDb.prepare('DELETE FROM usage_sessions WHERE source_id = ?').run(ctx.source.id)
     ctx.sessions.clear()
     for (const session of sessions.values()) {
-      const projectId = sessionProject(session, { ...ctx, sessions })
+      const projectId = sessionProject(session, { ...ctx, sessions }, Date.now())
       ctx.sessions.set(session.id, { ...session, projectId })
-      upsertSession(ctx.appDb, ctx.source.id, session, projectId)
+      upsertSession(ctx.appDb, ctx.source.id, { ...session, projectId }, projectId)
     }
   })
 }
@@ -923,14 +991,12 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
 
   try {
     const tables = tableNames(openDb)
-    if (!tables.has('session') && !tables.has('session_v2')) {
-      throw new Error('OpenCode 数据库缺少 session 表')
-    }
-    if (!tables.has('session_part') && !tables.has('part') && !tables.has('session_message')) {
-      throw new Error('OpenCode 数据库缺少会话内容表')
+    const schemaError = validateOpencodeSchema(openDb, tables)
+    if (schemaError) {
+      throw Object.assign(new Error(schemaError), { code: 'OPENCODE_SCHEMA_UNSUPPORTED' })
     }
 
-    const projects = await loadProjectRefs()
+    const matcher = loadMatcher(appDb)
     const skillRoots = await loadSkillRoots()
     const opencodeProjects = readOpencodeProjects(openDb, tables)
     const sessions = readSessions(openDb, tables)
@@ -938,7 +1004,7 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
       appDb,
       source,
       sessions,
-      projects,
+      matcher,
       opencodeProjects,
       skillRoots,
       mode: options.rebuild ? 'rebuild' : source.last_scan_finished_at ? 'incremental' : 'initial',
@@ -960,15 +1026,29 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
     const cursorV2 = readCursor(appDb, source.id, 'session_part')
     const cursorV1 = readCursor(appDb, source.id, 'part')
     const cursorMessages = readCursor(appDb, source.id, 'session_message')
+    const pageSignature = sourcePageSignature(openDb)
+    const previousPageSignature = source.fingerprint?.split('|')[0]
+    const pageChanged = Boolean(previousPageSignature && previousPageSignature !== pageSignature)
+    const cursorInvalid =
+      upperV2 < cursorV2 ||
+      upperV1 < cursorV1 ||
+      upperMessages < cursorMessages ||
+      pageChanged
 
-    if (upperV2 < cursorV2 || upperV1 < cursorV1 || upperMessages < cursorMessages) {
-      clearSourceData(appDb, source.id)
+    if (cursorInvalid) {
+      // 不删除已索引历史：只重置游标并安全重扫，依靠 event_key 去重保持幂等。
+      appDb
+        .prepare('DELETE FROM usage_cursors WHERE source_id = ?')
+        .run(source.id)
+      appDb
+        .prepare('DELETE FROM usage_pending_rows WHERE source_id = ?')
+        .run(source.id)
       ctx.processedRows = 0
     }
 
-    const startV2 = Math.max(0, Math.min(readCursor(appDb, source.id, 'session_part'), upperV2))
-    const startV1 = Math.max(0, Math.min(readCursor(appDb, source.id, 'part'), upperV1))
-    const startMessages = Math.max(0, Math.min(readCursor(appDb, source.id, 'session_message'), upperMessages))
+    const startV2 = cursorInvalid ? 0 : Math.max(0, Math.min(cursorV2, upperV2))
+    const startV1 = cursorInvalid ? 0 : Math.max(0, Math.min(cursorV1, upperV1))
+    const startMessages = cursorInvalid ? 0 : Math.max(0, Math.min(cursorMessages, upperMessages))
     ctx.totalRows = Math.max(0, upperV2 - startV2) + Math.max(0, upperV1 - startV1) + Math.max(0, upperMessages - startMessages)
 
     if (tables.has('session_part')) {
@@ -979,6 +1059,13 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
     }
     if (tables.has('session_message')) {
       await scanMessages(ctx, openDb, upperMessages)
+    }
+
+    // 路径区间可能在扫描期间被迁移/重定位更新，扫描末尾做一次幂等归属校正。
+    try {
+      reconcileUsageAttribution(appDb)
+    } catch {
+      // 归属校正失败不应破坏已建立的索引；下次迁移或扫描会重试。
     }
 
     const counts = countRows(appDb, source.id)
@@ -997,7 +1084,7 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
         stat?.mtime ?? null,
         wal?.size ?? null,
         wal?.mtime ?? null,
-        `${upperV2}:${upperV1}:${upperMessages}:${counts.events}:${counts.fileTouches}`,
+        `${pageSignature}|${upperV2}:${upperV1}:${upperMessages}:${counts.events}:${counts.fileTouches}`,
         source.id
       )
     appDb
@@ -1020,12 +1107,14 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const cancelled = error instanceof ScanCancelled
+    const unsupported = (error as { code?: string }).code === 'OPENCODE_SCHEMA_UNSUPPORTED'
+    const status = cancelled ? 'cancelled' : unsupported ? 'unsupported' : 'error'
     appDb
       .prepare(`UPDATE usage_sources SET last_scan_status = ?, last_error = ? WHERE id = ?`)
-      .run(cancelled ? 'cancelled' : 'error', cancelled ? null : message, source.id)
+      .run(status, cancelled ? null : message, source.id)
     appDb
       .prepare(`UPDATE usage_scan_runs SET status = ?, finished_at = ?, error = ? WHERE id = ?`)
-      .run(cancelled ? 'cancelled' : 'error', Date.now(), message, runId)
+      .run(status, Date.now(), message, runId)
     return {
       ok: false,
       skipped: false,
@@ -1069,13 +1158,14 @@ interface SourceSummary {
   id: number
   path: string
   last_scan_finished_at: number | null
+  last_scan_status?: string | null
   last_error: string | null
 }
 
 function primarySource(db: DatabaseSync): SourceSummary | undefined {
   return db
     .prepare(
-      `SELECT id, path, last_scan_finished_at, last_error FROM usage_sources
+      `SELECT id, path, last_scan_finished_at, last_scan_status, last_error FROM usage_sources
        ORDER BY last_scan_finished_at DESC, id ASC LIMIT 1`
     )
     .get() as SourceSummary | undefined
@@ -1124,18 +1214,22 @@ export async function getUsageOverviewFromDb(
   const eventRows = db
     .prepare(
       `SELECT event_key, session_id, project_id, skill_id, skill_name, source, call_id, timestamp
-       FROM usage_events WHERE ${where.join(' AND ')} ORDER BY timestamp ASC`
+       FROM usage_events WHERE ${where.join(' AND ')}
+       GROUP BY event_key
+       ORDER BY timestamp ASC`
     )
     .all(...params) as Row[]
   const touchRows = db
     .prepare(
-      `SELECT event_key, session_id, project_id, tool, file_path, workdir, command, timestamp
-       FROM usage_file_touches WHERE ${touchWhere.join(' AND ')} ORDER BY timestamp ASC`
+      `SELECT event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp
+       FROM usage_file_touches WHERE ${touchWhere.join(' AND ')}
+       GROUP BY event_key
+       ORDER BY timestamp ASC`
     )
     .all(...touchParams) as Row[]
   const sessionRows = db
-    .prepare('SELECT session_id, parent_id, directory FROM usage_sessions WHERE source_id = ?')
-    .all(source.id) as Row[]
+    .prepare('SELECT session_id, parent_id, directory FROM usage_sessions ORDER BY source_id ASC')
+    .all() as Row[]
 
   const sessions = new Map<string, RawSession>()
   for (const row of sessionRows) {
@@ -1165,15 +1259,18 @@ export async function getUsageOverviewFromDb(
   for (const row of touchRows) {
     const tool = str(row.tool) as UsageFileTool | undefined
     if (!tool || !FILE_TOOLS.has(tool)) continue
+    const skillId = str(row.skill_id)
+    const filePath = str(row.file_path)
+    if (!skillId || !filePath) continue
+    const kind = str(row.kind) === 'directory' ? 'directory' : 'file'
+    const approximate = num(row.approximate) === 1
     fileTouches.push({
       key: str(row.event_key) ?? '',
       timestamp: num(row.timestamp) ?? 0,
       sessionId: str(row.session_id) ?? '',
       tool,
-      filePath: str(row.file_path),
-      workdir: str(row.workdir),
-      command: str(row.command),
-      projectId: str(row.project_id)
+      projectId: str(row.project_id),
+      resolved: [{ skillId, filePath, kind, ...(approximate ? { approximate: true } : {}) }]
     })
   }
 
@@ -1215,8 +1312,12 @@ export async function getUsageDbStatus(): Promise<UsageDbStatus> {
     const row = db.prepare(sql).get() as Row | undefined
     return num(row?.count) ?? 0
   }
+  const unsupported = source?.last_scan_status === 'unsupported'
   const status: UsageDbStatus = {
-    available: Boolean(source),
+    available: Boolean(source) && !unsupported,
+    ...(unsupported
+      ? { reason: 'unsupported' as const, message: source?.last_error ?? 'OpenCode 数据库结构不受支持' }
+      : {}),
     appDbPath: getDbPath(),
     sourcePath: source?.path,
     lastScanAt: source?.last_scan_finished_at ?? undefined,
@@ -1226,7 +1327,7 @@ export async function getUsageDbStatus(): Promise<UsageDbStatus> {
     pendingRows: count('SELECT COUNT(*) AS count FROM usage_pending_rows'),
     sources: count('SELECT COUNT(*) AS count FROM usage_sources'),
     running: false,
-    error: source?.last_error ?? undefined
+    error: unsupported ? undefined : (source?.last_error ?? undefined)
   }
   if (!source) {
     const info = await findOpencodeDb()

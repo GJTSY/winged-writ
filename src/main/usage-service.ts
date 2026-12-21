@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron'
 import type { UsageScanMode, UsageScanProgress, UsageScanState } from '../shared/types.js'
 import { IPC } from '../shared/ipc.js'
 import { getUsageStatus, rebuildUsage, scanUsage } from '../core/services.js'
+import { loadAppConfig } from '../core/config.js'
 import type { UsageSyncOptions } from '../core/usage-db.js'
 
 let state: UsageScanState = { running: false }
@@ -24,6 +25,28 @@ export function getUsageScanState(): UsageScanState {
 
 export async function startUsageScan(options: UsageSyncOptions = {}): Promise<UsageScanState> {
   if (state.running) return state
+  const config = await loadAppConfig()
+  if (!config.usage.enabled) {
+    const now = Date.now()
+    state = {
+      running: false,
+      mode: options.rebuild ? 'rebuild' : 'incremental',
+      lastFinishedAt: now,
+      progress: {
+        mode: options.rebuild ? 'rebuild' : 'incremental',
+        phase: 'done',
+        processedRows: 0,
+        totalRows: 0,
+        percent: 100,
+        startedAt: now,
+        etaMs: 0,
+        message: '用量统计已在设置中关闭'
+      }
+    }
+    broadcast(IPC.eventUsageProgress, state.progress)
+    broadcast(IPC.eventUsageChanged)
+    return state
+  }
   cancelRequested = false
   const mode = modeOf(options)
   const startedAt = Date.now()
@@ -56,12 +79,14 @@ export async function startUsageScan(options: UsageSyncOptions = {}): Promise<Us
       })
       const finished = Date.now()
       const percent = result.skipped ? 100 : result.ok ? 100 : (state.progress?.percent ?? 0)
+      const disabled = Boolean(result.reason && result.reason.includes('关闭'))
+      const skippedNoChange = result.skipped && result.ok
       state = {
         running: false,
         mode: result.skipped ? 'incremental' : mode,
         startedAt,
         lastFinishedAt: finished,
-        lastError: result.ok ? undefined : result.reason,
+        lastError: !result.ok && !disabled ? result.reason : undefined,
         progress: {
           mode,
           phase: 'done',
@@ -70,7 +95,13 @@ export async function startUsageScan(options: UsageSyncOptions = {}): Promise<Us
           percent,
           startedAt,
           etaMs: 0,
-          message: result.skipped ? '源数据库没有变化' : result.ok ? '用量索引已更新' : result.reason
+          message: disabled
+            ? '用量统计已在设置中关闭'
+            : skippedNoChange
+              ? '源数据库没有变化'
+              : result.ok
+                ? '用量索引已更新'
+                : (result.reason ?? '用量扫描失败')
         }
       }
       broadcast(IPC.eventUsageChanged)

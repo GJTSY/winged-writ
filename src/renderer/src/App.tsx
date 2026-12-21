@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
+  Activity,
   BarChart3,
   Boxes,
   ChevronLeft,
@@ -8,6 +9,7 @@ import {
   FolderKanban,
   RefreshCw,
   Settings,
+  SlidersHorizontal,
   Sparkles
 } from 'lucide-react'
 import { useAppStore } from './store'
@@ -15,8 +17,10 @@ import { SkillsPage } from './pages/SkillsPage'
 import { SkillDetailPage } from './pages/SkillDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ProjectPage } from './pages/ProjectPage'
+import { DefaultSkillsPage } from './pages/DefaultSkillsPage'
 import { UsagePage } from './pages/UsagePage'
 import { DataPage } from './pages/DataPage'
+import { ResourcesPage } from './pages/ResourcesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { IconButton, ToastHost } from './components/ui'
 import { cn } from './lib/format'
@@ -28,6 +32,7 @@ function Sidebar(): ReactNode {
   const projects = useAppStore((state) => state.projects)
   const skills = useAppStore((state) => state.skills)
   const opencode = useAppStore((state) => state.opencode)
+  const injection = useAppStore((state) => state.injection)
   const usageTotal = useAppStore((state) => state.usageTotal)
   const setView = useAppStore((state) => state.setView)
   const openProject = useAppStore((state) => state.openProject)
@@ -36,6 +41,12 @@ function Sidebar(): ReactNode {
   const canGoBack = useAppStore((state) => state.historyIndex > 0)
   const canGoForward = useAppStore((state) => state.historyIndex < state.history.length - 1)
   const activeProjectId = view.name === 'project' ? view.id : null
+  const recentProjects = [...projects].sort((a, b) => {
+    const aTime = a.lastOpenedAt ? Date.parse(a.lastOpenedAt) || 0 : 0
+    const bTime = b.lastOpenedAt ? Date.parse(b.lastOpenedAt) || 0 : 0
+    if (aTime !== bTime) return bTime - aTime
+    return a.name.localeCompare(b.name, 'zh-CN')
+  })
 
   return (
     <aside className="sidebar">
@@ -80,6 +91,20 @@ function Sidebar(): ReactNode {
         </button>
         <button
           type="button"
+          className={cn('nav-item', view.name === 'defaults' && 'active')}
+          onClick={() => setView({ name: 'defaults' })}
+          title="默认技能 (Ctrl+7)"
+        >
+          <SlidersHorizontal />
+          <span>默认技能</span>
+          {injection?.restartRequired ? (
+            <span className="nav-count" title="注入插件已更新，需要重启 OpenCode 服务">
+              !
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
           className={cn('nav-item', view.name === 'usage' && 'active')}
           onClick={() => setView({ name: 'usage' })}
           title="用量统计 (Ctrl+4)"
@@ -99,6 +124,15 @@ function Sidebar(): ReactNode {
         </button>
         <button
           type="button"
+          className={cn('nav-item', view.name === 'resources' && 'active')}
+          onClick={() => setView({ name: 'resources' })}
+          title="资源 (Ctrl+6)"
+        >
+          <Activity />
+          <span>资源</span>
+        </button>
+        <button
+          type="button"
           className={cn('nav-item', view.name === 'settings' && 'active')}
           onClick={() => setView({ name: 'settings' })}
           title="设置 (Ctrl+3 / Ctrl+,)"
@@ -111,7 +145,7 @@ function Sidebar(): ReactNode {
       {projects.length ? (
         <div className="nav-group">
           <div className="nav-label">最近项目</div>
-          {projects.slice(0, 6).map((project) => (
+          {recentProjects.slice(0, 6).map((project) => (
             <button
               key={project.id}
               type="button"
@@ -178,13 +212,17 @@ export default function App(): ReactNode {
     [goBack, goForward]
   )
 
+  const initialAppearanceApplied = useRef(false)
+
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
-    if (config) applyAppearance(config.ui.appearance)
+    if (!config || initialAppearanceApplied.current) return
+    initialAppearanceApplied.current = true
+    applyAppearance(config.ui.appearance)
   }, [config])
 
   useEffect(() => {
@@ -305,6 +343,16 @@ export default function App(): ReactNode {
           setView({ name: 'data' })
           return
         }
+        if (!event.shiftKey && !event.altKey && event.key === '6') {
+          event.preventDefault()
+          setView({ name: 'resources' })
+          return
+        }
+        if (!event.shiftKey && !event.altKey && event.key === '7') {
+          event.preventDefault()
+          setView({ name: 'defaults' })
+          return
+        }
         if (!event.shiftKey && !event.altKey && event.key === ',') {
           event.preventDefault()
           setView({ name: 'settings' })
@@ -359,8 +407,10 @@ export default function App(): ReactNode {
           {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} initialTab={view.tab} /> : null}
           {view.name === 'projects' ? <ProjectsPage /> : null}
           {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}
+          {view.name === 'defaults' ? <DefaultSkillsPage /> : null}
           {view.name === 'usage' ? <UsagePage /> : null}
           {view.name === 'data' ? <DataPage /> : null}
+          {view.name === 'resources' ? <ResourcesPage /> : null}
           {view.name === 'settings' ? <SettingsPage /> : null}
         </main>
         <ToastHost />

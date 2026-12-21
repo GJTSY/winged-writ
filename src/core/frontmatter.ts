@@ -26,7 +26,7 @@ export function splitFrontmatter(raw: string): SplitDocument {
   const bom = raw.charCodeAt(0) === 0xfeff
   const text = bom ? raw.slice(1) : raw
   const newline: 'lf' | 'crlf' = text.includes('\r\n') ? 'crlf' : 'lf'
-  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)
+  const match = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(text)
   if (!match) {
     return { hasFrontmatter: false, frontmatterText: '', body: text, bom, newline }
   }

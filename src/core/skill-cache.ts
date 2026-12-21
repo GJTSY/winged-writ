@@ -1,16 +1,19 @@
+import path from 'node:path'
 import type { SkillSummary } from '../shared/types.js'
 import { getAppDb, transaction } from './db.js'
-import { toPosix } from './paths.js'
+import { isSubPath, toPosix } from './paths.js'
 
 function skillFileKey(skill: SkillSummary): string {
   return toPosix(skill.skillFilePath).toLowerCase()
 }
 
 export async function saveSkillCache(skills: SkillSummary[], projectPath?: string): Promise<void> {
-  const cacheable = skills.filter(
-    (skill) => skill.skillFilePath && skill.skillFilePath !== 'skill://' && skill.scope !== 'builtin'
-  )
-  if (!cacheable.length) return
+  const resolvedProject = projectPath ? path.resolve(projectPath) : undefined
+  const cacheable = skills.filter((skill) => {
+    if (!skill.skillFilePath || skill.skillFilePath === 'skill://' || skill.scope === 'builtin') return false
+    if (!resolvedProject) return !projectPath
+    return skill.scope === 'project' || Boolean(skill.sourcePath && isSubPath(resolvedProject, skill.sourcePath))
+  })
   try {
     const db = await getAppDb()
     const now = Date.now()
@@ -38,9 +41,12 @@ export async function saveSkillCache(skills: SkillSummary[], projectPath?: strin
            project_path = excluded.project_path,
            scanned_at = excluded.scanned_at`
       )
+      const keys: string[] = []
       for (const skill of cacheable) {
+        const fileKey = skillFileKey(skill)
+        keys.push(fileKey)
         statement.run(
-          skillFileKey(skill),
+          fileKey,
           skill.key,
           skill.id,
           skill.name,
@@ -55,9 +61,30 @@ export async function saveSkillCache(skills: SkillSummary[], projectPath?: strin
           skill.fileCount,
           JSON.stringify(skill),
           JSON.stringify(skill.warnings),
-          projectPath ?? null,
+          resolvedProject ?? null,
           now
         )
+      }
+      // 清理本次扫描范围内已消失的技能行，避免缓存返回幽灵技能。
+      const placeholders = keys.map(() => '?').join(', ')
+      if (resolvedProject) {
+        if (keys.length) {
+          db.prepare(
+            `DELETE FROM skill_cache WHERE project_path = ? AND skill_file_key NOT IN (${placeholders})`
+          ).run(resolvedProject, ...keys)
+        } else {
+          db.prepare('DELETE FROM skill_cache WHERE project_path = ?').run(resolvedProject)
+        }
+      } else if (keys.length) {
+        db.prepare(
+          `DELETE FROM skill_cache
+           WHERE project_path IS NULL AND scope IN ('global', 'compat', 'custom')
+             AND skill_file_key NOT IN (${placeholders})`
+        ).run(...keys)
+      } else {
+        db.prepare(
+          "DELETE FROM skill_cache WHERE project_path IS NULL AND scope IN ('global', 'compat', 'custom')"
+        ).run()
       }
     })
   } catch {

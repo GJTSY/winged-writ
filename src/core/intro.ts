@@ -8,7 +8,7 @@ import type {
   ProjectType,
   TechItem
 } from '../shared/types.js'
-import { atomicWriteText, pathExists, readJsonFile, readTextFile, writeJsonFile } from './fs-utils.js'
+import { atomicWriteText, backupFile, pathExists, readJsonFile, readTextFile, writeJsonFile } from './fs-utils.js'
 
 const FeatureStatusSchema = z.enum(['planned', 'in-progress', 'done'])
 const IntroStatusSchema = z.enum(['planning', 'active', 'paused', 'done', 'archived'])
@@ -112,8 +112,34 @@ export async function readProjectIntro(projectPath: string): Promise<{
   issues: IntroValidationIssue[]
 }> {
   const current = await pathExists(introPath(projectPath))
-  const raw = await readJsonFile<unknown>(current ? introPath(projectPath) : legacyIntroPath(projectPath), null)
-  if (raw === null) return { intro: null, issues: [] }
+  const file = current ? introPath(projectPath) : legacyIntroPath(projectPath)
+  let text: string
+  try {
+    text = (await readTextFile(file)).text
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { intro: null, issues: [] }
+    return {
+      intro: null,
+      issues: [{ path: '(file)', message: `无法读取项目介绍：${error instanceof Error ? error.message : String(error)}` }]
+    }
+  }
+  if (!text.trim()) {
+    return { intro: null, issues: [{ path: '(json)', message: '项目介绍文件为空' }] }
+  }
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch (error) {
+    return {
+      intro: null,
+      issues: [
+        {
+          path: '(json)',
+          message: `项目介绍 JSON 语法错误：${error instanceof Error ? error.message : String(error)}`
+        }
+      ]
+    }
+  }
   const result = validateIntro(raw)
   return { intro: result.data ?? null, issues: result.issues }
 }
@@ -128,6 +154,9 @@ export async function writeProjectIntro(
     throw new Error(`项目介绍格式不正确：${result.issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')}`)
   }
   const intro: ProjectIntro = { ...result.data, updatedAt: new Date().toISOString() }
+  if (await pathExists(introPath(projectPath))) {
+    await backupFile(introPath(projectPath), 'intro', path.basename(path.resolve(projectPath)), 'intro.json')
+  }
   await writeJsonFile(introPath(projectPath), intro)
   await writeProjectMarkdown(projectPath, intro, options.projectType)
   return intro
@@ -366,15 +395,29 @@ export async function detectProjectIntro(projectPath: string, fallbackName: stri
   }
   techStack.push(...pythonTech(pythonFiles))
 
+  const rootFiles = await fs.readdir(projectPath).catch(() => [] as string[])
   if (await pathExists(path.join(projectPath, 'pom.xml'))) {
     addTech(techStack, 'Java', '语言')
     addTech(techStack, 'Maven', '构建工具')
     const pom = (await readTextFile(path.join(projectPath, 'pom.xml'))).text
     if (/spring-boot/i.test(pom)) addTech(techStack, 'Spring Boot', '后端框架')
   }
-  if (await pathExists(path.join(projectPath, 'build.gradle')) || await pathExists(path.join(projectPath, 'build.gradle.kts'))) {
+  const gradleKts = await pathExists(path.join(projectPath, 'build.gradle.kts'))
+  const gradleGroovy = await pathExists(path.join(projectPath, 'build.gradle'))
+  if (gradleKts || gradleGroovy) {
     addTech(techStack, 'Gradle', '构建工具')
-    addTech(techStack, 'Kotlin', '语言')
+    let gradleText = ''
+    try {
+      gradleText = (await readTextFile(path.join(projectPath, gradleKts ? 'build.gradle.kts' : 'build.gradle'))).text
+    } catch {
+      gradleText = ''
+    }
+    if (gradleKts || /kotlin|org\.jetbrains\.kotlin/i.test(gradleText)) {
+      addTech(techStack, 'Kotlin', '语言')
+    } else if (/\bjava\b/i.test(gradleText) || rootFiles.includes('src')) {
+      const hasKotlin = rootFiles.some((file) => file.endsWith('.kt') || file.endsWith('.kts'))
+      if (!hasKotlin) addTech(techStack, 'Java', '语言')
+    }
   }
   if (await pathExists(path.join(projectPath, 'Cargo.toml'))) {
     addTech(techStack, 'Rust', '语言')
@@ -383,7 +426,6 @@ export async function detectProjectIntro(projectPath: string, fallbackName: stri
   if (await pathExists(path.join(projectPath, 'go.mod'))) {
     addTech(techStack, 'Go', '语言')
   }
-  const rootFiles = await fs.readdir(projectPath).catch(() => [] as string[])
   if (rootFiles.some((file) => file.endsWith('.csproj') || file.endsWith('.sln'))) {
     addTech(techStack, 'C#', '语言')
     addTech(techStack, '.NET', '运行时')
@@ -427,8 +469,12 @@ export async function detectProjectIntro(projectPath: string, fallbackName: stri
       if (command) gettingStarted.push({ step: label, command })
     }
   }
-  if (Object.keys(pythonFiles).length) {
+  if (pythonFiles['requirements.txt']) {
     gettingStarted.push({ step: '安装 Python 依赖', command: 'pip install -r requirements.txt' })
+  } else if (pythonFiles['Pipfile']) {
+    gettingStarted.push({ step: '安装 Python 依赖', command: 'pipenv install' })
+  } else if (pythonFiles['pyproject.toml']) {
+    gettingStarted.push({ step: '安装 Python 依赖', command: 'pip install -e .' })
   }
   if (rootFiles.includes('main.py')) gettingStarted.push({ step: '运行', command: 'python main.py' })
   if (rootFiles.includes('app.py')) gettingStarted.push({ step: '运行', command: 'python app.py' })

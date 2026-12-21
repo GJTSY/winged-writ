@@ -3,7 +3,7 @@ import type { Dirent } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { BackupInfo, SkillFileInfo, SkillFileKind } from '../shared/types.js'
-import { BACKUPS_DIR, TRASH_DIR, fileKeySegment, toPosix } from './paths.js'
+import { BACKUPS_DIR, TRASH_DIR, fileKeySegment, isSubPath, toPosix } from './paths.js'
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -172,6 +172,59 @@ export async function readTextFile(file: string): Promise<TextFileInfo> {
   }
 }
 
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+async function commitTemporaryFile(tmp: string, file: string): Promise<void> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await fs.rename(tmp, file)
+      return
+    } catch (error) {
+      lastError = error
+      const code = (error as NodeJS.ErrnoException).code
+      if (code && RENAME_RETRY_CODES.has(code)) {
+        await new Promise((resolve) => setTimeout(resolve, 80 * (attempt + 1)))
+        continue
+      }
+      break
+    }
+  }
+
+  const code = (lastError as NodeJS.ErrnoException | undefined)?.code
+  // 仅对已知 Windows 占用类错误做回退，且用“原件改名保留”替代原地 copyFile，
+  // 避免覆盖过程中崩溃/断电留下半截原文件。
+  if (!code || !RENAME_RETRY_CODES.has(code)) {
+    await fs.unlink(tmp).catch(() => undefined)
+    throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  }
+
+  const aside = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomUUID()}.bak`)
+  try {
+    await fs.rename(file, aside)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      try {
+        await fs.rename(tmp, file)
+        return
+      } catch (renameError) {
+        await fs.unlink(tmp).catch(() => undefined)
+        throw renameError
+      }
+    }
+    await fs.unlink(tmp).catch(() => undefined)
+    throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  }
+  try {
+    await fs.rename(tmp, file)
+    await fs.unlink(aside).catch(() => undefined)
+  } catch (error) {
+    await fs.rename(aside, file).catch(() => undefined)
+    await fs.unlink(tmp).catch(() => undefined)
+    throw error
+  }
+}
+
 export async function atomicWriteText(
   file: string,
   content: string,
@@ -187,30 +240,7 @@ export async function atomicWriteText(
   } finally {
     await handle.close()
   }
-  let lastError: unknown
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      await fs.rename(tmp, file)
-      return
-    } catch (error) {
-      lastError = error
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
-        await new Promise((resolve) => setTimeout(resolve, 80 * (attempt + 1)))
-        continue
-      }
-      break
-    }
-  }
-  // Some Windows setups refuse rename-over-existing. Copy then remove as a fallback.
-  try {
-    await fs.copyFile(tmp, file)
-    await fs.unlink(tmp).catch(() => undefined)
-    return
-  } catch {
-    await fs.unlink(tmp).catch(() => undefined)
-    throw lastError instanceof Error ? lastError : new Error(String(lastError))
-  }
+  await commitTemporaryFile(tmp, file)
 }
 
 export async function atomicWriteBytes(file: string, payload: Uint8Array): Promise<void> {
@@ -223,29 +253,7 @@ export async function atomicWriteBytes(file: string, payload: Uint8Array): Promi
   } finally {
     await handle.close()
   }
-  let lastError: unknown
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      await fs.rename(tmp, file)
-      return
-    } catch (error) {
-      lastError = error
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
-        await new Promise((resolve) => setTimeout(resolve, 80 * (attempt + 1)))
-        continue
-      }
-      break
-    }
-  }
-  try {
-    await fs.copyFile(tmp, file)
-    await fs.unlink(tmp).catch(() => undefined)
-    return
-  } catch {
-    await fs.unlink(tmp).catch(() => undefined)
-    throw lastError instanceof Error ? lastError : new Error(String(lastError))
-  }
+  await commitTemporaryFile(tmp, file)
 }
 
 export async function readJsonFile<T>(file: string, fallback: T): Promise<T> {
@@ -271,41 +279,75 @@ function timestampSegment(): string {
   return new Date().toISOString().replace(/[:.]/g, '-')
 }
 
+export const DEFAULT_MAX_BACKUP_VERSIONS = 30
+let defaultMaxBackupVersions = DEFAULT_MAX_BACKUP_VERSIONS
+
+export function setDefaultMaxBackupVersions(value: number): void {
+  if (Number.isFinite(value)) {
+    defaultMaxBackupVersions = Math.max(1, Math.floor(value))
+  }
+}
+
+function safeBackupRelative(relative: string): string {
+  return relative
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .map((part) => fileKeySegment(part))
+    .join(path.sep)
+}
+
 export async function backupFile(
   sourceFile: string,
   category: string,
   key: string,
-  relative: string
-): Promise<BackupInfo | null> {
-  try {
-    const stat = await fs.stat(sourceFile)
-    if (!stat.isFile()) return null
-    const safeKey = fileKeySegment(key)
-    const safeRelative = relative
-      .split(/[\\/]+/)
-      .filter(Boolean)
-      .map((part) => fileKeySegment(part))
-      .join(path.sep)
-    const dir = path.join(BACKUPS_DIR, category, safeKey, timestampSegment())
-    const target = path.join(dir, safeRelative || path.basename(sourceFile))
-    await ensureDir(path.dirname(target))
-    await fs.copyFile(sourceFile, target)
-    return { path: target, createdAt: new Date().toISOString(), size: stat.size }
-  } catch {
-    return null
-  }
+  relative: string,
+  options: { maxVersions?: number } = {}
+): Promise<BackupInfo> {
+  const stat = await fs.stat(sourceFile)
+  if (!stat.isFile()) throw new Error(`备份目标不是文件：${sourceFile}`)
+  const safeKey = fileKeySegment(key)
+  const safeRelative = safeBackupRelative(relative)
+  const dir = path.join(
+    BACKUPS_DIR,
+    category,
+    safeKey,
+    `${timestampSegment()}-${randomUUID().slice(0, 8)}`
+  )
+  const target = path.join(dir, safeRelative || path.basename(sourceFile))
+  await ensureDir(path.dirname(target))
+  await fs.copyFile(sourceFile, target)
+  const limit = Math.max(1, Math.floor(options.maxVersions ?? defaultMaxBackupVersions))
+  await pruneVersionsForFile(category, safeKey, safeRelative, limit)
+  return { path: target, createdAt: new Date().toISOString(), size: stat.size }
 }
 
 export async function moveToTrash(sourcePath: string, category: string): Promise<string> {
-  const target = path.join(TRASH_DIR, category, `${timestampSegment()}-${fileKeySegment(path.basename(sourcePath))}`)
+  const target = path.join(
+    TRASH_DIR,
+    category,
+    `${timestampSegment()}-${randomUUID().slice(0, 8)}-${fileKeySegment(path.basename(sourcePath))}`
+  )
   await ensureDir(path.dirname(target))
   try {
     await fs.rename(sourcePath, target)
-  } catch {
-    await fs.cp(sourcePath, target, { recursive: true, force: true })
+    return target
+  } catch (error) {
+    const renameError = error as NodeJS.ErrnoException
+    if (renameError.code && !['EXDEV', 'EPERM', 'EACCES', 'EBUSY'].includes(renameError.code)) {
+      throw renameError
+    }
+    // 跨卷或占用时回退为复制到临时路径，完整复制后再改名并删除源，不覆盖已有回收物。
+    const tempTarget = `${target}.tmp-${randomUUID().slice(0, 8)}`
+    try {
+      await fs.cp(sourcePath, tempTarget, { recursive: true, force: false })
+      await fs.rename(tempTarget, target)
+    } catch (copyError) {
+      await fs.rm(tempTarget, { recursive: true, force: true }).catch(() => undefined)
+      throw copyError
+    }
     await fs.rm(sourcePath, { recursive: true, force: true })
+    return target
   }
-  return target
 }
 
 export function isTextExtension(ext: string): boolean {
@@ -424,10 +466,70 @@ export async function removeEmptyDirs(root: string): Promise<void> {
   }
 }
 
-export async function cleanupBackups(retentionDays: number): Promise<number> {
-  const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000
+async function readVersionDirs(keyDir: string): Promise<Array<{ name: string; path: string; mtime: number }>> {
+  let entries: Dirent[]
+  try {
+    entries = await fs.readdir(keyDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const dirs: Array<{ name: string; path: string; mtime: number }> = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const absolute = path.join(keyDir, entry.name)
+    const stat = await fs.stat(absolute).catch(() => null)
+    dirs.push({ name: entry.name, path: absolute, mtime: stat?.mtimeMs ?? 0 })
+  }
+  dirs.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name))
+  return dirs
+}
+
+async function removeEmptyParents(startDir: string, stopDir: string): Promise<void> {
+  let cursor = startDir
+  const stop = path.resolve(stopDir)
+  while (path.resolve(cursor) !== stop && isSubPath(stop, cursor)) {
+    try {
+      const entries = await fs.readdir(cursor)
+      if (entries.length) break
+      await fs.rmdir(cursor)
+    } catch {
+      break
+    }
+    cursor = path.dirname(cursor)
+  }
+}
+
+async function pruneVersionsForFile(
+  category: string,
+  safeKey: string,
+  safeRelative: string,
+  maxVersions: number
+): Promise<number> {
+  const keyDir = path.join(BACKUPS_DIR, category, safeKey)
+  const versionDirs = await readVersionDirs(keyDir)
+  const matching: string[] = []
+  for (const dir of versionDirs) {
+    const target = path.join(dir.path, safeRelative)
+    const stat = await fs.stat(target).catch(() => null)
+    if (stat?.isFile()) matching.push(target)
+  }
   let removed = 0
-  async function walk(dir: string): Promise<void> {
+  for (const target of matching.slice(Math.max(0, maxVersions))) {
+    await fs.rm(target, { force: true }).catch(() => undefined)
+    await removeEmptyParents(path.dirname(target), keyDir)
+    removed += 1
+  }
+  return removed
+}
+
+export async function cleanupBackups(
+  retentionDays: number,
+  maxVersionsPerFile = DEFAULT_MAX_BACKUP_VERSIONS
+): Promise<number> {
+  const cutoff = Date.now() - Math.max(0, retentionDays) * 24 * 60 * 60 * 1000
+  const maxVersions = Math.max(1, Math.floor(maxVersionsPerFile) || DEFAULT_MAX_BACKUP_VERSIONS)
+  let removed = 0
+  async function walkRetention(dir: string, depth: number): Promise<void> {
     let entries: Dirent[]
     try {
       entries = await fs.readdir(dir, { withFileTypes: true })
@@ -435,18 +537,88 @@ export async function cleanupBackups(retentionDays: number): Promise<number> {
       return
     }
     for (const entry of entries) {
+      if (!entry.isDirectory()) continue
       const absolute = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        const stat = await fs.stat(absolute).catch(() => null)
-        if (stat && stat.mtimeMs < cutoff) {
-          await fs.rm(absolute, { recursive: true, force: true })
+      // 顶层分类目录（backups/skills、backups/config 等）自身不按时间删除。
+      if (depth === 1) {
+        await walkRetention(absolute, depth + 1)
+        continue
+      }
+      const stat = await fs.stat(absolute).catch(() => null)
+      if (stat && stat.mtimeMs < cutoff) {
+        await fs.rm(absolute, { recursive: true, force: true }).catch(() => undefined)
+        removed += 1
+      } else if (depth < 3) {
+        await walkRetention(absolute, depth + 1)
+      }
+    }
+  }
+  await walkRetention(BACKUPS_DIR, 0)
+
+  // 按 (category, key, relative file) 保留最新 maxVersions 个版本。
+  let categories: Dirent[] = []
+  try {
+    categories = await fs.readdir(BACKUPS_DIR, { withFileTypes: true })
+  } catch {
+    return removed
+  }
+  for (const category of categories) {
+    if (!category.isDirectory()) continue
+    const categoryDir = path.join(BACKUPS_DIR, category.name)
+    let keys: Dirent[] = []
+    try {
+      keys = await fs.readdir(categoryDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const key of keys) {
+      if (!key.isDirectory()) continue
+      const keyDir = path.join(categoryDir, key.name)
+      const versionDirs = await readVersionDirs(keyDir)
+      if (versionDirs.length <= 1) continue
+      const filesByRelative = new Map<string, string[]>()
+      for (const dir of versionDirs) {
+        const files = await listFilesRelative(dir.path)
+        for (const file of files) {
+          const list = filesByRelative.get(file) ?? []
+          list.push(path.join(dir.path, file))
+          filesByRelative.set(file, list)
+        }
+      }
+      for (const targets of filesByRelative.values()) {
+        for (const target of targets.slice(maxVersions)) {
+          const stat = await fs.stat(target).catch(() => null)
+          if (!stat?.isFile()) continue
+          await fs.rm(target, { force: true }).catch(() => undefined)
+          await removeEmptyParents(path.dirname(target), keyDir)
           removed += 1
-        } else {
-          await walk(absolute)
+        }
+        // 空版本目录清理
+        for (const dir of versionDirs) {
+          const entries = await fs.readdir(dir.path).catch(() => [])
+          if (!entries.length) await fs.rmdir(dir.path).catch(() => undefined)
         }
       }
     }
   }
-  await walk(BACKUPS_DIR)
   return removed
+}
+
+async function listFilesRelative(root: string, prefix = ''): Promise<string[]> {
+  let entries: Dirent[]
+  try {
+    entries = await fs.readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files: string[] = []
+  for (const entry of entries) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isDirectory()) {
+      files.push(...(await listFilesRelative(path.join(root, entry.name), relative)))
+    } else if (entry.isFile()) {
+      files.push(relative)
+    }
+  }
+  return files
 }

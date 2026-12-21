@@ -76,7 +76,13 @@ export function assertWithin(root: string, target: string): string {
 
 export function safeRelativePath(relative: string): string {
   const normalized = path.normalize(relative)
-  if (path.isAbsolute(normalized) || normalized.startsWith('..') || normalized.includes('..' + path.sep)) {
+  if (
+    !relative.trim() ||
+    normalized === '.' ||
+    path.isAbsolute(normalized) ||
+    normalized.startsWith('..') ||
+    normalized.includes('..' + path.sep)
+  ) {
     throw new Error(`Unsafe relative path: ${relative}`)
   }
   return toPosix(normalized)

@@ -54,4 +54,20 @@ describe('frontmatter', () => {
     expect(next).toContain('New body')
     expect(next).not.toContain('Old body')
   })
+
+  it('recognizes empty frontmatter without turning it into body text', () => {
+    const raw = '---\n---\nBody\n'
+    const split = splitFrontmatter(raw)
+    expect(split.hasFrontmatter).toBe(true)
+    expect(split.frontmatterText).toBe('')
+    expect(split.body).toBe('Body\n')
+    const parsed = parseSkillDocument(raw)
+    expect(parsed.frontmatter).toEqual({})
+    const replaced = replaceSkillBody(raw, 'New body\n')
+    expect(replaced).toContain('New body')
+    expect(replaced.match(/^---$/gm)?.length).toBe(2)
+    const updated = updateSkillFrontmatter(raw, { name: 'Empty', description: 'desc' })
+    expect(updated).toContain('name: Empty')
+    expect(updated).toContain('Body')
+  })
 })

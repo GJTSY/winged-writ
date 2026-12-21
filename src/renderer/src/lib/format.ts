@@ -52,7 +52,9 @@ export function scopeLabel(scope: string): string {
       global: '全局',
       project: '项目',
       compat: '兼容',
-      custom: '自定义'
+      custom: '自定义',
+      mcp: 'MCP',
+      plugin: '插件'
     }[scope] ?? scope
   )
 }
@@ -64,7 +66,9 @@ export function scopeTone(scope: string): 'violet' | 'cyan' | 'green' | 'amber' 
       global: 'cyan',
       project: 'green',
       compat: 'amber',
-      custom: 'slate'
+      custom: 'slate',
+      mcp: 'cyan',
+      plugin: 'violet'
     }[scope] as 'violet' | 'cyan' | 'green' | 'amber' | 'slate'
   ) ?? 'slate'
 }

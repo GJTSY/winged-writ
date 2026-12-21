@@ -5,7 +5,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { ProjectIntroSchema, validateIntro } from '../core/intro.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
-import { getProject } from '../core/projects.js'
+import { loadAppConfig } from '../core/config.js'
+import { repairInjectionSetup } from '../core/injection-migration.js'
+import { getInjectionStatus, setDefaultSkillIds } from '../core/skill-injection.js'
+import { findProjectRegistration, getProject, removeProject } from '../core/projects.js'
 import { scanSkills, getSkillDetail } from '../core/scanner.js'
 import {
   readSkillTextFile,
@@ -15,6 +18,7 @@ import {
 } from '../core/skills.js'
 import { createSkillWithActivation, validateSkill } from '../core/skill-authoring.js'
 import {
+  cleanProjectTraces,
   createProjectAndPreset,
   createSkillBackup,
   deleteSkillBackup,
@@ -28,8 +32,16 @@ import {
   getUsageStatus,
   importProjectAndPreset,
   importSkillBackup,
+  listProjectLeftovers,
+  listProjectOperations,
   listProjects,
   listSkillBackups,
+  moveProject,
+  previewProjectCleanup,
+  previewProjectMove,
+  previewProjectRelocate,
+  recoverPendingProjectOperations,
+  relocateProject,
   restoreSkillBackup,
   scanProjectSkills,
   scanUsage,
@@ -41,14 +53,14 @@ import {
 } from '../core/services.js'
 import type { Project } from '../shared/types.js'
 import { APP_VERSION } from '../shared/version.js'
-import { toApiError } from '../core/errors.js'
+import { AppError, resolveApiError } from '../core/errors.js'
 
 function ok(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, data }, null, 2) }] }
 }
 
 function fail(error: unknown) {
-  const apiError = toApiError(error)
+  const apiError = resolveApiError(error).error
   return {
     isError: true,
     content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: apiError }, null, 2) }]
@@ -75,12 +87,12 @@ async function resolveProject(value?: string): Promise<Project> {
   if (value?.trim()) {
     const project = await getProject(value.trim())
     if (project) return project
-    throw new Error(`项目不存在或未导入：${value}`)
+    throw new AppError('PROJECT_NOT_FOUND', `项目不存在或未导入：${value}`, 404)
   }
   const current = findCurrentProjectPath()
-  if (!current) throw new Error('当前目录不是羽书项目，请显式传 project 参数')
+  if (!current) throw new AppError('PROJECT_NOT_FOUND', '当前目录不是羽书项目，请显式传 project 参数', 404)
   const project = await getProject(current)
-  if (!project) throw new Error(`当前目录未注册为项目：${current}`)
+  if (!project) throw new AppError('PROJECT_NOT_FOUND', `当前目录未注册为项目：${current}`, 404)
   return project
 }
 
@@ -93,13 +105,19 @@ async function resolveProjectOptional(value?: string): Promise<Project | undefin
   }
 }
 
-export async function startMcpServer(): Promise<void> {
-  await ensureLegacyDataMigrated()
+async function resolveProjectRegistrationId(value?: string): Promise<string> {
+  const ref = value?.trim() || findCurrentProjectPath() || process.cwd()
+  const entry = await findProjectRegistration(ref)
+  if (!entry) throw new AppError('PROJECT_NOT_FOUND', `项目不存在或未注册：${ref}`, 404)
+  return entry.id
+}
+
+export function createMcpServer(): McpServer {
   const server = new McpServer(
     { name: 'writ', version: APP_VERSION },
     {
       instructions:
-        '羽书 manages OpenCode skills and projects. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is written to the project OpenCode config. Project skills are activated by default when created with create_skill; pass activate:false to skip. Put a full SKILL.md body in create_skill.body and bundled scripts/references in create_skill.files, then run validate_skill. Bundled scripts are not registered as OpenCode tools; SKILL.md must explain how to invoke them. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
+        '羽书 manages OpenCode skills and projects with injection-based skill management: a global OpenCode plugin only exposes the default skills or the active skills of a registered project; projects not managed by 羽书 use the default skill set. Use get_injection_status / sync_injection to inspect or repair injection setup, and get_default_skills / set_default_skills to read or change the default skill set. Use set_project_intro when the user asks to generate or update a project introduction. Use set_project_skills to change which skills are active for a project; activation is synced to global injection state and the project OpenCode config. Project skills are activated by default when created with create_skill; pass activate:false to skip. Put a full SKILL.md body in create_skill.body and bundled scripts/references in create_skill.files, then run validate_skill. Bundled scripts are not registered as OpenCode tools; SKILL.md must explain how to invoke them. Use get_skill_usage to inspect local skill call and file usage statistics. Destructive operations (delete/trash) require explicit user confirmation.'
     }
   )
 
@@ -107,21 +125,22 @@ export async function startMcpServer(): Promise<void> {
     'list_skills',
     {
       title: 'List skills',
-      description: '列出可用的 OpenCode 技能。可按项目路径扫描项目技能，也可列出全局技能。',
+      description:
+        '列出可用的 OpenCode 技能（含文件、内置、MCP 与插件来源）。可按项目路径扫描项目技能，也可列出全局技能；同时返回扫描到的插件清单。',
       inputSchema: {
         project: z.string().optional().describe('项目 ID 或路径；省略时使用当前目录所属项目'),
         query: z.string().optional().describe('按名称、ID、描述过滤'),
-        scope: z.enum(['all', 'builtin', 'global', 'project', 'compat', 'custom']).optional().default('all')
+        scope: z.enum(['all', 'builtin', 'global', 'project', 'compat', 'custom', 'mcp', 'plugin']).optional().default('all')
       }
     },
     async ({ project, query, scope }) => {
       try {
         const projectPath = project ? (await resolveProject(project)).path : findCurrentProjectPath() ?? undefined
         const scan = projectPath
-          ? await scanProjectSkills(projectPath).then((result) => result.skills)
-          : (await scanSkills({ includeBuiltins: true, queryOpencode: true })).skills
+          ? await scanProjectSkills(projectPath)
+          : await scanSkills({ includeBuiltins: true, queryOpencode: true })
         const needle = (query ?? '').trim().toLowerCase()
-        const skills = scan
+        const skills = scan.skills
           .filter((skill) => !scope || scope === 'all' || skill.scope === scope)
           .filter((skill) => !needle || `${skill.id} ${skill.name} ${skill.description}`.toLowerCase().includes(needle))
           .map((skill) => ({
@@ -131,6 +150,14 @@ export async function startMcpServer(): Promise<void> {
             description: skill.description,
             scope: skill.scope,
             source: skill.sourceLabel,
+            sourceId: skill.sourceId,
+            sourceKind: skill.sourceKind,
+            ownerId: skill.ownerId,
+            ownerLabel: skill.ownerLabel,
+            provenanceConfidence: skill.provenanceConfidence,
+            available: skill.available,
+            stale: skill.stale,
+            lastSeenAt: skill.lastSeenAt,
             editable: skill.editable,
             registered: skill.registered,
             shadowed: skill.shadowed,
@@ -138,7 +165,12 @@ export async function startMcpServer(): Promise<void> {
             fileCount: skill.fileCount,
             warnings: skill.warnings.map((warning) => warning.message)
           }))
-        return ok({ skills, count: skills.length })
+        return ok({
+          skills,
+          count: skills.length,
+          registryPlugins: scan.registryPlugins ?? [],
+          opencodeError: scan.opencodeError ?? null
+        })
       } catch (error) {
         return fail(error)
       }
@@ -264,7 +296,7 @@ export async function startMcpServer(): Promise<void> {
     {
       title: 'Create skill',
       description:
-        '创建一个新的技能目录和 SKILL.md。可一次写入 body 与 scripts/references 文本文件；项目技能默认激活并同步策略。脚本不会自动注册为工具，SKILL.md 必须说明调用方式。',
+        '创建一个新的技能目录和 SKILL.md。可一次写入 body 与 scripts/references 文本文件；项目技能默认激活并同步注入状态。脚本不会自动注册为工具，SKILL.md 必须说明调用方式。',
       inputSchema: {
         id: z.string().describe('小写 kebab-case ID，决定技能目录名'),
         name: z.string().describe('技能显示标题，建议用简短中文；不改目录和 ID'),
@@ -324,9 +356,9 @@ export async function startMcpServer(): Promise<void> {
     'create_project',
     {
       title: 'Create project',
-      description: '创建一个新项目目录并注册到羽书。',
+      description: '创建一个新项目目录并注册到羽书。省略 parentDir 时使用设置中的默认项目根目录。',
       inputSchema: {
-        parentDir: z.string(),
+        parentDir: z.string().optional().describe('父目录绝对路径；省略时使用默认项目根目录'),
         name: z.string(),
         projectType: z.enum(['real', 'coursework', 'experiment', 'other']).optional().default('real')
       }
@@ -365,13 +397,14 @@ export async function startMcpServer(): Promise<void> {
     {
       title: 'Update project settings',
       description:
-        '更新项目名称、类型、内置技能开关、严格模式、同步开关或项目介绍注入。更改激活相关字段后会重新同步 OpenCode 配置。',
+        '更新项目显示名称、类型、同步开关或项目介绍注入；includeBuiltins/strictSkills 已废弃但保留兼容。更改激活相关字段后会重新同步 OpenCode 注入配置。改名时可选 syncIntroTitle=true 同步更新项目介绍标题。',
       inputSchema: {
         project: z.string().optional(),
         name: z.string().optional(),
+        syncIntroTitle: z.boolean().optional().describe('仅改名时有效；同时把 .writ/intro.json 的 name 改为新名称'),
         projectType: z.enum(['real', 'coursework', 'experiment', 'other']).optional(),
-        includeBuiltins: z.boolean().optional(),
-        strictSkills: z.boolean().optional(),
+        includeBuiltins: z.boolean().optional().describe('（已废弃，兼容保留）内置技能开关；会映射为内置技能 ID 的增删'),
+        strictSkills: z.boolean().optional().describe('（已废弃，兼容保留）严格模式'),
         syncEnabled: z.boolean().optional(),
         injectIntro: z.boolean().optional()
       }
@@ -380,6 +413,209 @@ export async function startMcpServer(): Promise<void> {
       try {
         const resolved = await resolveProject(project)
         return ok(await setProjectSettings(resolved.id, patch))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'remove_project',
+    {
+      title: 'Remove project',
+      description:
+        '从羽书项目列表移除项目。只移除注册信息，不删除源码、.writ 元数据或 OpenCode 配置；之后重新导入同一文件夹可恢复。项目路径丢失时仍可用项目 ID 移除。需要用户明确确认并传 confirm=true。',
+      inputSchema: {
+        project: z.string().min(1).describe('项目 ID 或路径（路径丢失时请传项目 ID）'),
+        confirm: z.boolean().optional().default(false)
+      }
+    },
+    async ({ project, confirm }) => {
+      try {
+        if (!confirm) throw new AppError('CONFIRM_REQUIRED', '从羽书移除项目需要用户明确确认并传 confirm=true', 400)
+        const result = await removeProject(project, false)
+        if (!result.removed) throw new AppError('PROJECT_NOT_FOUND', `项目不存在：${project}`, 404)
+        return ok(result)
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'preview_project_move',
+    {
+      title: 'Preview project move',
+      description: '只读预检移动/重命名项目目录：校验源元数据、目标路径、嵌套项目、跨盘空间与配置目标，不修改任何文件。',
+      inputSchema: {
+        project: z.string().optional().describe('项目 ID 或路径；省略时使用当前项目'),
+        targetParent: z.string().min(1).describe('目标父目录绝对路径'),
+        folderName: z.string().min(1).describe('目标文件夹名')
+      }
+    },
+    async ({ project, targetParent, folderName }) => {
+      try {
+        const projectId = await resolveProjectRegistrationId(project)
+        return ok(await previewProjectMove({ projectId, targetParent, folderName }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'move_project',
+    {
+      title: 'Move project',
+      description:
+        '移动或重命名项目目录（支持同卷与跨盘）。需要用户明确确认并传 confirm=true。跨盘迁移成功后旧源目录保留在同盘隔离副本中，需用户在数据管理页手动清理；阶段 2 不支持成功后撤销。',
+      inputSchema: {
+        project: z.string().optional(),
+        targetParent: z.string().min(1),
+        folderName: z.string().min(1),
+        sync: z.boolean().optional().default(true).describe('迁移后是否重新同步 OpenCode 配置'),
+        confirm: z.boolean().optional().default(false)
+      }
+    },
+    async ({ project, targetParent, folderName, sync, confirm }) => {
+      try {
+        if (!confirm) throw new AppError('CONFIRM_REQUIRED', '移动项目需要用户明确确认并传 confirm=true', 400)
+        const projectId = await resolveProjectRegistrationId(project)
+        return ok(await moveProject({ projectId, targetParent, folderName }, { sync: sync !== false }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'preview_project_relocate',
+    {
+      title: 'Preview project relocate',
+      description: '只读预检路径丢失项目的重新定位：校验原路径已消失、新目录存在且 .writ/project.json 的项目 ID 匹配。',
+      inputSchema: {
+        project: z.string().optional(),
+        path: z.string().min(1).describe('已移动后的新项目目录绝对路径')
+      }
+    },
+    async ({ project, path: targetPath }) => {
+      try {
+        const projectId = await resolveProjectRegistrationId(project)
+        return ok(await previewProjectRelocate({ projectId, path: targetPath }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'relocate_project',
+    {
+      title: 'Relocate project',
+      description: '重新定位路径丢失的项目（不移动文件）。需要用户明确确认并传 confirm=true。',
+      inputSchema: {
+        project: z.string().min(1).describe('项目 ID 或路径（路径丢失时请传项目 ID）'),
+        path: z.string().min(1),
+        sync: z.boolean().optional().default(true),
+        confirm: z.boolean().optional().default(false)
+      }
+    },
+    async ({ project, path: targetPath, sync, confirm }) => {
+      try {
+        if (!confirm) throw new AppError('CONFIRM_REQUIRED', '重新定位需要用户明确确认并传 confirm=true', 400)
+        const projectId = await resolveProjectRegistrationId(project)
+        return ok(await relocateProject({ projectId, path: targetPath }, { sync: sync !== false }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'preview_project_cleanup',
+    {
+      title: 'Preview project cleanup',
+      description: '只读预览“移除并清理羽书痕迹”：将清理哪些托管 OpenCode 策略/说明、把哪些 .writ/.skilldeck 移入回收站；不会修改文件。',
+      inputSchema: { project: z.string().min(1) }
+    },
+    async ({ project }) => {
+      try {
+        const projectId = await resolveProjectRegistrationId(project)
+        return ok(await previewProjectCleanup(projectId))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'clean_project_traces',
+    {
+      title: 'Clean project traces',
+      description:
+        '从羽书移除项目并清理羽书痕迹：移除托管的 OpenCode 策略/instructions，把 .writ/.skilldeck 移入集中回收站，移除注册信息，保留源码、.opencode/skills、用量历史与技能备份。需要用户明确确认并传 confirm=true。',
+      inputSchema: {
+        project: z.string().min(1),
+        confirm: z.boolean().optional().default(false)
+      }
+    },
+    async ({ project, confirm }) => {
+      try {
+        if (!confirm) throw new AppError('CONFIRM_REQUIRED', '清理羽书痕迹需要用户明确确认并传 confirm=true', 400)
+        const projectId = await resolveProjectRegistrationId(project)
+        return ok(await cleanProjectTraces(projectId))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'list_project_operations',
+    {
+      title: 'List project operations',
+      description: '列出未完成或需要恢复的项目移动/重定位/清理操作。只读。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        return ok(await listProjectOperations())
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'recover_project_operations',
+    {
+      title: 'Recover project operations',
+      description:
+        '恢复未完成或中断的项目移动/重定位/清理操作。可传 project 指定项目 ID 或路径；省略时恢复所有待恢复操作。',
+      inputSchema: {
+        project: z.string().optional().describe('项目 ID 或登记路径；省略时恢复全部待恢复操作')
+      }
+    },
+    async ({ project }) => {
+      try {
+        const projectId = project?.trim() ? await resolveProjectRegistrationId(project) : undefined
+        return ok(await recoverPendingProjectOperations(projectId ? { projectId } : {}))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'list_project_leftovers',
+    {
+      title: 'List project leftovers',
+      description: '列出跨盘迁移保留的旧源副本（只读；删除仅限 GUI/CLI/API，MCP 不提供删除）。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        return ok(await listProjectLeftovers())
       } catch (error) {
         return fail(error)
       }
@@ -444,7 +680,7 @@ export async function startMcpServer(): Promise<void> {
     'get_project_skills',
     {
       title: 'Get project skills',
-      description: '读取项目可用技能、已激活技能和 OpenCode 同步状态。',
+      description: '读取项目可用技能（含文件、内置、MCP 与插件来源）、已激活技能、插件清单和注入同步状态。',
       inputSchema: { project: z.string().optional() }
     },
     async ({ project }) => {
@@ -455,6 +691,9 @@ export async function startMcpServer(): Promise<void> {
         return ok({
           project: result.project,
           skills: result.skills,
+          sources: result.sources,
+          registryPlugins: result.registryPlugins ?? [],
+          opencodeError: result.opencodeError ?? null,
           activeSkillIds: result.project.activeSkillIds,
           activation: activation.activation
         })
@@ -469,7 +708,7 @@ export async function startMcpServer(): Promise<void> {
     {
       title: 'Set project skills',
       description:
-        '设置项目激活的技能。未激活的技能会通过项目 OpenCode policies 被隐藏。先调用 get_project_skills 获取可用 ID。',
+        '设置项目激活的技能（可包含文件、内置、MCP 与插件技能 ID）。全局 OpenCode 注入插件只让模型看到项目激活的技能。先调用 get_project_skills 获取可用 ID。',
       inputSchema: {
         project: z.string().optional(),
         activeSkillIds: z.array(z.string()),
@@ -490,7 +729,7 @@ export async function startMcpServer(): Promise<void> {
     'sync_project_skills',
     {
       title: 'Sync project skills to OpenCode',
-      description: '把项目激活状态写入 OpenCode 配置。',
+      description: '把项目激活状态同步到全局注入状态并更新项目 OpenCode 配置。',
       inputSchema: { project: z.string().optional() }
     },
     async ({ project }) => {
@@ -508,17 +747,95 @@ export async function startMcpServer(): Promise<void> {
     {
       title: 'Verify project skills',
       description:
-        '检查项目配置里的 deny 策略；deep=true 时调用免费模型列出真实可见技能（会创建 OpenCode 会话）。',
+        '检查注入式技能管理状态（插件、状态文件与项目激活一致）；deep=true 时调用免费模型列出真实可见技能（会创建 OpenCode 会话）。',
       inputSchema: {
         project: z.string().optional(),
         deep: z.boolean().optional().default(false),
-        model: z.string().optional().describe('深度验证模型，默认 opencode-go/hy4-flash-free')
+        model: z.string().optional().describe('深度验证模型；省略时使用 WRIT_VERIFY_MODEL 或内置默认')
       }
     },
     async ({ project, deep, model }) => {
       try {
         const resolved = await resolveProject(project)
         return ok(await verifyProject(resolved.id, { deep, model }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'get_injection_status',
+    {
+      title: 'Get injection status',
+      description:
+        '读取 OpenCode 注入式技能管理状态：注入开关、插件安装与版本、状态文件、默认技能、运行插件情况与是否需要重启 OpenCode 服务（restartRequired）。只读。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        return ok(await getInjectionStatus())
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'sync_injection',
+    {
+      title: 'Sync injection setup',
+      description:
+        '强制重写注入状态并安装/修复全局 OpenCode 注入插件，然后返回最新注入状态。若返回 restartRequired=true，请告知用户需要在羽书或 CLI 显式确认后重启 OpenCode 服务；MCP 不自动重启共享服务。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        await repairInjectionSetup()
+        return ok(await getInjectionStatus())
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'get_default_skills',
+    {
+      title: 'Get default skills',
+      description: '读取默认技能集合（未托管项目由注入插件只向模型展示这些技能）以及注入管理开关。',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        const config = await loadAppConfig()
+        return ok({
+          enabled: config.injection.enabled,
+          defaultSkillIds: config.injection.defaultSkillIds
+        })
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'set_default_skills',
+    {
+      title: 'Set default skills',
+      description:
+        '设置默认技能 ID 列表（传空数组可清空）；未托管项目由注入插件只向模型展示这些技能。会同步注入状态并修复插件。',
+      inputSchema: {
+        defaultSkillIds: z.array(z.string()).describe('默认技能 ID 列表；传空数组清空')
+      }
+    },
+    async ({ defaultSkillIds }) => {
+      try {
+        const config = await setDefaultSkillIds(defaultSkillIds)
+        return ok({
+          enabled: config.injection.enabled,
+          defaultSkillIds: config.injection.defaultSkillIds
+        })
       } catch (error) {
         return fail(error)
       }
@@ -682,7 +999,7 @@ export async function startMcpServer(): Promise<void> {
       try {
         const resolved = project ? await resolveProject(project) : undefined
         const backup = await getSkillBackup(id)
-        if (!backup) throw new Error('备份不存在')
+        if (!backup) throw new AppError('BACKUP_NOT_FOUND', '备份不存在', 404)
         return ok(
           await restoreSkillBackup({
             backupId: id,
@@ -706,12 +1023,13 @@ export async function startMcpServer(): Promise<void> {
       description: '把技能备份复制到指定 zip 路径。',
       inputSchema: {
         id: z.string(),
-        path: z.string().describe('目标 zip 路径')
+        path: z.string().describe('目标 zip 路径'),
+        overwrite: z.boolean().optional().describe('是否覆盖已有 zip；默认拒绝覆盖')
       }
     },
-    async ({ id, path: target }) => {
+    async ({ id, path: target, overwrite }) => {
       try {
-        return ok({ path: await exportSkillBackup(id, target) })
+        return ok({ path: await exportSkillBackup(id, target, { overwrite: Boolean(overwrite) }) })
       } catch (error) {
         return fail(error)
       }
@@ -749,7 +1067,7 @@ export async function startMcpServer(): Promise<void> {
     },
     async ({ id, confirm }) => {
       try {
-        if (!confirm) throw new Error('删除备份需要 confirm=true')
+        if (!confirm) throw new AppError('CONFIRM_REQUIRED', '删除备份需要 confirm=true', 400)
         await deleteSkillBackup(id)
         return ok({ removed: true })
       } catch (error) {
@@ -758,6 +1076,12 @@ export async function startMcpServer(): Promise<void> {
     }
   )
 
+  return server
+}
+
+export async function startMcpServer(): Promise<void> {
+  await ensureLegacyDataMigrated()
+  const server = createMcpServer()
   const transport = new StdioServerTransport()
   await server.connect(transport)
 }

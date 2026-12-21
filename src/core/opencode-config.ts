@@ -29,28 +29,32 @@ export async function installMcpServer(command: string[]): Promise<string> {
     | undefined
   if (errors.length) throw new Error('全局 OpenCode 配置解析失败，请先手动检查 opencode.jsonc')
   const config = value && typeof value === 'object' ? value : {}
-  const mcp =
-    config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp)
-      ? ({ ...(config.mcp as Record<string, unknown>) } as Record<string, unknown>)
-      : {}
-  const servers =
-    mcp.servers && typeof mcp.servers === 'object' && !Array.isArray(mcp.servers)
-      ? ({ ...(mcp.servers as Record<string, unknown>) } as Record<string, unknown>)
-      : {}
-  // Clean up the MCP entry written by the old version.
-  if (Object.prototype.hasOwnProperty.call(servers, 'skilldeck')) delete servers.skilldeck
-  servers.writ = {
-    type: 'local',
-    command,
-    codemode: false
+  const formattingOptions = { insertSpaces: true, tabSize: 2, eol: '\n' }
+  let next = text
+  const applyModify = (path: Array<string | number>, value: unknown): void => {
+    next = applyEdits(next, modify(next, path, value, { formattingOptions }))
   }
-  mcp.servers = servers
-  config.mcp = mcp
-  if (!config.$schema) config.$schema = 'https://opencode.ai/config.json'
-  const edits = modify(text, ['mcp'], config.mcp, {
-    formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' }
-  })
-  const next = applyEdits(text, edits)
+  if (!config.$schema) {
+    applyModify(['$schema'], 'https://opencode.ai/config.json')
+  }
+  const mcp = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp)
+    ? (config.mcp as Record<string, unknown>)
+    : null
+  const servers =
+    mcp?.servers && typeof mcp.servers === 'object' && !Array.isArray(mcp.servers)
+      ? (mcp.servers as Record<string, unknown>)
+      : null
+  if (servers && Object.prototype.hasOwnProperty.call(servers, 'skilldeck')) {
+    applyModify(['mcp', 'servers', 'skilldeck'], undefined)
+  }
+  applyModify(
+    ['mcp', 'servers', 'writ'],
+    {
+      type: 'local',
+      command,
+      codemode: false
+    }
+  )
   if (await pathExists(target)) {
     await backupFile(target, 'config', 'opencode-global', path.basename(target))
   }

@@ -130,12 +130,22 @@ async function migrateDatabase(
 ): Promise<void> {
   await fsp.mkdir(path.dirname(targetDb), { recursive: true })
   const temporary = `${targetDb}.migrating-${process.pid}-${Date.now()}`
+  // 绝不以读写模式打开旧库：复制 db + WAL/SHM 到临时副本后再 VACUUM INTO，保证旧目录可回滚。
+  const sourceCopyDir = `${temporary}.src`
+  await fsp.mkdir(sourceCopyDir, { recursive: true })
+  const sourceDbCopy = path.join(sourceCopyDir, LEGACY_DB_NAME)
+  await fsp.copyFile(legacyDb, sourceDbCopy)
+  for (const suffix of ['-wal', '-shm']) {
+    if (fs.existsSync(`${legacyDb}${suffix}`)) {
+      await fsp.copyFile(`${legacyDb}${suffix}`, `${sourceDbCopy}${suffix}`)
+    }
+  }
   const moduleName = 'node:' + 'sqlite'
   const { DatabaseSync } = (await import(moduleName)) as typeof import('node:sqlite')
   let source: DatabaseSync | undefined
   let target: DatabaseSync | undefined
   try {
-    source = new DatabaseSync(legacyDb)
+    source = new DatabaseSync(sourceDbCopy)
     source.exec('PRAGMA busy_timeout = 5000')
     source.exec(`VACUUM INTO ${quoteSqlString(temporary)}`)
     source.close()
@@ -174,6 +184,7 @@ async function migrateDatabase(
         // Keep the temporary file for manual recovery.
       }
     }
+    await fsp.rm(sourceCopyDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 

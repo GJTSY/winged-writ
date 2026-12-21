@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
@@ -30,13 +30,50 @@ function languageOf(file?: SkillFileInfo | null): string {
   return (file?.ext ?? '').replace('.', '').toLowerCase()
 }
 
+function directoryOf(filePath?: string): string | undefined {
+  const normalized = (filePath ?? '').replace(/[\\/]+$/, '')
+  if (!normalized) return undefined
+  const index = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'))
+  if (index < 0) return undefined
+  if (index === 0) return '/'
+  return normalized.slice(0, index)
+}
+
+function detailScopeLabel(scope: string): string {
+  if (scope === 'mcp') return 'MCP'
+  if (scope === 'plugin') return '插件'
+  return scopeLabel(scope)
+}
+
+function detailScopeTone(scope: string): 'cyan' | 'violet' | 'green' | 'amber' | 'slate' {
+  if (scope === 'mcp') return 'cyan'
+  if (scope === 'plugin') return 'violet'
+  return scopeTone(scope)
+}
+
+function sourceKindLabel(kind?: string): string {
+  if (kind === 'file') return '文件'
+  if (kind === 'builtin') return '内置'
+  if (kind === 'mcp') return 'MCP'
+  if (kind === 'plugin') return '插件'
+  return '—'
+}
+
+function provenanceLabel(confidence?: string): string {
+  if (confidence === 'exact') return '精确'
+  if (confidence === 'inferred') return '推断'
+  if (confidence === 'unknown') return '未知'
+  return '—'
+}
+
 export function SkillDetailPanel({
   skillKey,
   projectPath,
   initialTab,
   backLabel,
   onClose,
-  onChanged
+  onChanged,
+  onDirtyChange
 }: {
   skillKey: string
   projectPath?: string
@@ -44,6 +81,7 @@ export function SkillDetailPanel({
   backLabel?: string
   onClose: () => void
   onChanged?: () => void
+  onDirtyChange?: (dirty: boolean) => void
 }): ReactNode {
   const notify = useAppStore((state) => state.notify)
   const setNavigationGuard = useAppStore((state) => state.setNavigationGuard)
@@ -70,13 +108,29 @@ export function SkillDetailPanel({
   const [deleting, setDeleting] = useState(false)
   const [usage, setUsage] = useState<SkillUsageResult | null>(null)
   const [usageLoading, setUsageLoading] = useState(false)
+  const detailSeqRef = useRef(0)
+  const fileSeqRef = useRef(0)
+  const usageSeqRef = useRef(0)
+  const contextRef = useRef({ skillKey, projectPath })
+  contextRef.current = { skillKey, projectPath }
+  const selectedFileRef = useRef<SkillFileInfo | null>(selectedFile)
+  const bypassGuardRef = useRef(false)
 
   const dirty = metaDirty || bodyDirty || rawDirty || fileDirty
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+
+  const isCurrentContext = (context: { skillKey: string; projectPath?: string }): boolean =>
+    contextRef.current.skillKey === context.skillKey &&
+    contextRef.current.projectPath === context.projectPath
 
   const load = async () => {
+    const seq = ++detailSeqRef.current
+    const context = { skillKey, projectPath }
     setLoading(true)
     try {
       const next = await window.writ.skills.get(skillKey, projectPath)
+      if (seq !== detailSeqRef.current || !isCurrentContext(context)) return
       setDetail(next)
       setMeta({
         name: next.name,
@@ -92,19 +146,33 @@ export function SkillDetailPanel({
       setBodyDirty(false)
       setRawDirty(false)
     } catch (error) {
+      if (seq !== detailSeqRef.current || !isCurrentContext(context)) return
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
-      setLoading(false)
+      if (seq === detailSeqRef.current && isCurrentContext(context)) setLoading(false)
     }
   }
 
   useEffect(() => {
-    void load()
-    setTab(initialTab ?? 'prompt')
+    fileSeqRef.current += 1
+    usageSeqRef.current += 1
+    selectedFileRef.current = null
     setSelectedFile(null)
+    setFileContent('')
+    setFileNewline('lf')
+    setFileDirty(false)
+    setFileLoading(false)
+    setTab(initialTab ?? 'prompt')
     setPreview(false)
     setPromptMode('editor')
     setUsage(null)
+    setUsageLoading(false)
+    void load()
+    return () => {
+      detailSeqRef.current += 1
+      fileSeqRef.current += 1
+      usageSeqRef.current += 1
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [skillKey, projectPath])
 
@@ -114,15 +182,16 @@ export function SkillDetailPanel({
 
   useEffect(() => {
     if (tab !== 'usage' || !detail) return
-    let cancelled = false
+    const seq = usageSeqRef.current + 1
+    usageSeqRef.current = seq
     setUsageLoading(true)
     void window.writ.usage
       .skill(detail.id)
       .then((result) => {
-        if (!cancelled) setUsage(result)
+        if (usageSeqRef.current === seq) setUsage(result)
       })
       .catch((error) => {
-        if (!cancelled) {
+        if (usageSeqRef.current === seq) {
           setUsage({
             available: false,
             reason: 'error',
@@ -134,22 +203,28 @@ export function SkillDetailPanel({
         }
       })
       .finally(() => {
-        if (!cancelled) setUsageLoading(false)
+        if (usageSeqRef.current === seq) setUsageLoading(false)
       })
     return () => {
-      cancelled = true
+      if (usageSeqRef.current === seq) usageSeqRef.current += 1
     }
   }, [tab, detail?.id])
 
   const loadUsage = async () => {
     if (!detail) return
+    const seq = ++usageSeqRef.current
+    const context = { skillKey, projectPath }
     setUsageLoading(true)
     try {
-      setUsage(await window.writ.usage.skill(detail.id, { force: true }))
+      const result = await window.writ.usage.skill(detail.id, { force: true })
+      if (seq !== usageSeqRef.current || !isCurrentContext(context)) return
+      setUsage(result)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (seq === usageSeqRef.current && isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setUsageLoading(false)
+      if (seq === usageSeqRef.current) setUsageLoading(false)
     }
   }
 
@@ -167,18 +242,31 @@ export function SkillDetailPanel({
   )
 
   const requestClose = () => {
-    if (!backLabel && dirty && !window.confirm('有未保存的修改，确定关闭吗？')) return
+    if (dirtyRef.current && !window.confirm('有未保存的修改，确定关闭吗？')) return
+    bypassGuardRef.current = true
     onClose()
+    window.setTimeout(() => {
+      bypassGuardRef.current = false
+    }, 0)
   }
 
   useEffect(() => {
-    if (!backLabel) return
     setNavigationGuard(() => {
-      if (!dirty) return true
+      if (bypassGuardRef.current || !dirtyRef.current) return true
       return window.confirm('有未保存的修改，确定离开吗？')
     })
     return () => setNavigationGuard(null)
-  }, [backLabel, dirty, setNavigationGuard])
+  }, [setNavigationGuard])
+
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false)
+    }
+  }, [onDirtyChange])
 
   useEffect(() => {
     if (!backLabel) return
@@ -193,7 +281,7 @@ export function SkillDetailPanel({
     window.addEventListener('keydown', listener)
     return () => window.removeEventListener('keydown', listener)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backLabel, dirty, onClose])
+  }, [backLabel, onClose])
 
   const backButton = backLabel ? (
     <Button variant="ghost" size="sm" onClick={requestClose}>
@@ -206,7 +294,7 @@ export function SkillDetailPanel({
   }
 
   const saveMeta = async () => {
-    if (!detail) return
+    if (!detail || !detail.editable) return
     setSaving(true)
     try {
       const updated = await window.writ.skills.updateMeta(
@@ -232,7 +320,7 @@ export function SkillDetailPanel({
   }
 
   const saveBody = async () => {
-    if (!detail) return
+    if (!detail || !detail.editable) return
     setSaving(true)
     try {
       const updated = await window.writ.skills.updateBody(skillKey, body, projectPath)
@@ -248,8 +336,10 @@ export function SkillDetailPanel({
   }
 
   const refreshFiles = async () => {
+    const context = { skillKey, projectPath }
     try {
       const next = await window.writ.skills.get(skillKey, projectPath)
+      if (!isCurrentContext(context)) return
       setDetail((current) =>
         current
           ? {
@@ -270,6 +360,7 @@ export function SkillDetailPanel({
   }
 
   const saveRaw = async () => {
+    if (!detail || !detail.editable) return
     setSaving(true)
     try {
       await window.writ.skills.updateRaw(skillKey, raw, projectPath)
@@ -286,30 +377,49 @@ export function SkillDetailPanel({
 
   const openFile = async (file: SkillFileInfo) => {
     if (fileDirty && !window.confirm('当前文件有未保存修改，切换会丢失，继续吗？')) return
+    const seq = ++fileSeqRef.current
+    const context = { skillKey, projectPath }
+    selectedFileRef.current = file
     setSelectedFile(file)
     setFileDirty(false)
+    setFileLoading(false)
     if (!file.isText) {
       setFileContent('')
+      setFileNewline('lf')
       return
     }
+    setFileContent('')
     setFileLoading(true)
     try {
       const result = await window.writ.skills.readFile(skillKey, file.path, projectPath)
+      if (
+        seq !== fileSeqRef.current ||
+        !isCurrentContext(context) ||
+        selectedFileRef.current?.path !== file.path
+      ) {
+        return
+      }
       setFileContent(result.content)
       setFileNewline(result.newline)
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (seq === fileSeqRef.current && isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setFileLoading(false)
+      if (seq === fileSeqRef.current) setFileLoading(false)
     }
   }
 
   const saveFile = async () => {
-    if (!selectedFile || !selectedFile.isText) return
+    if (!selectedFile || !selectedFile.isText || !detail?.editable) return
+    const target = selectedFile
+    const context = { skillKey, projectPath }
     setSaving(true)
     try {
-      await window.writ.skills.writeFile(skillKey, selectedFile.path, fileContent, projectPath)
-      setFileDirty(false)
+      await window.writ.skills.writeFile(skillKey, target.path, fileContent, projectPath)
+      if (isCurrentContext(context) && selectedFileRef.current?.path === target.path) {
+        setFileDirty(false)
+      }
       notify('文件已保存', 'success')
       await refreshFiles()
       onChanged?.()
@@ -321,6 +431,7 @@ export function SkillDetailPanel({
   }
 
   const createFile = async () => {
+    if (!detail?.editable) return
     const relative = newFilePath.trim().replaceAll('\\', '/')
     if (!relative) return
     try {
@@ -336,12 +447,20 @@ export function SkillDetailPanel({
   }
 
   const deleteFile = async () => {
-    if (!selectedFile) return
-    if (!window.confirm(`删除文件 ${selectedFile.path}？会移动到羽书回收站。`)) return
+    if (!selectedFile || !detail?.editable) return
+    const target = selectedFile
+    if (!window.confirm(`删除文件 ${target.path}？会移动到羽书回收站。`)) return
     try {
-      await window.writ.skills.deleteFile(skillKey, selectedFile.path, projectPath)
-      setSelectedFile(null)
-      setFileContent('')
+      await window.writ.skills.deleteFile(skillKey, target.path, projectPath)
+      if (selectedFileRef.current?.path === target.path) {
+        fileSeqRef.current += 1
+        selectedFileRef.current = null
+        setSelectedFile(null)
+        setFileContent('')
+        setFileNewline('lf')
+        setFileDirty(false)
+        setFileLoading(false)
+      }
       await refreshFiles()
       notify('文件已移入回收站', 'success')
       onChanged?.()
@@ -351,6 +470,7 @@ export function SkillDetailPanel({
   }
 
   const trashSkill = async () => {
+    if (!detail?.editable) return
     setDeleting(true)
     try {
       const result = await window.writ.skills.trash(skillKey, projectPath)
@@ -401,6 +521,18 @@ export function SkillDetailPanel({
     )
   }
 
+  const readOnly = !detail.editable
+  const hasRealPath = /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(detail.skillFilePath)
+  const runtimeSkill =
+    detail.scope === 'builtin' ||
+    detail.scope === 'mcp' ||
+    detail.scope === 'plugin' ||
+    detail.sourceKind === 'builtin' ||
+    detail.sourceKind === 'mcp' ||
+    detail.sourceKind === 'plugin' ||
+    detail.sourcePath === 'skill://' ||
+    !hasRealPath
+
   const tabs = [
     { id: 'prompt', label: '提示词', icon: <FileText /> },
     { id: 'code', label: '代码工具', icon: <Code2 />, badge: <span className="nav-count">{allCodeFiles.length}</span> },
@@ -421,7 +553,29 @@ export function SkillDetailPanel({
           {backButton ? <div className="mb-3">{backButton}</div> : null}
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="m-0 text-[20px] font-[760] tracking-[-0.03em]">{detail.name}</h2>
-            <Badge tone={scopeTone(detail.scope)}>{scopeLabel(detail.scope)}</Badge>
+            <Badge tone={detailScopeTone(detail.scope)}>{detailScopeLabel(detail.scope)}</Badge>
+            {readOnly ? <Badge tone="slate">只读</Badge> : null}
+            {detail.ownerLabel ? (
+              <Badge
+                tone="slate"
+                title={`归属：${detail.ownerLabel}${detail.ownerId ? `（${detail.ownerId}）` : ''}`}
+              >
+                {detail.ownerLabel}
+              </Badge>
+            ) : null}
+            {detail.provenanceConfidence && detail.provenanceConfidence !== 'exact' ? (
+              <Badge
+                tone={detail.provenanceConfidence === 'inferred' ? 'amber' : 'slate'}
+                title="来源归属置信度"
+              >
+                {detail.provenanceConfidence === 'inferred' ? '推断归属' : '归属未知'}
+              </Badge>
+            ) : null}
+            {detail.available === false ? (
+              <Badge tone="red">不可用</Badge>
+            ) : detail.stale ? (
+              <Badge tone="amber">缓存过期</Badge>
+            ) : null}
             {detail.flat ? <Badge tone="slate">单文件</Badge> : null}
             {detail.shadowed ? <Badge tone="red">被覆盖</Badge> : null}
             {!detail.registered ? <Badge tone="amber">未注册</Badge> : null}
@@ -435,26 +589,32 @@ export function SkillDetailPanel({
           <div className="mt-2 max-w-[900px] text-[12px] text-[var(--muted)]">{detail.description}</div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => window.writ.app.showItemInFolder(detail.skillFilePath)}
-          >
-            <FolderOpen /> 打开目录
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              void window.writ.app.copyText(detail.skillFilePath)
-              notify('路径已复制', 'success')
-            }}
-          >
-            <Clipboard /> 复制路径
-          </Button>
-          <Button variant="danger" size="sm" onClick={() => setTrashOpen(true)}>
-            <Trash2 /> 删除
-          </Button>
+          {hasRealPath ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => window.writ.app.showItemInFolder(detail.skillFilePath)}
+              >
+                <FolderOpen /> 打开目录
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  void window.writ.app.copyText(detail.skillFilePath)
+                  notify('路径已复制', 'success')
+                }}
+              >
+                <Clipboard /> 复制路径
+              </Button>
+            </>
+          ) : null}
+          {!readOnly ? (
+            <Button variant="danger" size="sm" onClick={() => setTrashOpen(true)}>
+              <Trash2 /> 删除
+            </Button>
+          ) : null}
           {backLabel ? null : (
             <IconButton label="关闭详情" onClick={requestClose}>
               <X />
@@ -465,13 +625,22 @@ export function SkillDetailPanel({
 
       <Tabs tabs={tabs} active={tab} onChange={(id) => setTab(id as DetailTab)} />
 
-      {detail.warnings.length ? (
-        <div className="px-5 pt-4">
-          <Callout tone="warning">
-            {detail.warnings.map((warning, index) => (
-              <div key={`${warning.code}-${warning.path ?? index}`}>{warning.message}</div>
-            ))}
-          </Callout>
+      {readOnly || detail.warnings.length ? (
+        <div className="px-5 pt-4 flex flex-col gap-3">
+          {readOnly ? (
+            <Callout tone="info">
+              {runtimeSkill
+                ? '该技能来自 OpenCode 运行时/MCP/插件，羽书只管理是否注入，不能编辑其内容。'
+                : '该技能来自只读来源，羽书只管理是否注入，不能编辑其内容。'}
+            </Callout>
+          ) : null}
+          {detail.warnings.length ? (
+            <Callout tone="warning">
+              {detail.warnings.map((warning, index) => (
+                <div key={`${warning.code}-${warning.path ?? index}`}>{warning.message}</div>
+              ))}
+            </Callout>
+          ) : null}
         </div>
       ) : null}
 
@@ -483,11 +652,36 @@ export function SkillDetailPanel({
                 <div className="panel-header">
                   <div>
                     <div className="panel-title">技能信息</div>
-                    <div className="panel-subtitle">frontmatter 字段</div>
+                    <div className="panel-subtitle">{readOnly ? '只读信息' : 'frontmatter 字段'}</div>
                   </div>
-                  {metaDirty ? <Badge tone="amber">未保存</Badge> : null}
+                  {metaDirty && !readOnly ? <Badge tone="amber">未保存</Badge> : null}
                 </div>
                 <div className="panel-body flex flex-col gap-3">
+                  {readOnly ? (
+                    <>
+                      <div>
+                        <div className="text-[11px] text-[var(--muted)]">技能标题</div>
+                        <div className="mt-1 text-[12px] font-semibold">{detail.name}</div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[var(--muted)]">description</div>
+                        <div className="mt-1 whitespace-pre-wrap text-[12px] text-[var(--text-soft)]">
+                          {detail.description || '（无 description）'}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Badge tone={detail.autoinvoke ? 'green' : 'amber'}>
+                          {detail.autoinvoke ? '自动展示给模型' : '不自动展示'}
+                        </Badge>
+                        {detail.registered ? (
+                          <Badge tone="cyan">已在 OpenCode 注册</Badge>
+                        ) : (
+                          <Badge tone="amber">未注册</Badge>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
                   <Field label="技能标题" hint="只改显示标题，目录和技能 ID 不变；建议用简短中文">
                     <input
                       className="input"
@@ -554,6 +748,8 @@ export function SkillDetailPanel({
                       <Save /> 保存元数据
                     </Button>
                   </div>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -564,11 +760,60 @@ export function SkillDetailPanel({
                     <div className="panel-subtitle">{detail.sourceLabel}</div>
                   </div>
                 </div>
-                <div className="panel-body text-[11px] text-[var(--muted)]">
-                  <div className="mono break-all">{shortPath(detail.skillFilePath)}</div>
-                  <div className="mt-2">
-                    {detail.fileCount} 个文件 · {formatBytes(detail.size)} · 更新于 {relativeTime(detail.mtime)}
+                <div className="panel-body flex flex-col gap-2 text-[11px] text-[var(--muted)]">
+                  <div className="mono break-all">
+                    {hasRealPath ? shortPath(detail.skillFilePath) : detail.sourcePath || 'OpenCode 运行时'}
                   </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <span className="badge" data-tone="slate" title="来源类型">
+                      来源：{sourceKindLabel(detail.sourceKind)}
+                    </span>
+                    {detail.ownerLabel ? (
+                      <span
+                        className="badge"
+                        data-tone="slate"
+                        title={detail.ownerId ? `归属 ID：${detail.ownerId}` : '归属'}
+                      >
+                        归属：{detail.ownerLabel}
+                      </span>
+                    ) : null}
+                    {detail.provenanceConfidence ? (
+                      <span
+                        className="badge"
+                        data-tone={
+                          detail.provenanceConfidence === 'exact'
+                            ? 'green'
+                            : detail.provenanceConfidence === 'inferred'
+                              ? 'amber'
+                              : 'slate'
+                        }
+                        title="归属推断置信度"
+                      >
+                        置信度：{provenanceLabel(detail.provenanceConfidence)}
+                      </span>
+                    ) : null}
+                    {detail.available === false ? (
+                      <span className="badge" data-tone="red" title="OpenCode 运行时当前未发现该技能">
+                        不可用
+                      </span>
+                    ) : detail.stale ? (
+                      <span className="badge" data-tone="amber" title="来自缓存，可能已过期">
+                        缓存过期
+                      </span>
+                    ) : detail.available ? (
+                      <span className="badge" data-tone="green">
+                        可用
+                      </span>
+                    ) : null}
+                  </div>
+                  {detail.lastSeenAt ? <div>最近发现：{relativeTime(detail.lastSeenAt)}</div> : null}
+                  {hasRealPath ? (
+                    <div>
+                      {detail.fileCount} 个文件 · {formatBytes(detail.size)} · 更新于 {relativeTime(detail.mtime)}
+                    </div>
+                  ) : (
+                    <div>运行时只读技能，没有独立文件目录</div>
+                  )}
                 </div>
               </div>
             </div>
@@ -576,38 +821,68 @@ export function SkillDetailPanel({
             <div className="flex min-w-0 flex-col gap-3">
               <div className="flex items-center gap-2">
                 <div className="panel-title">SKILL.md</div>
-                <Badge tone={promptMode === 'raw' ? 'violet' : 'cyan'}>{promptMode === 'raw' ? '原文' : '提示词'}</Badge>
-                {bodyDirty || rawDirty ? <Badge tone="amber">未保存</Badge> : null}
+                <Badge tone={readOnly ? 'slate' : promptMode === 'raw' ? 'violet' : 'cyan'}>
+                  {readOnly ? '只读' : promptMode === 'raw' ? '原文' : '提示词'}
+                </Badge>
+                {!readOnly && (bodyDirty || rawDirty) ? <Badge tone="amber">未保存</Badge> : null}
                 <span className="spacer" />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    if ((bodyDirty || rawDirty) && !window.confirm('切换模式会丢失未保存修改，继续吗？')) return
-                    setPromptMode(promptMode === 'raw' ? 'editor' : 'raw')
-                    setBodyDirty(false)
-                    setRawDirty(false)
-                    void load()
-                  }}
-                >
-                  {promptMode === 'raw' ? '提示词模式' : '原文模式'}
-                </Button>
-                {promptMode === 'editor' ? (
-                  <Button size="sm" variant="ghost" onClick={() => setPreview(!preview)}>
-                    {preview ? '编辑' : '预览'}
-                  </Button>
+                {!readOnly ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        if ((bodyDirty || rawDirty) && !window.confirm('切换模式会丢失未保存修改，继续吗？')) return
+                        setPromptMode(promptMode === 'raw' ? 'editor' : 'raw')
+                        setBodyDirty(false)
+                        setRawDirty(false)
+                        void load()
+                      }}
+                    >
+                      {promptMode === 'raw' ? '提示词模式' : '原文模式'}
+                    </Button>
+                    {promptMode === 'editor' ? (
+                      <Button size="sm" variant="ghost" onClick={() => setPreview(!preview)}>
+                        {preview ? '编辑' : '预览'}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      loading={saving}
+                      onClick={promptMode === 'raw' ? saveRaw : saveBody}
+                      disabled={promptMode === 'raw' ? !rawDirty : !bodyDirty}
+                    >
+                      <Save /> 保存
+                    </Button>
+                  </>
                 ) : null}
-                <Button
-                  size="sm"
-                  loading={saving}
-                  onClick={promptMode === 'raw' ? saveRaw : saveBody}
-                  disabled={promptMode === 'raw' ? !rawDirty : !bodyDirty}
-                >
-                  <Save /> 保存
-                </Button>
               </div>
 
-              {promptMode === 'raw' ? (
+              {readOnly ? (
+                <div className="code-shell">
+                  <div className="code-shell-header">
+                    <FileText size={13} /> 提示词正文（只读）
+                    <span className="spacer" />
+                    <span>Markdown · UTF-8</span>
+                  </div>
+                  {body.trim() ? (
+                    <CodeEditor
+                      value={body}
+                      language="markdown"
+                      height="520px"
+                      readOnly
+                      onChange={() => undefined}
+                    />
+                  ) : (
+                    <div className="p-4">
+                      <EmptyState
+                        title="没有提示词正文"
+                        description="该只读技能来自 OpenCode 运行时，未提供正文内容。"
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : promptMode === 'raw' ? (
                 <div className="code-shell">
                   <div className="code-shell-header">
                     <FileText size={13} /> SKILL.md（含 frontmatter）
@@ -626,7 +901,7 @@ export function SkillDetailPanel({
                 </div>
               ) : preview ? (
                 <div className="code-shell" style={{ minHeight: 420, maxHeight: 620, overflow: 'auto', padding: 16 }}>
-                  <MarkdownPreview content={body} />
+                  <MarkdownPreview content={body} basePath={directoryOf(detail.skillFilePath)} />
                 </div>
               ) : (
                 <div className="code-shell">
@@ -655,9 +930,11 @@ export function SkillDetailPanel({
             <div>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="panel-title">代码工具</div>
-                <Button size="sm" variant="ghost" onClick={() => setNewFileOpen(true)}>
-                  <FilePlus2 /> 新建
-                </Button>
+                {!readOnly ? (
+                  <Button size="sm" variant="ghost" onClick={() => setNewFileOpen(true)}>
+                    <FilePlus2 /> 新建
+                  </Button>
+                ) : null}
               </div>
               <div className="file-list">
                 {codeFiles.length ? (
@@ -682,9 +959,11 @@ export function SkillDetailPanel({
                   <Button size="sm" variant="ghost" onClick={() => void openFile(selectedFile)}>
                     重新读取
                   </Button>
-                  <Button size="sm" variant="danger" onClick={() => void deleteFile()}>
-                    <Trash2 /> 删除
-                  </Button>
+                  {!readOnly ? (
+                    <Button size="sm" variant="danger" onClick={() => void deleteFile()}>
+                      <Trash2 /> 删除
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -696,16 +975,18 @@ export function SkillDetailPanel({
                     <div className="mono min-w-0 truncate text-[11px] text-[var(--muted)]">{selectedFile.path}</div>
                     <Badge tone="slate">{formatBytes(selectedFile.size)}</Badge>
                     <Badge tone="slate">{fileNewline === 'crlf' ? 'CRLF' : 'LF'}</Badge>
-                    {fileDirty ? <Badge tone="amber">未保存</Badge> : null}
+                    {fileDirty && !readOnly ? <Badge tone="amber">未保存</Badge> : null}
                     <span className="spacer" />
-                    <Button
-                      size="sm"
-                      onClick={() => void saveFile()}
-                      loading={saving}
-                      disabled={!fileDirty || !selectedFile.isText}
-                    >
-                      <Save /> 保存文件
-                    </Button>
+                    {!readOnly ? (
+                      <Button
+                        size="sm"
+                        onClick={() => void saveFile()}
+                        loading={saving}
+                        disabled={!fileDirty || !selectedFile.isText || fileLoading}
+                      >
+                        <Save /> 保存文件
+                      </Button>
+                    ) : null}
                   </div>
                   {selectedFile.isText ? (
                     <div className="code-shell">
@@ -713,7 +994,9 @@ export function SkillDetailPanel({
                         value={fileContent}
                         language={languageOf(selectedFile)}
                         height="470px"
+                        readOnly={fileLoading || readOnly}
                         onChange={(value) => {
+                          if (readOnly) return
                           setFileContent(value)
                           setFileDirty(true)
                         }}
@@ -775,8 +1058,8 @@ export function SkillDetailPanel({
                 <div className="mb-2 flex items-center gap-2">
                   <div className="mono text-[11px] text-[var(--muted)]">{selectedFile.path}</div>
                   <span className="spacer" />
-                  {selectedFile.isText ? (
-                    <Button size="sm" onClick={() => void saveFile()} disabled={!fileDirty}>
+                  {selectedFile.isText && !readOnly ? (
+                    <Button size="sm" onClick={() => void saveFile()} disabled={!fileDirty || fileLoading}>
                       <Save /> 保存
                     </Button>
                   ) : null}
@@ -787,7 +1070,9 @@ export function SkillDetailPanel({
                       value={fileContent}
                       language={languageOf(selectedFile)}
                       height="420px"
+                      readOnly={fileLoading || readOnly}
                       onChange={(value) => {
+                        if (readOnly) return
                         setFileContent(value)
                         setFileDirty(true)
                       }}
@@ -844,8 +1129,45 @@ export function SkillDetailPanel({
                   <div className="mt-1">{detail.sourceLabel}</div>
                 </div>
                 <div>
+                  <div className="text-[var(--muted)]">来源类型</div>
+                  <div className="mt-1">{sourceKindLabel(detail.sourceKind)}</div>
+                </div>
+                <div>
+                  <div className="text-[var(--muted)]">归属</div>
+                  <div className="mt-1">
+                    {detail.ownerLabel ?? '—'}
+                    {detail.ownerId ? (
+                      <span className="mono block text-[10px] text-[var(--muted-2)]">{detail.ownerId}</span>
+                    ) : null}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--muted)]">归属置信度</div>
+                  <div className="mt-1">{provenanceLabel(detail.provenanceConfidence)}</div>
+                </div>
+                <div>
+                  <div className="text-[var(--muted)]">可用状态</div>
+                  <div className="mt-1">
+                    {detail.available === false
+                      ? '不可用（缓存）'
+                      : detail.stale
+                        ? '缓存过期'
+                        : detail.available === true
+                          ? '可用'
+                          : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--muted)]">最近发现</div>
+                  <div className="mt-1">{detail.lastSeenAt ? relativeTime(detail.lastSeenAt) : '—'}</div>
+                </div>
+                <div>
                   <div className="text-[var(--muted)]">技能 ID</div>
                   <div className="mono mt-1">{detail.id}</div>
+                </div>
+                <div>
+                  <div className="text-[var(--muted)]">自动展示</div>
+                  <div className="mt-1">{detail.autoinvoke ? '是' : '否'}</div>
                 </div>
                 <div>
                   <div className="text-[var(--muted)]">激活项目</div>
@@ -853,13 +1175,11 @@ export function SkillDetailPanel({
                     {detail.activeInProjectIds?.length ? `${detail.activeInProjectIds.length} 个` : '未激活'}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[var(--muted)]">自动展示</div>
-                  <div className="mt-1">{detail.autoinvoke ? '是' : '否'}</div>
-                </div>
                 <div className="col-span-2 md:col-span-4">
-                  <div className="text-[var(--muted)]">绝对路径</div>
-                  <div className="mono mt-1 break-all text-[11px]">{detail.skillFilePath}</div>
+                  <div className="text-[var(--muted)]">{hasRealPath ? '绝对路径' : '来源路径'}</div>
+                  <div className="mono mt-1 break-all text-[11px]">
+                    {hasRealPath ? detail.skillFilePath : detail.sourcePath || detail.skillFilePath}
+                  </div>
                 </div>
               </div>
             </div>
@@ -895,8 +1215,13 @@ export function SkillDetailPanel({
                   <Stat label="最近调用" value={relativeTime(usage.skill.lastUsedAt)} small />
                 </div>
 
-                {usage.skill.scope === 'builtin' ? (
-                  <Callout tone="info">内置技能没有独立文件目录，只统计调用次数。</Callout>
+                {usage.skill.scope === 'builtin' ||
+                usage.skill.scope === 'mcp' ||
+                usage.skill.scope === 'plugin' ? (
+                  <Callout tone="info">
+                    {usage.skill.scope === 'builtin' ? '内置技能' : usage.skill.scope === 'mcp' ? 'MCP 技能' : '插件技能'}
+                    没有独立文件目录，只统计调用次数。
+                  </Callout>
                 ) : null}
 
                 <div className="panel">

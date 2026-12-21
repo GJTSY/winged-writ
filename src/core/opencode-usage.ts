@@ -48,6 +48,13 @@ export interface RawActivation {
   projectId?: string
 }
 
+export interface ResolvedFileTouch {
+  skillId: string
+  filePath: string
+  kind: 'file' | 'directory'
+  approximate?: boolean
+}
+
 export interface RawFileTouch {
   key: string
   timestamp: number
@@ -57,6 +64,8 @@ export interface RawFileTouch {
   workdir?: string
   command?: string
   projectId?: string
+  /** 本地索引写入前已在扫描阶段解析好的派生结果，不依赖原始命令行。 */
+  resolved?: ResolvedFileTouch[]
 }
 
 export interface RawUsageData {
@@ -94,13 +103,6 @@ interface UsageFailure {
 }
 
 type RawResult = { available: true; data: RawUsageData } | UsageFailure
-
-interface ResolvedFileTouch {
-  skillId: string
-  filePath: string
-  kind: 'file' | 'directory'
-  approximate?: boolean
-}
 
 const CACHE_TTL = 30_000
 const FILE_TOOLS = new Set<UsageFileTool>(['read', 'edit', 'write', 'grep', 'glob', 'shell'])
@@ -267,6 +269,48 @@ function tableNames(db: DatabaseSync): Set<string> {
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
     .all() as Array<Record<string, unknown>>
   return new Set(rows.map((row) => String(row.name)))
+}
+
+function tableColumns(db: DatabaseSync, table: string): Set<string> {
+  try {
+    const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<Record<string, unknown>>
+    return new Set(rows.map((row) => String(row.name)))
+  } catch {
+    return new Set()
+  }
+}
+
+/** 检查 OpenCode 会话库是否具备当前版本所需的最小表/列；返回 null 表示兼容。 */
+export function validateOpencodeSchema(db: DatabaseSync, tables = tableNames(db)): string | null {
+  if (!tables.has('session') && !tables.has('session_v2')) {
+    return 'OpenCode 数据库缺少 session 表，当前版本可能不支持用量统计'
+  }
+  const sessionTable = tables.has('session_v2') ? 'session_v2' : 'session'
+  const sessionCols = tableColumns(db, sessionTable)
+  if (!sessionCols.has('id') || !sessionCols.has('directory')) {
+    return `OpenCode 数据库 ${sessionTable} 表缺少必需列（id/directory），当前版本可能不支持用量统计`
+  }
+  if (!tables.has('session_part') && !tables.has('part')) {
+    return 'OpenCode 数据库缺少会话内容表（session_part/part），当前版本可能不支持用量统计'
+  }
+  if (tables.has('session_part')) {
+    const cols = tableColumns(db, 'session_part')
+    if (!cols.has('session_id') || !cols.has('type') || !cols.has('time_created') || !cols.has('data')) {
+      return 'OpenCode 数据库 session_part 表缺少必需列，当前版本可能不支持用量统计'
+    }
+  } else {
+    const cols = tableColumns(db, 'part')
+    if (!cols.has('session_id') || !cols.has('time_created') || !cols.has('data')) {
+      return 'OpenCode 数据库 part 表缺少必需列，当前版本可能不支持用量统计'
+    }
+  }
+  if (tables.has('session_message')) {
+    const cols = tableColumns(db, 'session_message')
+    if (!cols.has('session_id') || !cols.has('type') || !cols.has('time_created') || !cols.has('data')) {
+      return 'OpenCode 数据库 session_message 表缺少必需列，当前版本可能不支持用量统计'
+    }
+  }
+  return null
 }
 
 function addActivation(map: Map<string, RawActivation>, item: RawActivation): void {
@@ -591,20 +635,12 @@ async function readRawUsage(query: UsageQuery): Promise<RawResult> {
   try {
     db = await openDatabase(dbInfo.path)
     const tables = tableNames(db)
-    if (!tables.has('session') && !tables.has('session_v2')) {
+    const schemaError = validateOpencodeSchema(db, tables)
+    if (schemaError) {
       return {
         available: false,
         reason: 'unsupported',
-        message: 'OpenCode 数据库缺少 session 表，当前版本可能不支持用量统计',
-        dbPath: dbInfo.path,
-        warnings: []
-      }
-    }
-    if (!tables.has('session_part') && !tables.has('part')) {
-      return {
-        available: false,
-        reason: 'unsupported',
-        message: 'OpenCode 数据库缺少会话内容表，当前版本可能不支持用量统计',
+        message: schemaError,
         dbPath: dbInfo.path,
         warnings: []
       }
@@ -968,7 +1004,8 @@ function aggregate(
     if (touch.timestamp < cutoff) continue
     const projectId = projectFor(touch.sessionId, touch.projectId)
     if (query.projectId && projectId !== query.projectId) continue
-    for (const resolved of resolveFileTouch(touch, raw, index)) {
+    const resolvedTouches = touch.resolved?.length ? touch.resolved : resolveFileTouch(touch, raw, index)
+    for (const resolved of resolvedTouches) {
       if (query.skillId && resolved.skillId !== query.skillId) continue
       const item = ensure(resolved.skillId)
       item.fileTouches += 1

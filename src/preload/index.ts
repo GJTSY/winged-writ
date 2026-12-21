@@ -1,6 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type IpcError, type IpcResult, type SettingsUpdateOptions, type WritApi } from '../shared/ipc.js'
+import {
+  IPC,
+  type ChooseDirectoryOptions,
+  type IpcError,
+  type IpcResult,
+  type SettingsUpdateOptions,
+  type WritApi
+} from '../shared/ipc.js'
 import type { AppearanceConfig } from '../shared/appearance.js'
+import type { ProjectDiskUsage, ResourceWatchState } from '../shared/resources.js'
 import type {
   AppBootstrap,
   AppConfig,
@@ -9,12 +17,24 @@ import type {
   CreateSkillResult,
   DatabaseInfo,
   DiagnosticsInfo,
+  DirectoryInspection,
   ImportProjectInput,
+  InjectionStatus,
   IntroValidationResult,
   OpencodeStatus,
   Project,
+  ProjectCleanupPreview,
+  ProjectCleanupResult,
   ProjectIntro,
+  ProjectLeftover,
+  ProjectMoveInput,
+  ProjectMovePreview,
+  ProjectMoveResult,
+  ProjectOperationRecord,
   ProjectOverview,
+  ProjectRelocateInput,
+  ProjectRelocatePreview,
+  ProjectRelocateResult,
   ProjectSummary,
   SetActiveSkillsInput,
   SkillBackupCreateInput,
@@ -71,7 +91,9 @@ const api: WritApi = {
     bootstrap: () => invoke<AppBootstrap>(IPC.appBootstrap),
     initialAppearance: readInitialAppearance(),
     diagnostics: () => invoke<DiagnosticsInfo>(IPC.appDiagnostics),
-    chooseDirectory: () => invoke<string | null>(IPC.appChooseDirectory),
+    chooseDirectory: (options?: ChooseDirectoryOptions) =>
+      invoke<string | null>(IPC.appChooseDirectory, options),
+    checkDirectory: (input: string) => invoke<DirectoryInspection>(IPC.appCheckDirectory, input),
     openDataDir: () => invoke<void>(IPC.appOpenDataDir),
     openExternal: (url: string) => invoke<void>(IPC.appOpenExternal, url),
     showItemInFolder: (target: string) => invoke<void>(IPC.appShowItemInFolder, target),
@@ -99,6 +121,7 @@ const api: WritApi = {
   },
   projects: {
     list: () => invoke<ProjectSummary[]>(IPC.projectsList),
+    summary: (idOrPath: string) => invoke<ProjectSummary | null>(IPC.projectsSummary, idOrPath),
     get: (idOrPath: string) => invoke<Project>(IPC.projectsGet, idOrPath),
     overview: (idOrPath: string) => invoke<ProjectOverview>(IPC.projectsOverview, idOrPath),
     create: (input: CreateProjectInput) => invoke<Project>(IPC.projectsCreate, input),
@@ -106,6 +129,25 @@ const api: WritApi = {
     update: (idOrPath: string, patch) => invoke<Project>(IPC.projectsUpdate, idOrPath, patch),
     remove: (idOrPath: string, deleteMetadata?: boolean) =>
       invoke(IPC.projectsRemove, idOrPath, deleteMetadata),
+    previewMove: (input: ProjectMoveInput) =>
+      invoke<ProjectMovePreview>(IPC.projectsPreviewMove, input),
+    move: (input: ProjectMoveInput, options?: { sync?: boolean }) =>
+      invoke<ProjectMoveResult>(IPC.projectsMove, input, options),
+    previewRelocate: (input: ProjectRelocateInput) =>
+      invoke<ProjectRelocatePreview>(IPC.projectsPreviewRelocate, input),
+    relocate: (input: ProjectRelocateInput, options?: { sync?: boolean }) =>
+      invoke<ProjectRelocateResult>(IPC.projectsRelocate, input, options),
+    previewCleanup: (idOrPath: string) =>
+      invoke<ProjectCleanupPreview>(IPC.projectsPreviewCleanup, idOrPath),
+    clean: (idOrPath: string) => invoke<ProjectCleanupResult>(IPC.projectsClean, idOrPath),
+    operations: () => invoke<ProjectOperationRecord[]>(IPC.projectsOperations),
+    recoverOperations: () =>
+      invoke<Array<{ opId: string; ok: boolean; message?: string; error?: string }>>(
+        IPC.projectsRecoverOperations
+      ),
+    leftovers: () => invoke<ProjectLeftover[]>(IPC.projectsLeftovers),
+    deleteLeftover: (id: string, confirm: boolean) =>
+      invoke<{ removed: boolean; alreadyMissing?: boolean }>(IPC.projectsDeleteLeftover, id, confirm),
     touch: (idOrPath: string) => invoke<void>(IPC.projectsTouch, idOrPath),
     preset: (idOrPath: string) => invoke<Project>(IPC.projectsPreset, idOrPath),
     introGet: (idOrPath: string) => invoke(IPC.projectsIntroGet, idOrPath),
@@ -139,6 +181,14 @@ const api: WritApi = {
     cleanupBackups: () => invoke<{ removed: number }>(IPC.settingsCleanupBackups),
     apiInfo: () => invoke<{ port?: number; url?: string }>(IPC.settingsApiInfo)
   },
+  injection: {
+    status: () => invoke<InjectionStatus>(IPC.injectionStatus),
+    repair: () => invoke<InjectionStatus>(IPC.injectionRepair),
+    restartOpencode: () => invoke<InjectionStatus>(IPC.injectionRestartOpencode, true),
+    removePlugin: () => invoke<InjectionStatus>(IPC.injectionRemovePlugin),
+    setDefaults: (ids: string[]) => invoke<AppConfig>(IPC.injectionSetDefaults, ids),
+    setEnabled: (enabled: boolean) => invoke<AppConfig>(IPC.injectionSetEnabled, enabled)
+  },
   usage: {
     overview: (query?: UsageQuery) => invoke<UsageOverview>(IPC.usageOverview, query),
     skill: (skillId: string, query?: UsageQuery) =>
@@ -162,14 +212,23 @@ const api: WritApi = {
     getSkillBackup: (id: string) => invoke<SkillBackupSummary | null>(IPC.skillBackupGet, id),
     importSkillBackup: (input: SkillBackupImportInput) =>
       invoke<SkillBackupSummary>(IPC.skillBackupImport, input),
-    exportSkillBackup: (id: string, targetPath: string) =>
-      invoke<string>(IPC.skillBackupExport, id, targetPath),
+    exportSkillBackup: (id: string, targetPath: string, options?: { overwrite?: boolean }) =>
+      invoke<string>(IPC.skillBackupExport, id, targetPath, options),
     deleteSkillBackup: (id: string) => invoke<void>(IPC.skillBackupDelete, id),
     restoreSkillBackup: (input: SkillBackupRestoreInput) =>
       invoke<SkillBackupRestoreResult>(IPC.skillBackupRestore, input),
     chooseBackupFile: () => invoke<string | null>(IPC.dataChooseBackupFile),
     chooseExportPath: (defaultName?: string) =>
       invoke<string | null>(IPC.dataChooseExportPath, defaultName)
+  },
+  resources: {
+    watch: () => invoke<ResourceWatchState>(IPC.resourcesWatch),
+    unwatch: () => invoke<void>(IPC.resourcesUnwatch),
+    setPaused: (paused: boolean) => invoke<ResourceWatchState>(IPC.resourcesSetPaused, paused),
+    refresh: () => invoke<void>(IPC.resourcesRefresh),
+    measureDisk: (projectId: string) =>
+      invoke<ProjectDiskUsage>(IPC.resourcesMeasureDisk, projectId),
+    cancelDisk: (projectId?: string) => invoke<void>(IPC.resourcesCancelDisk, projectId)
   },
   events: {
     onSkillsChanged: (callback: () => void) => subscribe(IPC.eventSkillsChanged, callback),
@@ -178,7 +237,8 @@ const api: WritApi = {
     onNavigateBack: (callback: () => void) => subscribe(IPC.eventNavigateBack, callback),
     onNavigateForward: (callback: () => void) => subscribe(IPC.eventNavigateForward, callback),
     onUsageChanged: (callback: () => void) => subscribe(IPC.eventUsageChanged, callback),
-    onUsageProgress: (callback) => subscribePayload(IPC.eventUsageProgress, callback)
+    onUsageProgress: (callback) => subscribePayload(IPC.eventUsageProgress, callback),
+    onResourceState: (callback) => subscribePayload(IPC.eventResourceState, callback)
   }
 }
 

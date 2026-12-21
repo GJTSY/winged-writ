@@ -46,36 +46,38 @@ function skill(id: string, scope: SkillSummary['scope'] = 'global'): SkillSummar
 describe('activation plan', () => {
   const skills = [skill('alpha'), skill('beta'), skill('opencode', 'builtin'), skill('report', 'builtin')]
 
-  it('explicitly denies inactive file skills and leaves builtins alone', () => {
+  it('uses unified injection mode and never emits deny policies', () => {
     const plan = computeActivationPlan(
       project({ activeSkillIds: ['alpha'] }),
       skills,
       'D:/tmp/test-project/.opencode/opencode.json'
     )
-    expect(plan.mode).toBe('explicit')
-    expect(plan.inactiveSkillIds).toEqual(['beta'])
-    expect(plan.policies).toEqual([{ action: 'skill.use', resource: 'beta', effect: 'deny' }])
+    expect(plan.mode).toBe('injection')
+    expect(plan.activeSkillIds).toEqual(['alpha'])
+    expect(plan.inactiveSkillIds).toEqual(['beta', 'opencode', 'report'])
+    expect(plan.policies).toEqual([])
+    expect(plan.builtinSkillIds).toEqual(['opencode', 'report'])
   })
 
-  it('denies builtins when includeBuiltins is false', () => {
+  it('treats builtins as ordinary injectable skills', () => {
     const plan = computeActivationPlan(
-      project({ activeSkillIds: [], includeBuiltins: false }),
+      project({ activeSkillIds: ['opencode'] }),
       skills,
       'D:/tmp/test-project/.opencode/opencode.json'
     )
-    expect(plan.inactiveSkillIds).toEqual(['alpha', 'beta', 'opencode', 'report'])
+    expect(plan.activeSkillIds).toEqual(['opencode'])
+    expect(plan.inactiveSkillIds).toEqual(['alpha', 'beta', 'report'])
+    expect(plan.policies).toEqual([])
   })
 
-  it('builds strict deny-all then allow-active policies', () => {
+  it('ignores legacy strictSkills and keeps injection mode', () => {
     const plan = computeActivationPlan(
       project({ activeSkillIds: ['alpha'], strictSkills: true }),
       skills,
       'D:/tmp/test-project/.opencode/opencode.json'
     )
-    expect(plan.mode).toBe('strict')
-    expect(plan.policies[0]).toEqual({ action: 'skill.use', resource: '*', effect: 'deny' })
-    expect(plan.policies).toContainEqual({ action: 'skill.use', resource: 'alpha', effect: 'allow' })
-    expect(plan.policies).toContainEqual({ action: 'skill.use', resource: 'opencode', effect: 'allow' })
+    expect(plan.mode).toBe('injection')
+    expect(plan.policies).toEqual([])
   })
 })
 
@@ -117,5 +119,38 @@ describe('config merge', () => {
     expect(result.text).toContain('"policies"')
     expect(result.text).toContain('"instructions"')
     expect(() => JSON.parse(result.text)).not.toThrow()
+  })
+
+  it('preserves comments inside policy and instruction arrays', () => {
+    const before = `{
+  "policies": [
+    // user policy comment
+    {
+      /* user policy field */
+      "action": "skill.use",
+      "resource": "user",
+      "effect": "deny"
+    },
+    // managed policy comment
+    { "action": "skill.use", "resource": "old", "effect": "deny" }
+  ],
+  "instructions": [
+    // keep oc comment
+    "AGENTS.md",
+    ".writ/PROJECT.md"
+  ]
+}
+`
+    const userPolicy: ActivationPolicyStatement = { action: 'skill.use', resource: 'user', effect: 'deny' }
+    const result = mergeConfigText(before, [oldPolicy], ['.writ/PROJECT.md'], [newPolicy], ['.writ/PROJECT.md'], true)
+    expect(result.text).toContain('// user policy comment')
+    expect(result.text).toContain('/* user policy field */')
+    expect(result.text).toContain('// keep oc comment')
+    expect(result.text).toContain('"resource": "new"')
+    expect(result.text).not.toContain('"resource": "old"')
+    expect(result.policies).toContainEqual(userPolicy)
+    const errors: unknown[] = []
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    expect(errors).toEqual([])
   })
 })

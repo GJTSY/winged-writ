@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import type {
   CreateSkillInput,
   CreateSkillResult,
@@ -5,9 +7,11 @@ import type {
   SkillWarning
 } from '../shared/types.js'
 import { syncProjectConfig } from './activation.js'
-import { getProject, updateProject } from './projects.js'
+import { getProject, readProjectSidecar, updateProject, writeProjectSidecar } from './projects.js'
+import { isPathWithinCanonicalRoot } from './path-identity.js'
+import { withProjectLock } from './project-lock.js'
 import { getSkillDetail } from './scanner.js'
-import { lintSkillContent } from './skill-lint.js'
+import { lintSkillContent, lintSkillDraftFile } from './skill-lint.js'
 import { createSkill } from './skills.js'
 
 function warningForProject(error: unknown): SkillWarning {
@@ -25,14 +29,9 @@ function warningForProject(error: unknown): SkillWarning {
  */
 export async function createSkillWithActivation(input: CreateSkillInput): Promise<CreateSkillResult> {
   const created = await createSkill(input)
-  if (input.scope !== 'project' || input.activate === false) {
-    return {
-      ...created,
-      active: false,
-      activation: input.scope === 'project' ? 'inactive' : 'not-applicable'
-    }
+  if (input.scope !== 'project') {
+    return { ...created, active: false, activation: 'not-applicable' }
   }
-
   if (!input.projectPath) {
     return {
       ...created,
@@ -43,10 +42,11 @@ export async function createSkillWithActivation(input: CreateSkillInput): Promis
     }
   }
 
+  const shouldActivate = input.activate !== false
   try {
-    const project = await getProject(input.projectPath)
-    if (!project) {
-      const message = '项目未导入羽书，无法自动激活'
+    const initial = await getProject(input.projectPath)
+    if (!initial) {
+      const message = '项目未导入羽书，无法同步技能策略'
       return {
         ...created,
         active: false,
@@ -55,25 +55,44 @@ export async function createSkillWithActivation(input: CreateSkillInput): Promis
         warnings: [...created.warnings, warningForProject(message)]
       }
     }
-
-    const activeSkillIds = [...new Set([...project.activeSkillIds, created.id])]
-    const next = await updateProject(project.id, { activeSkillIds })
-    if (!next.syncEnabled) {
-      return { ...created, active: true, activation: 'sync-disabled' }
-    }
-
-    try {
-      await syncProjectConfig(next)
-      return { ...created, active: true, activation: 'active' }
-    } catch (error) {
-      return {
-        ...created,
-        active: true,
-        activation: 'error',
-        activationError: error instanceof Error ? error.message : String(error),
-        warnings: [...created.warnings, warningForProject(error)]
+    return await withProjectLock(initial.id, async () => {
+      const project = (await getProject(initial.id)) ?? initial
+      const next = shouldActivate
+        ? await updateProject(project.id, {
+            activeSkillIds: [...new Set([...project.activeSkillIds, created.id])]
+          })
+        : project
+      if (!next.syncEnabled) {
+        return {
+          ...created,
+          active: shouldActivate,
+          activation: shouldActivate ? 'sync-disabled' : 'inactive'
+        }
       }
-    }
+      try {
+        await syncProjectConfig(next)
+        return {
+          ...created,
+          active: shouldActivate,
+          activation: shouldActivate ? 'active' : 'inactive'
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const sidecar = await readProjectSidecar(next.path).catch(() => ({}))
+        await writeProjectSidecar(next.path, {
+          ...sidecar,
+          state: 'error',
+          message: `技能已创建，但同步 OpenCode 配置失败：${message}`
+        }).catch(() => undefined)
+        return {
+          ...created,
+          active: shouldActivate,
+          activation: 'error',
+          activationError: message,
+          warnings: [...created.warnings, warningForProject(error)]
+        }
+      }
+    })
   } catch (error) {
     return {
       ...created,
@@ -103,9 +122,32 @@ export async function validateSkill(
     files: skill.files.map((file) => file.path),
     autoinvoke: skill.autoinvoke
   })
+  const attachmentIssues: SkillWarning[] = []
+  if (!skill.flat) {
+    const root = path.dirname(skill.skillFilePath)
+    let totalBytes = 0
+    let checkedFiles = 0
+    for (const file of skill.files) {
+      if (file.kind === 'prompt' || !file.isText) continue
+      if (checkedFiles >= 60 || totalBytes >= 2 * 1024 * 1024) break
+      if (file.size > 512 * 1024) continue
+      const target = path.resolve(root, ...file.path.split('/'))
+      try {
+        if (!(await isPathWithinCanonicalRoot(root, target))) continue
+        const stat = await fs.lstat(target)
+        if (!stat.isFile() || stat.isSymbolicLink()) continue
+        const content = await fs.readFile(target, 'utf8')
+        totalBytes += content.length
+        checkedFiles += 1
+        attachmentIssues.push(...lintSkillDraftFile(file.path, content))
+      } catch {
+        // 附件读取失败由详情/编辑路径单独提示，不阻止 validate 输出其他结果。
+      }
+    }
+  }
   const issues: SkillWarning[] = [
     ...new Map(
-      [...skill.warnings, ...lintIssues].map((warning) => [
+      [...skill.warnings, ...lintIssues, ...attachmentIssues].map((warning) => [
         `${warning.code}|${warning.path ?? ''}|${warning.message}`,
         {
           ...warning,

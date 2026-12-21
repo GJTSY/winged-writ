@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
@@ -9,7 +9,8 @@ import {
   FolderKanban,
   Info,
   Link2,
-  Lock,
+  Plug,
+  Puzzle,
   Sparkles
 } from 'lucide-react'
 import type { SkillSummary } from '../../../shared/types'
@@ -17,21 +18,49 @@ import type { CardDirection } from '../lib/card-nav'
 import { formatBytes, relativeTime, scopeLabel, scopeTone, truncate } from '../lib/format'
 import { Badge, IconButton } from './ui'
 
+function cardScopeLabel(scope: string): string {
+  if (scope === 'mcp') return 'MCP'
+  if (scope === 'plugin') return '插件'
+  return scopeLabel(scope)
+}
+
+function cardScopeTone(scope: string): 'cyan' | 'violet' | 'green' | 'amber' | 'slate' {
+  if (scope === 'mcp') return 'cyan'
+  if (scope === 'plugin') return 'violet'
+  return scopeTone(scope)
+}
+
+function sourceKindLabel(kind?: SkillSummary['sourceKind']): string {
+  if (kind === 'file') return '文件源'
+  if (kind === 'builtin') return '内置运行时'
+  if (kind === 'mcp') return 'MCP 运行时'
+  if (kind === 'plugin') return '插件运行时'
+  return ''
+}
+
+function provenanceName(confidence: NonNullable<SkillSummary['provenanceConfidence']>): string {
+  if (confidence === 'exact') return '精确'
+  if (confidence === 'inferred') return '推断'
+  return '未知'
+}
+
 function ScopeIcon({ scope }: { scope: string }): ReactNode {
   if (scope === 'builtin') return <Sparkles />
   if (scope === 'project') return <FolderKanban />
   if (scope === 'compat') return <Link2 />
   if (scope === 'custom') return <Cable />
+  if (scope === 'mcp') return <Plug />
+  if (scope === 'plugin') return <Puzzle />
   return <Boxes />
 }
 
-export function SkillCard({
+function SkillCardComponent({
   skill,
   mode,
   active = false,
   selected = false,
-  builtinLocked = false,
   usageCount = 0,
+  layoutAnimation = true,
   onSelect,
   onOpen,
   onToggle,
@@ -42,28 +71,40 @@ export function SkillCard({
   mode: 'library' | 'activation'
   active?: boolean
   selected?: boolean
-  builtinLocked?: boolean
   usageCount?: number
-  onSelect?: () => void
-  onOpen?: () => void
-  onToggle?: () => void
-  onShowDetail?: () => void
-  onMove?: (direction: CardDirection) => void
+  layoutAnimation?: boolean
+  onSelect?: (skill: SkillSummary) => void
+  onOpen?: (skill: SkillSummary) => void
+  onToggle?: (skill: SkillSummary) => void
+  onShowDetail?: (skill: SkillSummary) => void
+  onMove?: (skill: SkillSummary, direction: CardDirection) => void
 }): ReactNode {
   const primaryAction = () => {
-    if (mode === 'library') onOpen?.()
-    else if (!builtinLocked) onToggle?.()
+    if (mode === 'library') onOpen?.(skill)
+    else onToggle?.(skill)
   }
 
-  const hint = builtinLocked
-    ? '内置技能由项目设置中的统一开关控制'
-    : mode === 'library'
-      ? '单击选中，双击进入详情'
-      : '单击选中，双击激活/取消'
+  const hint =
+    mode === 'library' ? '单击选中，双击进入详情' : '单击选中，双击加入/移出注入集合'
+
+  const iconStyle =
+    skill.scope === 'plugin'
+      ? {
+          color: 'var(--violet)',
+          background: 'var(--violet-soft)',
+          borderColor: 'rgb(var(--secondary-rgb) / 0.16)'
+        }
+      : skill.scope === 'mcp'
+        ? {
+            color: 'var(--accent-strong)',
+            background: 'var(--accent-soft)',
+            borderColor: 'rgb(var(--accent-rgb) / 0.16)'
+          }
+        : undefined
 
   return (
     <motion.div
-      layout="position"
+      layout={layoutAnimation ? 'position' : false}
       data-active={active}
       data-selected={selected}
       data-shadowed={skill.shadowed}
@@ -72,7 +113,7 @@ export function SkillCard({
       tabIndex={0}
       aria-pressed={mode === 'activation' ? active : undefined}
       title={hint}
-      onClick={() => onSelect?.()}
+      onClick={() => onSelect?.(skill)}
       onDoubleClick={(event) => {
         event.preventDefault()
         primaryAction()
@@ -85,7 +126,7 @@ export function SkillCard({
         }
         if (event.key === ' ') {
           event.preventDefault()
-          onSelect?.()
+          onSelect?.(skill)
           if (mode === 'activation') primaryAction()
           return
         }
@@ -93,15 +134,15 @@ export function SkillCard({
           event.preventDefault()
           const direction = event.key.slice(5).toLowerCase()
           if (direction === 'left' || direction === 'right' || direction === 'up' || direction === 'down') {
-            onMove(direction)
+            onMove(skill, direction)
           }
         }
       }}
-      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+      transition={layoutAnimation ? { type: 'spring', stiffness: 420, damping: 34 } : undefined}
       whileHover={{ y: -2 }}
     >
       <div className="skill-card-top">
-        <div className="skill-icon" data-scope={skill.scope}>
+        <div className="skill-icon" data-scope={skill.scope} style={iconStyle}>
           <ScopeIcon scope={skill.scope} />
         </div>
         <div className="skill-title">
@@ -113,14 +154,9 @@ export function SkillCard({
           </div>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <Badge tone={scopeTone(skill.scope)}>{scopeLabel(skill.scope)}</Badge>
-          {mode === 'activation' && !builtinLocked ? (
+          <Badge tone={cardScopeTone(skill.scope)}>{cardScopeLabel(skill.scope)}</Badge>
+          {mode === 'activation' ? (
             <span className="skill-toggle" data-on={active} aria-hidden="true" />
-          ) : null}
-          {builtinLocked ? (
-            <span className="badge" data-tone="slate" title="内置技能由项目设置中的统一开关控制">
-              <Lock size={10} /> 统一控制
-            </span>
           ) : null}
         </div>
       </div>
@@ -130,7 +166,10 @@ export function SkillCard({
       </div>
 
       <div className="skill-footer">
-        <span className="truncate max-w-[150px]" title={skill.sourceLabel}>
+        <span
+          className="truncate max-w-[150px]"
+          title={skill.ownerLabel ? `归属：${skill.ownerLabel}` : skill.sourceLabel}
+        >
           {skill.sourceLabel}
         </span>
         <span>·</span>
@@ -142,6 +181,48 @@ export function SkillCard({
           <span className="badge" data-tone="cyan" title={`累计调用 ${usageCount} 次`}>
             <BarChart3 size={10} />
             {usageCount}
+          </span>
+        ) : null}
+        {skill.sourceKind ? (
+          <span
+            className="badge"
+            data-tone={skill.sourceKind === 'file' ? 'slate' : skill.sourceKind === 'mcp' ? 'cyan' : 'violet'}
+            title={`来源类型：${sourceKindLabel(skill.sourceKind)}`}
+          >
+            {sourceKindLabel(skill.sourceKind)}
+          </span>
+        ) : null}
+        {skill.ownerLabel && skill.ownerLabel !== skill.sourceLabel ? (
+          <span className="badge" data-tone="slate" title={`归属：${skill.ownerLabel}`}>
+            {truncate(skill.ownerLabel, 16)}
+          </span>
+        ) : null}
+        {skill.provenanceConfidence ? (
+          <span
+            className="badge"
+            data-tone={
+              skill.provenanceConfidence === 'exact'
+                ? 'green'
+                : skill.provenanceConfidence === 'inferred'
+                  ? 'amber'
+                  : 'slate'
+            }
+            title={`来源归属置信度：${provenanceName(skill.provenanceConfidence)}`}
+          >
+            {skill.provenanceConfidence === 'exact'
+              ? '归属精确'
+              : skill.provenanceConfidence === 'inferred'
+                ? '推断归属'
+                : '归属未知'}
+          </span>
+        ) : null}
+        {skill.available === false ? (
+          <span className="badge" data-tone="red" title="OpenCode 运行时当前未发现该技能，仅保留缓存记录">
+            不可用
+          </span>
+        ) : skill.stale ? (
+          <span className="badge" data-tone="amber" title="来自缓存，运行时信息可能已过期">
+            缓存过期
           </span>
         ) : null}
         {!skill.autoinvoke ? (
@@ -166,7 +247,7 @@ export function SkillCard({
             className="h-6 w-6"
             onClick={(event) => {
               event.stopPropagation()
-              onShowDetail?.()
+              onShowDetail?.(skill)
             }}
             onDoubleClick={(event) => event.stopPropagation()}
           >
@@ -182,3 +263,5 @@ export function SkillCard({
     </motion.div>
   )
 }
+
+export const SkillCard = memo(SkillCardComponent)

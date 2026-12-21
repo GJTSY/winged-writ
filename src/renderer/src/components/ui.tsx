@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -133,6 +133,18 @@ export interface TabItem {
   badge?: ReactNode
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]'
+
+function focusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) =>
+      !element.hasAttribute('hidden') &&
+      element.getAttribute('aria-hidden') !== 'true' &&
+      element.tabIndex !== -1
+  )
+}
+
 export function Tabs({
   tabs,
   active,
@@ -142,16 +154,49 @@ export function Tabs({
   active: string
   onChange: (id: string) => void
 }): ReactNode {
+  const buttonsRef = useRef<Array<HTMLButtonElement | null>>([])
+  const tabStopId = tabs.some((tab) => tab.id === active) ? active : tabs[0]?.id
+
+  const focusTab = (index: number) => {
+    const tab = tabs[index]
+    if (!tab) return
+    onChange(tab.id)
+    buttonsRef.current[index]?.focus()
+  }
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (!tabs.length) return
+    let nextIndex = index
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % tabs.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + tabs.length) % tabs.length
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1
+    } else {
+      return
+    }
+    event.preventDefault()
+    focusTab(nextIndex)
+  }
+
   return (
-    <div className="tabs" role="tablist">
-      {tabs.map((tab) => (
+    <div className="tabs" role="tablist" aria-orientation="horizontal">
+      {tabs.map((tab, index) => (
         <button
           key={tab.id}
+          ref={(node) => {
+            buttonsRef.current[index] = node
+          }}
           type="button"
           role="tab"
           aria-selected={active === tab.id}
+          tabIndex={tab.id === tabStopId ? 0 : -1}
           className={cn('tab', active === tab.id && 'active')}
           onClick={() => onChange(tab.id)}
+          onKeyDown={(event) => handleKeyDown(event, index)}
         >
           {tab.icon}
           {tab.label}
@@ -179,6 +224,64 @@ export function Modal({
   footer?: ReactNode
   wide?: boolean
 }): ReactNode {
+  const titleId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+  const lastFocusedRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (open) return
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && !event.target.closest('.modal-backdrop')) {
+        lastFocusedRef.current = event.target
+      }
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const dialog = dialogRef.current
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    openerRef.current =
+      active && !active.closest('.modal-backdrop') ? active : lastFocusedRef.current
+    if (dialog && !dialog.contains(document.activeElement)) {
+      const first = focusableElements(dialog)[0] ?? dialog
+      first.focus({ preventScroll: true })
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      const currentDialog = dialogRef.current
+      if (!currentDialog) return
+      const items = focusableElements(currentDialog)
+      if (!items.length) {
+        event.preventDefault()
+        currentDialog.focus({ preventScroll: true })
+        return
+      }
+      const first = items[0]
+      const last = items[items.length - 1]
+      const current = document.activeElement
+      if (event.shiftKey) {
+        if (current === first || !currentDialog.contains(current)) {
+          event.preventDefault()
+          last.focus({ preventScroll: true })
+        }
+      } else if (current === last || !currentDialog.contains(current)) {
+        event.preventDefault()
+        first.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true)
+      const opener = openerRef.current
+      openerRef.current = null
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true })
+    }
+  }, [open])
+
   useEffect(() => {
     if (!open) return
     const listener = (event: KeyboardEvent) => {
@@ -196,10 +299,19 @@ export function Modal({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className={cn('modal', wide && 'wide')} role="dialog" aria-modal="true">
+      <div
+        ref={dialogRef}
+        className={cn('modal', wide && 'wide')}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
         <div className="modal-header">
           <div>
-            <div className="modal-title">{title}</div>
+            <div className="modal-title" id={titleId}>
+              {title}
+            </div>
             {subtitle ? <div className="modal-subtitle">{subtitle}</div> : null}
           </div>
           <IconButton label="关闭" onClick={onClose}>

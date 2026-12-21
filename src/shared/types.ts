@@ -1,6 +1,8 @@
 import type { AppearanceConfig } from './appearance.js'
 
-export type SkillScope = 'builtin' | 'global' | 'project' | 'compat' | 'custom'
+export type SkillScope = 'builtin' | 'global' | 'project' | 'compat' | 'custom' | 'mcp' | 'plugin'
+export type SkillSourceKind = 'file' | 'builtin' | 'mcp' | 'plugin'
+export type SkillProvenanceConfidence = 'exact' | 'inferred' | 'unknown'
 export type SkillFileKind = 'prompt' | 'code' | 'reference' | 'asset' | 'other'
 export type ProjectType = 'real' | 'coursework' | 'experiment' | 'other'
 export type IntroStatus = 'planning' | 'active' | 'paused' | 'done' | 'archived'
@@ -54,6 +56,13 @@ export interface SkillSummary {
   mtime: number
   warnings: SkillWarning[]
   activeInProjectIds?: string[]
+  sourceKind?: SkillSourceKind
+  ownerId?: string
+  ownerLabel?: string
+  provenanceConfidence?: SkillProvenanceConfidence
+  available?: boolean
+  stale?: boolean
+  lastSeenAt?: string
 }
 
 export interface SkillDetail extends SkillSummary {
@@ -204,6 +213,8 @@ export interface SkillBackupCreateInput {
   includeCompat?: boolean
   note?: string
   kind?: SkillBackupKind
+  /** 仅由内部删除前备份使用：按技能 key 精确选择。 */
+  skillKeys?: string[]
 }
 
 export interface SkillBackupRestoreInput {
@@ -343,9 +354,18 @@ export interface Project {
   createdAt: string
   updatedAt: string
   introUpdatedAt?: string
+  injectionSchemaVersion?: number
 }
 
 export type SyncState = 'synced' | 'pending' | 'conflict' | 'disabled' | 'unknown' | 'error'
+
+export type ProjectPathState =
+  | 'ok'
+  | 'missing'
+  | 'manifest-missing'
+  | 'manifest-invalid'
+  | 'path-mismatch'
+  | 'not-canonical'
 
 export interface ProjectSummary extends Project {
   exists: boolean
@@ -355,6 +375,168 @@ export interface ProjectSummary extends Project {
   configTarget?: string
   syncState: SyncState
   syncMessage?: string
+  /** 注册表中的最近打开时间，用于侧边栏与项目列表排序 */
+  lastOpenedAt?: string
+  /** `.writ/intro.json` 的介绍标题；没有介绍时省略 */
+  introName?: string
+  /** 路径与元数据健康状态；缺失时为 missing，存在但元数据异常时给出具体原因 */
+  pathState?: ProjectPathState
+}
+
+export type ProjectOperationType = 'move' | 'relocate' | 'clean'
+
+export type ProjectOperationIssueSeverity = 'error' | 'warning'
+
+export interface ProjectOperationIssue {
+  code: string
+  severity: ProjectOperationIssueSeverity
+  message: string
+  details?: unknown
+}
+
+export interface ProjectBlockingProject {
+  id: string
+  name: string
+  path: string
+  relation: 'source-inside-other' | 'source-contains-other' | 'target-inside-other' | 'target-contains-other' | 'target-same'
+}
+
+export interface ProjectMoveInput {
+  projectId: string
+  targetParent: string
+  folderName: string
+}
+
+export interface ProjectMovePreview {
+  ok: boolean
+  projectId: string
+  projectName: string
+  sourcePath: string
+  targetParent: string
+  folderName: string
+  targetPath: string
+  mode: 'rename' | 'move' | 'case-rename'
+  volumeMode: 'same' | 'cross'
+  issues: ProjectOperationIssue[]
+  blockingProjects: ProjectBlockingProject[]
+  sourceSizeBytes?: number
+  targetFreeBytes?: number | null
+  sourceFileCount?: number
+  configTargetPath?: string
+  requiresCloseApps: boolean
+}
+
+export interface ProjectMoveResult {
+  project: Project
+  previousPath: string
+  newPath: string
+  volumeMode: 'same' | 'cross'
+  warnings: ProjectOperationIssue[]
+  sourceRetained?: {
+    path: string
+    status: 'retained' | 'pending'
+    sizeBytes?: number
+  }
+}
+
+export interface ProjectRelocateInput {
+  projectId: string
+  path: string
+}
+
+export interface ProjectRelocatePreview {
+  ok: boolean
+  projectId: string
+  projectName: string
+  previousPath: string
+  newPath: string
+  issues: ProjectOperationIssue[]
+  configTargetPath?: string
+}
+
+export interface ProjectRelocateResult {
+  project: Project
+  previousPath: string
+  newPath: string
+  warnings: ProjectOperationIssue[]
+}
+
+export interface ProjectCleanupPreview {
+  ok: boolean
+  projectId: string
+  projectName: string
+  path: string
+  configTargetPath?: string
+  managedPolicyCount: number
+  managedInstructionCount: number
+  metadataPaths: string[]
+  issues: ProjectOperationIssue[]
+  warnings: ProjectOperationIssue[]
+}
+
+export interface ProjectCleanupResult {
+  removed: boolean
+  id: string
+  name: string
+  path: string
+  trashPath?: string
+  trashPaths?: string[]
+  configCleared?: string
+  warnings: ProjectOperationIssue[]
+}
+
+export interface ProjectOperationRecord {
+  opId: string
+  type: ProjectOperationType | 'corrupt'
+  projectId: string
+  projectName: string
+  oldPath: string
+  newPath?: string
+  phase: string
+  status: 'pending' | 'completed' | 'completed-with-warnings' | 'recovery-required'
+  createdAt: string
+  updatedAt: string
+  error?: string
+  warnings: ProjectOperationIssue[]
+  corrupted?: boolean
+}
+
+export interface ProjectLeftover {
+  id: string
+  projectId: string
+  projectName: string
+  kind: 'source-quarantine'
+  path: string
+  sizeBytes?: number
+  createdAt: string
+  exists: boolean
+}
+
+export interface DirectoryInspection {
+  input: string
+  path?: string
+  exists: boolean
+  isDirectory: boolean
+  writable: boolean
+  ok: boolean
+  code?:
+    | 'EMPTY'
+    | 'NOT_ABSOLUTE'
+    | 'NOT_FOUND'
+    | 'NOT_DIRECTORY'
+    | 'NOT_WRITABLE'
+    | 'NOT_CANONICAL'
+    | 'ERROR'
+  message?: string
+}
+
+export interface ProjectSettingsConfig {
+  /**
+   * null：尚未初始化，由 core 首次推断；
+   * ''：未设置或用户已清空；
+   * 非空：规范化后的绝对目录。
+   */
+  defaultRoot: string | null
 }
 
 export interface TechItem {
@@ -421,7 +603,7 @@ export interface ActivationPolicyStatement {
 }
 
 export interface ActivationPlan {
-  mode: 'explicit' | 'strict'
+  mode: 'explicit' | 'strict' | 'injection'
   activeSkillIds: string[]
   inactiveSkillIds: string[]
   builtinSkillIds: string[]
@@ -439,6 +621,8 @@ export interface ActivationStatus {
   registeredSkillIds?: string[]
   missingActiveSkillIds?: string[]
   stillVisibleInactiveSkillIds?: string[]
+  unexpectedVisibleSkillIds?: string[]
+  injectedSkillIds?: string[]
   staticIssues?: string[]
   modelVisibleSkillIds?: string[]
   deepVerified?: boolean
@@ -454,14 +638,53 @@ export interface ProjectOverview {
   activation: ActivationStatus
 }
 
+export interface InjectionSettings {
+  enabled: boolean
+  defaultSkillIds: string[]
+}
+
+export interface InjectionStatus {
+  enabled: boolean
+  pluginInstalled: boolean
+  pluginCurrent: boolean
+  pluginPath: string
+  pluginVersion: string
+  statePath: string
+  stateValid: boolean
+  stateUpdatedAt?: string
+  stateRevision?: string
+  defaultSkillIds: string[]
+  catalogUpdatedAt?: string
+  runtimePlugin?: { status: 'active' | 'failed' | 'missing' | 'unknown'; error?: string; checkedAt?: string }
+  restartRequired: boolean
+  error?: string
+}
+
+export interface RegistryPluginSummary {
+  key: string
+  id?: string
+  sourceType: 'builtin' | 'package' | 'local' | 'sdk'
+  target?: string
+  version?: string
+  localPath?: string
+  features: string[]
+  state: 'active' | 'failed'
+  error?: string
+  skillIds: string[]
+  firstSeenAt?: string
+  lastSeenAt?: string
+}
+
 export interface AppConfig {
   schemaVersion: 1
   api: { enabled: boolean; port: number; token: string }
   activation: { syncEnabled: boolean; includeBuiltins: boolean; strict: boolean; injectIntro: boolean }
+  injection: InjectionSettings
   backups: { retentionDays: number; maxVersionsPerFile: number }
   ui: { theme: 'dark' | 'light'; appearance: AppearanceConfig }
   opencode: { bin: string; mcpInstalled: boolean; cliInstalled: boolean }
   scanner: { extraSources: string[] }
+  projects: ProjectSettingsConfig
   usage: { enabled: boolean }
 }
 
@@ -480,6 +703,8 @@ export interface AppBootstrap {
   projects: ProjectSummary[]
   skills: SkillSummary[]
   sources: SkillSourceInfo[]
+  registryPlugins?: RegistryPluginSummary[]
+  injection?: InjectionStatus
   opencode: OpencodeStatus
   dataDir: string
 }
@@ -493,7 +718,8 @@ export interface ApiError {
 export type Result<T> = { ok: true; data: T } | { ok: false; error: ApiError }
 
 export interface CreateProjectInput {
-  parentDir: string
+  /** 省略或空白时使用设置中的默认项目根目录 */
+  parentDir?: string
   name: string
   projectType?: ProjectType
   createReadme?: boolean
@@ -542,4 +768,5 @@ export interface DiagnosticsInfo {
   globalSources: string[]
   opencode: OpencodeStatus
   lastErrors: string[]
+  injection?: InjectionStatus
 }

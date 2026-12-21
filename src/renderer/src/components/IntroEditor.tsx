@@ -1,13 +1,67 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Plus, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import type { IntroValidationIssue, Project, ProjectIntro } from '../../../shared/types'
-import { aiIntroPrompt, cloneIntro, emptyIntro, featureStatusOptions, introStatusOptions } from '../lib/intro'
+import { aiIntroPrompt, cloneIntro, emptyIntro, featureStatusOptions, introCompleteness, introStatusOptions } from '../lib/intro'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, Field, Modal, Tabs } from './ui'
 import { CodeEditor } from './CodeEditor'
 
 function linesToArray(value: string): string[] {
   return value.split('\n').map((line) => line.trim())
+}
+
+function coerceIntroDraft(input: unknown, fallback: ProjectIntro): ProjectIntro | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const raw = input as Partial<ProjectIntro>
+  const text = (value: unknown, defaultValue: string): string =>
+    typeof value === 'string' ? value : defaultValue
+  const strings = (value: unknown, defaultValue: string[]): string[] =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : defaultValue
+  const objects = <T,>(value: unknown, defaultValue: T[]): unknown[] =>
+    Array.isArray(value) ? value.filter((item) => item && typeof item === 'object') : defaultValue
+  return {
+    schemaVersion: 1,
+    name: text(raw.name, fallback.name),
+    tagline: text(raw.tagline, fallback.tagline ?? ''),
+    summary: text(raw.summary, fallback.summary),
+    status: (raw.status ?? fallback.status) as ProjectIntro['status'],
+    techStack: objects(raw.techStack, fallback.techStack).map((item) => {
+      const row = item as Partial<ProjectIntro['techStack'][number]>
+      return {
+        name: text(row.name, ''),
+        category: text(row.category, ''),
+        version: text(row.version, '')
+      }
+    }),
+    features: objects(raw.features, fallback.features).map((item) => {
+      const row = item as Partial<ProjectIntro['features'][number]>
+      return {
+        title: text(row.title, ''),
+        description: text(row.description, ''),
+        status: (row.status ?? 'planned') as ProjectIntro['features'][number]['status']
+      }
+    }),
+    architecture: text(raw.architecture, fallback.architecture ?? ''),
+    directoryGuide: objects(raw.directoryGuide, fallback.directoryGuide).map((item) => {
+      const row = item as Partial<ProjectIntro['directoryGuide'][number]>
+      return { path: text(row.path, ''), purpose: text(row.purpose, '') }
+    }),
+    gettingStarted: objects(raw.gettingStarted, fallback.gettingStarted).map((item) => {
+      const row = item as Partial<ProjectIntro['gettingStarted'][number]>
+      return {
+        step: text(row.step, ''),
+        command: text(row.command, ''),
+        ...(typeof row.note === 'string' ? { note: row.note } : {})
+      }
+    }),
+    conventions: strings(raw.conventions, fallback.conventions),
+    roadmap: strings(raw.roadmap, fallback.roadmap),
+    links: objects(raw.links, fallback.links).map((item) => {
+      const row = item as Partial<ProjectIntro['links'][number]>
+      return { label: text(row.label, ''), url: text(row.url, '') }
+    }),
+    updatedAt: text(raw.updatedAt, fallback.updatedAt ?? '')
+  }
 }
 
 export function IntroEditor({
@@ -30,6 +84,7 @@ export function IntroEditor({
   const [issues, setIssues] = useState<IntroValidationIssue[]>([])
   const [saving, setSaving] = useState(false)
   const [detecting, setDetecting] = useState(false)
+  const [dirty, setDirty] = useState(false)
   const openedRef = useRef(false)
 
   useEffect(() => {
@@ -44,10 +99,46 @@ export function IntroEditor({
     setMode('form')
     setJsonText(JSON.stringify(next, null, 2))
     setIssues([])
+    setDirty(false)
   }, [open, intro, project.name])
 
   const patch = (value: Partial<ProjectIntro>) => {
     setDraft((current) => ({ ...current, ...value }))
+    setDirty(true)
+  }
+
+  const requestClose = () => {
+    if (dirty && !window.confirm('项目介绍有未保存的修改，确定关闭吗？')) return
+    onClose()
+  }
+
+  const changeMode = (nextMode: 'form' | 'json') => {
+    if (nextMode === mode) return
+    if (nextMode === 'json') {
+      setJsonText(JSON.stringify(draft, null, 2))
+      setIssues([])
+      setMode('json')
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(jsonText)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setIssues([{ path: '(JSON)', message: `无法切换到表单：${message}` }])
+      notify('JSON 格式错误，已保留当前 JSON 文本', 'error')
+      return
+    }
+    const nextDraft = coerceIntroDraft(parsed, draft)
+    if (!nextDraft) {
+      setIssues([{ path: '(JSON)', message: '无法切换到表单：顶层必须是 JSON 对象' }])
+      notify('JSON 格式错误，已保留当前 JSON 文本', 'error')
+      return
+    }
+    if (JSON.stringify(nextDraft) !== JSON.stringify(draft)) setDirty(true)
+    setDraft(nextDraft)
+    setIssues([])
+    setMode('form')
   }
 
   const save = async () => {
@@ -76,6 +167,7 @@ export function IntroEditor({
         return
       }
       const saved = await window.writ.projects.introSet(project.id, validation.data)
+      setDirty(false)
       notify('项目介绍已保存', 'success')
       onSaved(saved)
       onClose()
@@ -87,12 +179,19 @@ export function IntroEditor({
   }
 
   const detect = async () => {
+    if (
+      (dirty || introCompleteness(draft) > 0) &&
+      !window.confirm('自动识别会覆盖当前项目介绍草稿，确定继续吗？')
+    ) {
+      return
+    }
     setDetecting(true)
     try {
       const detected = await window.writ.projects.introDetect(project.id)
       setDraft(detected)
       setJsonText(JSON.stringify(detected, null, 2))
       setIssues([])
+      setDirty(true)
       notify('已根据项目文件生成草稿，请检查后保存', 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -106,11 +205,11 @@ export function IntroEditor({
       open={open}
       title="编辑项目介绍"
       subtitle="统一格式，保存后项目首页和 .writ/PROJECT.md 会一起更新。"
-      onClose={onClose}
+      onClose={requestClose}
       wide
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={requestClose}>
             取消
           </Button>
           <Button variant="primary" loading={saving} onClick={() => void save()}>
@@ -126,19 +225,7 @@ export function IntroEditor({
             { id: 'json', label: 'JSON' }
           ]}
           active={mode}
-          onChange={(id) => {
-            if (id === 'json' && mode === 'form') setJsonText(JSON.stringify(draft, null, 2))
-            if (id === 'form' && mode === 'json') {
-              try {
-                const parsed = JSON.parse(jsonText) as ProjectIntro
-                setDraft(parsed)
-                setIssues([])
-              } catch {
-                // Keep the current draft if the JSON is invalid.
-              }
-            }
-            setMode(id as 'form' | 'json')
-          }}
+          onChange={(id) => changeMode(id as 'form' | 'json')}
         />
         <span className="spacer" />
         <Button
@@ -175,7 +262,15 @@ export function IntroEditor({
             <span className="spacer" />
             <Badge tone="slate">JSON</Badge>
           </div>
-          <CodeEditor value={jsonText} language="json" height="560px" onChange={setJsonText} />
+          <CodeEditor
+            value={jsonText}
+            language="json"
+            height="560px"
+            onChange={(value) => {
+              setJsonText(value)
+              setDirty(true)
+            }}
+          />
         </div>
       ) : (
         <div className="flex flex-col gap-4">
@@ -264,6 +359,8 @@ export function IntroEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="删除技术栈项"
+                    title="删除技术栈项"
                     onClick={() => patch({ techStack: draft.techStack.filter((_, i) => i !== index) })}
                   >
                     <Trash2 />
@@ -328,6 +425,8 @@ export function IntroEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="删除核心功能"
+                    title="删除核心功能"
                     onClick={() => patch({ features: draft.features.filter((_, i) => i !== index) })}
                   >
                     <Trash2 />
@@ -386,6 +485,8 @@ export function IntroEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="删除目录导览项"
+                    title="删除目录导览项"
                     onClick={() => patch({ directoryGuide: draft.directoryGuide.filter((_, i) => i !== index) })}
                   >
                     <Trash2 />
@@ -432,6 +533,8 @@ export function IntroEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="删除快速开始项"
+                    title="删除快速开始项"
                     onClick={() => patch({ gettingStarted: draft.gettingStarted.filter((_, i) => i !== index) })}
                   >
                     <Trash2 />
@@ -497,6 +600,8 @@ export function IntroEditor({
                   <Button
                     size="sm"
                     variant="ghost"
+                    aria-label="删除相关链接"
+                    title="删除相关链接"
                     onClick={() => patch({ links: draft.links.filter((_, i) => i !== index) })}
                   >
                     <Trash2 />

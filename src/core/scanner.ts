@@ -3,16 +3,26 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
 import type {
+  RegistryPluginSummary,
   SkillDetail,
   SkillFileInfo,
   SkillSourceInfo,
   SkillSummary,
   SkillWarning
 } from '../shared/types.js'
+import { builtinSkillTitle } from './builtin-skills.js'
 import { getSkillMeta, parseSkillDocument } from './frontmatter.js'
+import { isCanonicalDirectory } from './path-identity.js'
 import { lintSkillContent } from './skill-lint.js'
-import { listRegisteredSkills, type RegisteredSkill } from './opencode.js'
+import type { RegisteredSkill } from './opencode.js'
 import { saveSkillCache } from './skill-cache.js'
+import {
+  GLOBAL_CATALOG_LOCATION_KEY,
+  readRegistryPluginCatalog,
+  readRegistrySkillCatalog,
+  refreshRegistryCatalog,
+  summarizeRegisteredSkills
+} from './skill-catalog.js'
 import {
   getGlobalSkillSources,
   getOpencodeConfigDir,
@@ -54,6 +64,7 @@ export interface ScanResult {
   skills: SkillSummary[]
   sources: SkillSourceInfo[]
   registered: RegisteredSkill[]
+  registryPlugins?: RegistryPluginSummary[]
   opencodeError?: string
   scannedAt: string
 }
@@ -175,12 +186,22 @@ export async function discoverSources(options: ScanOptions = {}): Promise<SkillS
 
   const customPaths = new Set<string>()
   const globalConfigDir = getOpencodeConfigDir()
+  // 全局配置的相对 skills 路径以配置文件所在目录为基准；同一作用域只取优先级最高的生效配置。
   for (const file of configFiles(globalConfigDir)) {
-    for (const entry of await readSkillsEntries(file, projectPath || process.cwd())) customPaths.add(entry)
+    if (!(await pathExists(file))) continue
+    for (const entry of await readSkillsEntries(file, path.dirname(file))) customPaths.add(entry)
+    break
   }
   if (projectPath) {
-    for (const file of configFiles(projectPath)) {
+    for (const file of [
+      path.join(projectPath, '.opencode', 'opencode.jsonc'),
+      path.join(projectPath, '.opencode', 'opencode.json'),
+      path.join(projectPath, 'opencode.jsonc'),
+      path.join(projectPath, 'opencode.json')
+    ]) {
+      if (!(await pathExists(file))) continue
       for (const entry of await readSkillsEntries(file, projectPath)) customPaths.add(entry)
+      break
     }
   }
   for (const entry of options.extraSources ?? []) {
@@ -211,6 +232,7 @@ async function collectRawSkills(sourceInfo: SkillSourceInfo): Promise<RawSkill[]
   if (sourceInfo.kind === 'builtin' || sourceInfo.kind === 'http') return []
   const root = sourceInfo.path
   if (!(await pathExists(root))) return []
+  if (!(await isCanonicalDirectory(root))) return []
   const stat = await fs.stat(root).catch(() => null)
   if (!stat || !stat.isDirectory()) return []
 
@@ -348,19 +370,17 @@ async function readSummary(rawSkill: RawSkill): Promise<SkillSummary> {
     fileCount: files.length,
     size,
     mtime,
-    warnings
+    warnings,
+    sourceKind: 'file',
+    ownerId: rawSkill.source.id,
+    ownerLabel: rawSkill.source.label,
+    provenanceConfidence: 'exact',
+    available: true,
+    stale: false
   }
 }
 
-const BUILTIN_SKILL_TITLES: Record<string, string> = {
-  browser: '应用内浏览器',
-  opencode: 'OpenCode 使用指南',
-  report: '问题报告'
-}
-
-export function builtinSkillTitle(id: string, fallback: string): string {
-  return BUILTIN_SKILL_TITLES[id.trim().toLowerCase()] ?? fallback
-}
+export { builtinSkillTitle } from './builtin-skills.js'
 
 function builtinFromRegistered(item: RegisteredSkill): SkillSummary {
   return {
@@ -411,35 +431,79 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
   }
 
   let registered: RegisteredSkill[] = []
+  let registryPlugins: RegistryPluginSummary[] = []
   let opencodeError: string | undefined
-  if (options.includeBuiltins !== false && options.queryOpencode !== false) {
-    try {
-      registered = await listRegisteredSkills(options.projectPath || process.cwd())
-      const registeredByPath = new Map(
-        registered
-          .filter((item) => item.path && !item.builtin)
-          .map((item) => [toPosix(item.path).toLowerCase(), item])
-      )
-      for (const skill of all) {
-        const match = registeredByPath.get(toPosix(skill.skillFilePath).toLowerCase())
-        if (match) skill.registered = true
-      }
-      const existingIds = new Set(all.map((skill) => skill.id))
-      for (const item of registered) {
-        if (item.builtin && !existingIds.has(item.id)) {
-          all.push(builtinFromRegistered(item))
-          existingIds.add(item.id)
+  if (options.includeBuiltins !== false) {
+    const locationKey = GLOBAL_CATALOG_LOCATION_KEY
+    if (options.queryOpencode !== false) {
+      try {
+        const registry = await refreshRegistryCatalog({
+          viewPath: options.projectPath,
+          fileSkills: all
+        })
+        registered = registry.registered
+        registryPlugins = registry.plugins
+        const registeredByPath = new Map(
+          registered
+            .filter((item) => item.path && !item.builtin)
+            .map((item) => [toPosix(item.path).toLowerCase(), item])
+        )
+        for (const skill of all) {
+          const match = registeredByPath.get(toPosix(skill.skillFilePath).toLowerCase())
+          if (match) skill.registered = true
         }
+        const existingIds = new Set(all.map((skill) => skill.id))
+        for (const skill of registry.skills) {
+          if (!existingIds.has(skill.id)) {
+            all.push(skill)
+            existingIds.add(skill.id)
+          }
+        }
+        if (options.projectPath) {
+          for (const skill of summarizeRegisteredSkills(
+            registered,
+            registry.plugins,
+            registry.mcpServers,
+            all
+          )) {
+            if (!existingIds.has(skill.id)) {
+              all.push(skill)
+              existingIds.add(skill.id)
+            }
+          }
+        }
+      } catch (error) {
+        opencodeError = error instanceof Error ? error.message : String(error)
+        registryPlugins = await readRegistryPluginCatalog(locationKey).catch(() => [])
       }
-    } catch (error) {
-      opencodeError = error instanceof Error ? error.message : String(error)
+    } else {
+      try {
+        registryPlugins = await readRegistryPluginCatalog(locationKey)
+        const existingIds = new Set(all.map((skill) => skill.id))
+        for (const skill of await readRegistrySkillCatalog(locationKey)) {
+          if (!existingIds.has(skill.id)) {
+            all.push(skill)
+            existingIds.add(skill.id)
+          }
+        }
+      } catch {
+        // Registry cache is optional.
+      }
     }
   }
 
   all.sort((a, b) => {
     if (a.shadowed !== b.shadowed) return a.shadowed ? 1 : -1
     if (a.scope !== b.scope) {
-      const order: Record<string, number> = { builtin: 0, project: 1, global: 2, compat: 3, custom: 4 }
+      const order: Record<string, number> = {
+        builtin: 0,
+        project: 1,
+        global: 2,
+        compat: 3,
+        custom: 4,
+        mcp: 5,
+        plugin: 6
+      }
       return (order[a.scope] ?? 9) - (order[b.scope] ?? 9)
     }
     return a.name.localeCompare(b.name, 'zh-CN')
@@ -451,6 +515,7 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
     skills: all,
     sources,
     registered,
+    registryPlugins,
     opencodeError,
     scannedAt: new Date().toISOString()
   }
@@ -464,6 +529,15 @@ export async function getSkillDetail(key: string, options: ScanOptions = {}): Pr
   const scan = await scanSkills(options)
   const summary = findSkill(scan.skills, key)
   if (!summary) throw new Error(`Skill not found: ${key}`)
+  if (summary.scope === 'builtin' || summary.sourcePath === 'skill://' || !path.isAbsolute(summary.skillFilePath)) {
+    return {
+      ...summary,
+      frontmatter: { name: summary.name, description: summary.description },
+      body: summary.description,
+      raw: '',
+      files: []
+    }
+  }
   const info = await readTextFile(summary.skillFilePath)
   const document = parseSkillDocument(info.text)
   let files = summary.flat ? [] : await walkSkillFiles(path.dirname(summary.skillFilePath))

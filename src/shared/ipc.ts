@@ -1,5 +1,9 @@
 import type { AppearanceConfig } from './appearance.js'
 import type {
+  ProjectDiskUsage,
+  ResourceWatchState
+} from './resources.js'
+import type {
   ActivationPlan,
   ActivationStatus,
   AppBootstrap,
@@ -9,12 +13,25 @@ import type {
   CreateSkillResult,
   DatabaseInfo,
   DiagnosticsInfo,
+  DirectoryInspection,
   ImportProjectInput,
+  InjectionStatus,
   IntroValidationResult,
   OpencodeStatus,
+  RegistryPluginSummary,
   Project,
+  ProjectCleanupPreview,
+  ProjectCleanupResult,
   ProjectIntro,
+  ProjectLeftover,
+  ProjectMoveInput,
+  ProjectMovePreview,
+  ProjectMoveResult,
+  ProjectOperationRecord,
   ProjectOverview,
+  ProjectRelocateInput,
+  ProjectRelocatePreview,
+  ProjectRelocateResult,
   ProjectSummary,
   SetActiveSkillsInput,
   SkillBackupCreateInput,
@@ -46,6 +63,7 @@ export type IpcResult<T> = { ok: true; data: T } | { ok: false; error: IpcError 
 export interface ScanSkillsResult {
   skills: SkillSummary[]
   sources: SkillSourceInfo[]
+  registryPlugins?: RegistryPluginSummary[]
   opencodeError?: string
 }
 
@@ -71,13 +89,28 @@ export interface DeleteResult {
   removed?: boolean
 }
 
+export interface ProjectRemoveResult {
+  removed: boolean
+  id?: string
+  name?: string
+  path?: string
+  trashPath?: string
+  trashPaths?: string[]
+}
+
 export interface ProjectSettingsPatch {
   name?: string
+  syncIntroTitle?: boolean
   projectType?: Project['projectType']
   includeBuiltins?: boolean
   strictSkills?: boolean
   syncEnabled?: boolean
   injectIntro?: boolean
+}
+
+export interface ChooseDirectoryOptions {
+  title?: string
+  defaultPath?: string
 }
 
 export interface AppearanceImageInput {
@@ -101,7 +134,8 @@ export interface WritApi {
     bootstrap(): Promise<AppBootstrap>
     initialAppearance: AppearanceConfig | null
     diagnostics(): Promise<DiagnosticsInfo>
-    chooseDirectory(): Promise<string | null>
+    chooseDirectory(options?: ChooseDirectoryOptions): Promise<string | null>
+    checkDirectory(input: string): Promise<DirectoryInspection>
     openDataDir(): Promise<void>
     openExternal(url: string): Promise<void>
     showItemInFolder(target: string): Promise<void>
@@ -122,12 +156,23 @@ export interface WritApi {
   }
   projects: {
     list(): Promise<ProjectSummary[]>
+    summary(idOrPath: string): Promise<ProjectSummary | null>
     get(idOrPath: string): Promise<Project>
     overview(idOrPath: string): Promise<ProjectOverview>
     create(input: CreateProjectInput): Promise<Project>
     import(input: ImportProjectInput): Promise<Project>
     update(idOrPath: string, patch: ProjectSettingsPatch): Promise<Project>
-    remove(idOrPath: string, deleteMetadata?: boolean): Promise<DeleteResult>
+    remove(idOrPath: string, deleteMetadata?: boolean): Promise<ProjectRemoveResult>
+    previewMove(input: ProjectMoveInput): Promise<ProjectMovePreview>
+    move(input: ProjectMoveInput, options?: { sync?: boolean }): Promise<ProjectMoveResult>
+    previewRelocate(input: ProjectRelocateInput): Promise<ProjectRelocatePreview>
+    relocate(input: ProjectRelocateInput, options?: { sync?: boolean }): Promise<ProjectRelocateResult>
+    previewCleanup(idOrPath: string): Promise<ProjectCleanupPreview>
+    clean(idOrPath: string): Promise<ProjectCleanupResult>
+    operations(): Promise<ProjectOperationRecord[]>
+    recoverOperations(): Promise<Array<{ opId: string; ok: boolean; message?: string; error?: string }>>
+    leftovers(): Promise<ProjectLeftover[]>
+    deleteLeftover(id: string, confirm: boolean): Promise<{ removed: boolean; alreadyMissing?: boolean }>
     touch(idOrPath: string): Promise<void>
     preset(idOrPath: string): Promise<Project>
     introGet(idOrPath: string): Promise<{ intro: ProjectIntro | null; completeness: number; issues: IntroValidationResult['issues'] }>
@@ -156,6 +201,14 @@ export interface WritApi {
     cleanupBackups(): Promise<{ removed: number }>
     apiInfo(): Promise<{ port?: number; url?: string }>
   }
+  injection: {
+    status(): Promise<InjectionStatus>
+    repair(): Promise<InjectionStatus>
+    restartOpencode(): Promise<InjectionStatus>
+    removePlugin(): Promise<InjectionStatus>
+    setDefaults(ids: string[]): Promise<AppConfig>
+    setEnabled(enabled: boolean): Promise<AppConfig>
+  }
   usage: {
     overview(query?: UsageQuery): Promise<UsageOverview>
     skill(skillId: string, query?: UsageQuery): Promise<SkillUsageResult>
@@ -175,7 +228,7 @@ export interface WritApi {
     createSkillBackup(input: SkillBackupCreateInput): Promise<SkillBackupSummary>
     getSkillBackup(id: string): Promise<SkillBackupSummary | null>
     importSkillBackup(input: SkillBackupImportInput): Promise<SkillBackupSummary>
-    exportSkillBackup(id: string, targetPath: string): Promise<string>
+    exportSkillBackup(id: string, targetPath: string, options?: { overwrite?: boolean }): Promise<string>
     deleteSkillBackup(id: string): Promise<void>
     restoreSkillBackup(input: SkillBackupRestoreInput): Promise<SkillBackupRestoreResult>
     chooseBackupFile(): Promise<string | null>
@@ -189,6 +242,15 @@ export interface WritApi {
     onNavigateForward(callback: () => void): () => void
     onUsageChanged(callback: () => void): () => void
     onUsageProgress(callback: (progress: UsageScanProgress) => void): () => void
+    onResourceState(callback: (state: ResourceWatchState) => void): () => void
+  }
+  resources: {
+    watch(): Promise<ResourceWatchState>
+    unwatch(): Promise<void>
+    setPaused(paused: boolean): Promise<ResourceWatchState>
+    refresh(): Promise<void>
+    measureDisk(projectId: string): Promise<ProjectDiskUsage>
+    cancelDisk(projectId?: string): Promise<void>
   }
 }
 
@@ -196,6 +258,7 @@ export const IPC = {
   appBootstrap: 'app:bootstrap',
   appDiagnostics: 'app:diagnostics',
   appChooseDirectory: 'app:choose-directory',
+  appCheckDirectory: 'app:check-directory',
   appOpenDataDir: 'app:open-data-dir',
   appOpenExternal: 'app:open-external',
   appShowItemInFolder: 'app:show-item-in-folder',
@@ -216,12 +279,23 @@ export const IPC = {
   skillsTrash: 'skills:trash',
 
   projectsList: 'projects:list',
+  projectsSummary: 'projects:summary',
   projectsGet: 'projects:get',
   projectsOverview: 'projects:overview',
   projectsCreate: 'projects:create',
   projectsImport: 'projects:import',
   projectsUpdate: 'projects:update',
   projectsRemove: 'projects:remove',
+  projectsPreviewMove: 'projects:preview-move',
+  projectsMove: 'projects:move',
+  projectsPreviewRelocate: 'projects:preview-relocate',
+  projectsRelocate: 'projects:relocate',
+  projectsPreviewCleanup: 'projects:preview-cleanup',
+  projectsClean: 'projects:clean',
+  projectsOperations: 'projects:operations',
+  projectsRecoverOperations: 'projects:recover-operations',
+  projectsLeftovers: 'projects:leftovers',
+  projectsDeleteLeftover: 'projects:delete-leftover',
   projectsTouch: 'projects:touch',
   projectsPreset: 'projects:preset',
   projectsIntroGet: 'projects:intro-get',
@@ -245,6 +319,13 @@ export const IPC = {
   settingsDiagnostics: 'settings:diagnostics',
   settingsCleanupBackups: 'settings:cleanup-backups',
   settingsApiInfo: 'settings:api-info',
+
+  injectionStatus: 'injection:status',
+  injectionRepair: 'injection:repair',
+  injectionRestartOpencode: 'injection:restart-opencode',
+  injectionRemovePlugin: 'injection:remove-plugin',
+  injectionSetDefaults: 'injection:set-defaults',
+  injectionSetEnabled: 'injection:set-enabled',
 
   usageOverview: 'usage:overview',
   usageSkill: 'usage:skill',
@@ -270,11 +351,19 @@ export const IPC = {
   skillBackupDelete: 'skill-backups:delete',
   skillBackupRestore: 'skill-backups:restore',
 
+  resourcesWatch: 'resources:watch',
+  resourcesUnwatch: 'resources:unwatch',
+  resourcesSetPaused: 'resources:set-paused',
+  resourcesRefresh: 'resources:refresh',
+  resourcesMeasureDisk: 'resources:measure-disk',
+  resourcesCancelDisk: 'resources:cancel-disk',
+
   eventSkillsChanged: 'event:skills-changed',
   eventProjectsChanged: 'event:projects-changed',
   eventOpencodeChanged: 'event:opencode-changed',
   eventNavigateBack: 'event:navigate-back',
   eventNavigateForward: 'event:navigate-forward',
   eventUsageChanged: 'event:usage-changed',
-  eventUsageProgress: 'event:usage-progress'
+  eventUsageProgress: 'event:usage-progress',
+  eventResourceState: 'event:resource-state'
 } as const

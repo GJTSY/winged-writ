@@ -2,14 +2,14 @@
 
 本地优先的 Windows 桌面应用，用来管理 OpenCode 技能与项目。
 
-它解决的核心问题不是“技能太多”，而是 **OpenCode 默认会把所有技能都列给模型**。羽书给每个项目维护一份技能激活列表，把未激活技能写成项目 OpenCode 配置里的 `skill.use` deny 策略，让它们真正从模型可用列表中消失。比如在真实项目里，`assignment-delivery-package` 不会再被模型当成当前任务。
+它解决的核心问题不是“技能太多”，而是 **OpenCode 默认会把所有技能都列给模型**。羽书通过安装到 OpenCode 的全局注入插件，按项目维护技能注入集合，只让当前项目允许的技能保留在 OpenCode 注册表并对模型可见可用，同时清理权限与 `@技能` 入口；未托管项目使用“默认技能”集合。比如在真实项目里，`assignment-delivery-package` 不会再被模型当成当前任务。
 
 ## 项目现状
 
-当前是 **v0.5.1**，已经完成并在 Windows 11 上实测：
+当前是 **v0.7.1**，已经完成并在 Windows 11 上实测：
 
-- OpenCode 2.4.2 + Node.js 24
-- 技能扫描：全局、项目、兼容目录、OpenCode 内置技能
+- OpenCode 2.6.6 + Node.js 24
+- 技能扫描与统一目录：全局、项目、兼容目录、OpenCode 内置、MCP 服务器、第三方插件/运行时与羽书自身技能
 - 技能标题与目录分离：卡片显示中文标题，目录/技能 ID 保持英文
 - 技能矩阵、独立详情页、提示词/代码工具编辑、备份/回收站
 - 技能创建：一次写入正文、脚本和参考文件；项目技能默认激活
@@ -17,9 +17,13 @@
 - 技能用量统计：调用次数、按文件的读取/搜索/脚本访问
 - 本地 SQLite 索引：用量增量扫描、启动缓存、数据管理页
 - 技能备份：全局/项目归档、导入、导出、恢复到 OpenCode 技能目录
-- 项目创建/导入、项目介绍、按项目类型预设激活
-- 写入项目 OpenCode `skill.use` policies，支持预览 diff
-- 静态策略检查 + 免费模型深度验证
+- 项目创建/导入、默认项目根目录、项目搜索/筛选/排序、改名与移除；路径丢失项目可按 ID 移除
+- 项目文件夹重命名/移动（同卷与跨盘）、路径丢失后的重新定位、移除并清理羽书痕迹（托管 OpenCode 配置 + 元数据进回收站，不删除源码）
+- 跨盘迁移保留副本管理（同盘隔离，保留到手动清理）与未完成操作恢复
+- 资源管理（只读）：羽书后台、项目关联进程、OpenCode 共享服务与未归属进程、系统只读进程列表、按需统计项目磁盘占用
+- 项目介绍、按项目类型预设激活
+- 注入式技能管理：OpenCode 全局注入插件、默认技能页（`Ctrl+7`）、项目统一注入集合与旧 deny 策略迁移清理
+- 静态注入检查 + 免费模型深度验证
 - CLI、MCP、本地 REST API
 - 自定义背景（纯色/渐变/图片），主题色可从背景自动提取
 - NSIS 安装包 + 便携版
@@ -27,6 +31,8 @@
 尚未包含：
 
 - 技能市场、拖拽排序、云同步
+- 迁移成功后的撤销/回滚、跨盘复制暂停/续传
+- 资源页的结束进程、调整优先级与按需提权（后续阶段，尚未实现）
 - 浅色主题（当前仅深色；配置字段保留）
 - 每个项目独立背景（当前为全局外观）
 - 非 Windows 平台的正式测试
@@ -66,10 +72,11 @@
 - 首次启动会把旧数据目录中的 `config.json`、`projects.json`、数据库和备份复制到 `%APPDATA%\羽书`；旧目录保留，可回滚。
 - 旧项目里的 `.skilldeck` 元数据仍可读取；首次保存或同步后会生成 `.writ`，不会删除旧目录。
 - 旧 `skilldeck` 命令不再提供，之后统一使用 `writ`。
+- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。
 
 ### 从源码运行
 
-需要：Windows 10/11、Node.js 22.12+、OpenCode 2.2.3+。
+需要：Windows 10/11、Node.js 22.13+、OpenCode 2.2.3+。
 
 ```powershell
 npm install
@@ -97,32 +104,28 @@ npx install-electron
 1. 启动应用，等待技能扫描完成。
 2. 在“技能矩阵”单击卡片选中，双击进入技能详情页查看/编辑；点左上角“技能矩阵”返回。全局技能影响所有项目，修改前会自动备份。
 3. 在“项目”导入现有文件夹，选择项目类型：实际项目 / 课程作业 / 实验项目 / 其他。
-4. 进入项目 → “技能”，单击卡片选中，双击激活/取消；约 700ms 后自动同步到 OpenCode。
-5. 点“预览 diff”核对将写入的配置；点“策略检查”做静态校验；点“深度验证”调用免费模型确认真实可见列表。
-6. 在“概览”生成或编辑项目介绍；保存后 `.writ/intro.json` 和 `.writ/PROJECT.md` 一起更新。
-7. 在“用量统计”查看技能调用次数、模型/用户来源和技能内文件访问；数据来自本机 OpenCode 会话库，只读。
-8. 在“设置”安装 CLI / MCP，或复制 API token 给其他工具。
+4. 在“默认技能”（`Ctrl+7`）配置未托管项目的默认注入技能集合，并查看/修复羽书注入插件与第三方插件状态。
+5. 进入项目 → “技能”，单击卡片选中，双击注入/取消；约 700ms 后自动同步到 OpenCode。项目技能列表统一包含文件、内置、MCP 与插件技能。
+6. 点“预览同步 diff”核对将维护的项目配置；点“注入检查”做静态校验；点“深度验证”调用免费模型确认真实可见列表。
+7. 在“概览”生成或编辑项目介绍；保存后 `.writ/intro.json` 和 `.writ/PROJECT.md` 一起更新。
+8. 在“用量统计”查看技能调用次数、模型/用户来源和技能内文件访问；数据来自本机 OpenCode 会话库，只读。
+9. 在“设置”安装 CLI / MCP、管理注入式技能开关，或复制 API token 给其他工具。
+10. 在“资源”查看羽书后台、项目关联进程、共享服务与系统只读进程列表；离开页面、最小化窗口或手动暂停时停止采样。
 
 ### 技能激活如何生效
 
-项目配置示例：
+羽书 0.7 不再向项目 OpenCode 配置写 `skill.use` deny/allow 策略，而是安装全局插件 `~/.config/opencode/plugins/winged-writ-injection.js`（遵循 `XDG_CONFIG_HOME`，插件 ID `winged-writ.injection`），读取 `%APPDATA%\羽书\opencode-injection.json`（尊重 `WRIT_HOME`）：
 
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "policies": [
-    { "action": "skill.use", "resource": "assignment-delivery-package", "effect": "deny" },
-    { "action": "skill.use", "resource": "md-exam-to-docx", "effect": "deny" }
-  ],
-  "instructions": [".writ/PROJECT.md"]
-}
-```
-
-- 默认模式：为每个未激活的文件技能写一条 `deny`，不 deny `*`，避免误伤内置技能。
-- 严格模式：先 `deny *`，再 allow 已激活技能和允许的内置技能。
-- 目标文件优先使用已记录路径，其次 `.opencode/opencode.jsonc`、`.opencode/opencode.json`、`opencode.jsonc`、`opencode.json`，都没有则创建 `.opencode/opencode.json`。
-- 写入前备份，使用 `jsonc-parser` 保留注释和无关字段。
-- `skill.use` 是 OpenCode 2.2.3+ 的 policies；如果全局配置里有更宽的 `skill.use allow`，可能会覆盖项目 deny，应用会提示，深度验证也会发现。
+- 项目命中已登记且启用注入的项目时使用项目 `activeSkillIds`；未托管项目、未匹配目录或项目关闭注入时使用 `config.injection.defaultSkillIds`（默认 `opencode`、`report`、`browser`）；不在集合中的技能默认隐藏。
+- 全局注入开关关闭时状态文件 `enabled=false`，插件保留安装但停用（不过滤、不拦截）；需要彻底移除时用“停用并移除插件”（确认后关闭开关并把插件文件移入回收站）。
+- 插件在 OpenCode 激活完成后追加最终 `ctx.skill.transform`：允许集合内技能保持 `autoinvoke=true`，其余调用 `editor.remove(id)` 从该 location 的注册表移除；因此真实项目与未托管目录的 `/api/skill` 及 TUI `@` 补全都只显示当前注入技能。编辑器不支持 `remove` 时回退为 `autoinvoke=false`。`ctx.permission.hook('evaluate')` 拦截未允许的 `skill` 工具调用（含 MCP `id@sha256:*` 资源），`ctx.session.hook('prompt')` 过滤未允许的 `@技能` 附件。
+- 羽书在 `%APPDATA%\羽书\injection-catalog-probe` 保留空探测目录，插件对该目录不过滤，`/api/skill`、`/api/plugin`、`/api/mcp` 仍可返回完整目录供统一管理；项目扫描与静态检查仍以真实项目 location 的注册表为准。
+- 状态文件由羽书原子写入并带内容哈希修订号，插件轮询检测变化后调用 `ctx.skill.reload()` 热重载，无需重启 OpenCode；状态文件缺失、损坏或版本不匹配时插件 fail-open 不过滤，设置页、默认技能页与 `writ doctor` 会报告。
+- 插件文件更新后不会热替换已运行的插件模块：羽书返回 `restartRequired`，在“默认技能”/设置页与启动 toast 提示，用户显式确认后由 `opencode service restart` 重启 OpenCode 共享服务（会中断共享该服务的所有会话与运行中任务；CLI/REST 需 `--yes`/`confirm=true`，MCP 不自动重启）。插件启动时写 `opencode-injection-runtime.json`（插件版本/加载时间/PID），已加载版本与当前插件一致时提示自动消失。
+- 所有来源（文件、内置、MCP、第三方插件/运行时、羽书自身技能）使用同一套激活集合和开关；项目级可见性由插件移除未注入注册表条目实现，统一目录通过探测目录保留完整清单。
+- 项目 OpenCode 配置只维护用户配置与 `.writ/PROJECT.md` 的 `instructions`；同步/清理会移除旧 sidecar 记录的托管 policies/instructions，写前备份，失败中止；保留用户注释与无关字段。
+- 项目路径与配置目标必须位于真实项目目录内，经过符号链接/junction 的路径会被拒绝；启动迁移会按 sidecar 记录清理旧项目中的羽书托管策略（写前备份，保留用户策略与注释）。
+- 该机制只控制模型提示词列表、`skill` 工具与 `@技能` 入口，不把技能当安全沙箱；模型仍可能通过 shell/read 访问磁盘文件。
 
 ## 它是怎么工作的
 
@@ -130,10 +133,11 @@ npx install-electron
 Renderer: React + TypeScript + Tailwind + Motion
         │ typed IPC
 Electron main
-  ├─ core: 技能扫描 / 编辑 / 备份
-  ├─ core: 项目 / 介绍 / 激活同步
-  ├─ core: OpenCode 配置合并与验证
+  ├─ core: 技能扫描、统一目录与编辑/备份
+  ├─ core: 项目 / 介绍 / 注入同步与验证
+  ├─ core: OpenCode 注入状态文件 + 全局注入插件安装
   ├─ core: 技能用量统计（只读 OpenCode 会话库 + 本地增量索引）
+  ├─ 资源采样：Electron 指标 + 常驻 PowerShell 采集器（仅资源页可见时运行）
   └─ REST API (127.0.0.1)
         │ 同一套 core
 CLI (writ) + MCP (writ mcp)
@@ -147,7 +151,7 @@ CLI (writ) + MCP (writ mcp)
 - 兼容：`~/.claude/skills`、`~/.agents/skills`
 - 项目：每个项目的 `.opencode/skills`、`.claude/skills`、`.agents/skills`
 - `opencode.json(c)` 的 `skills` 配置中的本地目录
-- OpenCode 内置技能：通过本机 OpenCode API `/api/skill` 获取
+- OpenCode 内置、MCP 服务器与第三方插件/运行时技能：通过本机 OpenCode API `/api/skill`、`/api/plugin`、`/api/mcp` 刷新注册表目录；离线 MCP 技能保留上次缓存并标记不可用/过期
 
 扫描规则：
 
@@ -155,6 +159,8 @@ CLI (writ) + MCP (writ mcp)
 - 文件形式的技能：源根目录下的 `*.md`
 - 跳过隐藏目录、`node_modules`、`.git` 等
 - 同 ID 技能按来源优先级判定 winner，其余标记“被覆盖”
+- 统一目录为每个技能标记来源类型（文件/内置/MCP/插件）、归属与置信度；能匹配本地插件路径时归属精确，否则标记推断/未知
+- 文件、内置、MCP、第三方插件与羽书自身技能统一使用同一套激活/默认注入开关；非文件来源只读展示，不直接编辑其内容
 - 读取 `SKILL.md` 的 frontmatter/正文、文件清单、大小和修改时间
 
 ### 2. 技能编辑
@@ -181,7 +187,7 @@ writ skills create my-skill --name "My Skill" --description "..." \
   --body-file body.md --files files.json
 ```
 
-`files.json` 是 `[{ "path": "scripts/check.py", "content": "..." }]`。创建在临时目录完成后再整体写入，失败不会留下半个技能；项目技能默认加入 `activeSkillIds` 并同步 policies，可用 `--no-activate` 或 `activate: false` 关闭。
+`files.json` 是 `[{ "path": "scripts/check.py", "content": "..." }]`。创建在临时目录完成后再整体写入，失败不会留下半个技能；项目技能默认加入 `activeSkillIds` 并同步注入状态，可用 `--no-activate` 或 `activate: false` 只创建文件、不加入激活列表——不在项目允许集合中，因此项目开启同步时模型也看不到它；同步失败会标记错误状态并提示重试。重复 ID 会被拒绝，不隐式覆盖其他来源的同名技能。
 
 创建或编辑后可以检查：
 
@@ -189,22 +195,37 @@ writ skills create my-skill --name "My Skill" --description "..." \
 writ skills validate <key> --project <project>
 ```
 
-MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `references/`/`examples/`/`assets/` 引用、未在正文说明的顶层脚本、绝对路径和疑似密钥。检查只读，不执行脚本。
+MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `references/`/`examples/`/`assets/` 引用、未在正文说明的顶层脚本、绝对路径和疑似密钥；附属文本文件也会做限量静态检查（不执行脚本）。检查只读。
 
 ### 3. 项目与激活
 
+#### 项目默认目录与日常管理
+
+- 在“设置 → 项目默认值”可配置**默认项目根目录**。旧安装首次启动时若尚未配置，会根据已登记项目的共同父目录推断一次（至少 2 个项目、且同一父目录占比 ≥ 60%）；之后以保存的值为准，清空后不会再次自动推断。
+- 新建项目的父目录默认填入该目录；导入/选择文件夹时目录选择器从此处开始。单次操作可改选其他目录，不会修改默认设置。
+- 父目录必须是已存在的目录（可在目录选择器中新建文件夹）；新建项目不再自动创建不存在的父目录。
+- 项目页支持按名称/介绍标题/路径搜索，按类型与状态筛选，按最近打开/名称/新建时间排序；侧边栏“最近项目”按真实打开时间排序。卡片“更多”菜单提供打开文件夹、编辑名称、从列表移除。
+- **编辑名称**只修改羽书列表与侧边栏的显示名；可在弹窗中勾选“同时更新项目介绍标题”，同步修改 `.writ/intro.json` 的 `name` 并重写 `.writ/PROJECT.md` 标题。
+- **移动 / 重命名文件夹**修改磁盘路径并保持项目 ID 不变；同卷直接原子移动，跨盘先复制到临时目录、逐文件校验后切换，旧源目录作为同盘隔离副本保留到“数据管理”页手动清理。提交后自动重定位 `.writ/config-sync.json` 目标、重新同步 OpenCode 配置与注入状态文件，更新统一目录缓存和用量路径历史。
+- **重新定位**用于目录已被外部移动/改名的路径丢失项目：不搬文件，只校验新目录 `.writ/project.json` 的项目 ID 匹配后更新登记路径、配置目标、注入状态文件与用量归属。
+- **从列表移除**只移除注册信息，保留源码、`.writ` 与 OpenCode 配置；**移除并清理羽书痕迹**还会移除项目 OpenCode 配置中羽书托管的旧 policies/instructions（保留其他用户配置与注释），把 `.writ/.skilldeck` 移入集中回收站，并同步从注入状态文件移除项目；源码、`.opencode/skills`、用量历史与技能备份始终保留。清理时会校验配置目标必须在项目根目录内，否则拒绝执行。
+- 嵌套项目：包含其他登记项目的父项目默认禁止移动；可先把子项目迁出到所有登记项目之外，再移动父项目。
+- 迁移/清理使用跨进程项目锁、阶段日志与启动恢复；跨盘或元数据切换失败/中断时会保留可恢复状态，不会向旧路径重建 `.writ`。旧日志恢复失败会阻塞同项目新操作；损坏/截断日志会以“需要恢复”状态保留展示，不静默忽略。不提供成功迁移后的一键撤销，也不提供删除源码目录。
+
 项目元数据保存在 `<项目>/.writ/project.json`：
 
-- `activeSkillIds`：当前项目激活的技能
+- `activeSkillIds`：当前项目注入/激活的技能 ID（统一包含文件、内置、MCP、第三方插件与羽书自身技能）
 - `projectType`：`real` / `coursework` / `experiment` / `other`
-- `includeBuiltins`、`strictSkills`、`syncEnabled`、`injectIntro`
+- `syncEnabled`：启用注入管理与项目介绍同步（关闭后 OpenCode 对该项目回退默认技能集合）
+- `injectIntro`：同步 `.writ/PROJECT.md` instructions
+- `includeBuiltins`、`strictSkills`：0.6 兼容字段；`includeBuiltins` 写入会映射为内置技能 ID 批量增删，`strictSkills` 被忽略；旧项目启动时按 `injectionSchemaVersion` 迁移
 
-激活操作会触发同步，把未激活技能写成项目 OpenCode `policies`。同步状态记录在 `.writ/config-sync.json`，包括目标配置、托管 policies、上次同步/验证时间。
+激活/注入操作会同步全局注入状态文件 `%APPDATA%\羽书\opencode-injection.json`，插件热重载无需重启 OpenCode。项目 OpenCode 配置只维护 `.writ/PROJECT.md` instructions 并清理旧托管策略，不再写入 `skill.use` deny。同步状态记录在 `.writ/config-sync.json`，包括目标配置、旧托管 policies/instructions、基线哈希、上次同步/验证时间。
 
 ### 4. 静态检查与深度验证
 
-- **策略检查（静态）**：读取项目配置，确认每个未激活技能最后命中的是 `deny`；同时检查全局/根配置是否有更宽的 `allow`。不启动模型。
-- **深度验证**：调用免费模型 `opencode-go/hy4-flash-free`，在项目目录创建 OpenCode 会话，让模型列出真实可见的技能 ID，再与期望列表比对。会创建一个 OpenCode 会话，详见下面的敏感操作说明。
+- **注入检查（静态）**：检查全局注入开启、注入插件已安装且版本一致、状态文件有效并包含当前项目最新 `activeSkillIds`、无旧托管策略残留，以及真实项目 location 的 OpenCode `/api/skill` 注册表中允许且有 description 的技能存在且未关闭自动展示、未注入技能不再出现在注册表。不启动模型。
+- **深度验证**：调用免费模型 `opencode-go/hy4-flash-free`，在项目目录创建 OpenCode 会话，让模型列出真实可见的技能 ID，再与期望列表比对。结果包含 `injectedSkillIds`、`unexpectedVisibleSkillIds`（模型列出但不在期望集合，旧 `stillVisibleInactiveSkillIds` 同值保留）和 `missingActiveSkillIds`；只有 unexpectedVisible、missingActive、静态注入问题都为空时才标记“通过/synced”，否则显示未通过原因。会创建一个 OpenCode 会话，详见下面的敏感操作说明。
 
 ### 5. 项目介绍
 
@@ -227,7 +248,7 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 - 图片导入后自动缩放到最长边 2560，转为 WebP 存入 `%APPDATA%\羽书\backgrounds`
 - 适配方式、模糊、遮罩、亮度、饱和度，以及沉浸/均衡/清晰预设
 - 主题色：跟随背景、经典青色、手动选色
-- 自动模式从背景提取种子色，在 OKLCH 空间派生强调色、面板和文字色，并检查对比度；灰度图片自动回退到经典主题
+- 自动模式从背景提取种子色，在 OKLCH 空间派生强调色、面板和文字色，并检查对比度；灰度图片自动回退到经典主题（手动选色模式保留用户选择）
 
 背景修改会即时预览，点击“保存设置”后写入配置。图片只在本机处理，不上传。
 
@@ -237,13 +258,14 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 
 | 操作 | 触发方式 | 需要什么 | 作用范围 | 是否联网/调模型 |
 |---|---|---|---|---|
-| 技能扫描 | 启动、手动刷新、文件变化 | 本地文件系统 + 本机 OpenCode 服务 | 读取全局/项目技能目录、`opencode.json(c)` 的 `skills` 路径、`SKILL.md` 元数据/正文 | **不调模型、不联网** |
-| 技能用量统计 | 打开“用量统计”、刷新、CLI/MCP/API | 本机 OpenCode 会话库 | 只读 `opencode.db` 中的技能 ID、文件路径、时间、项目；不读提示词正文/工具输出 | **不调模型、不联网** |
-| 激活同步 | 点击卡片/保存设置后自动 | 项目路径 | 写项目 `.opencode/opencode.json(c)` 的 `policies`/`instructions`，写前备份 | 不调模型 |
+| 技能扫描 | 启动、手动刷新、文件变化 | 本地文件系统 + 本机 OpenCode 服务 | 读取全局/项目技能目录、`opencode.json(c)` 的 `skills` 路径、`SKILL.md` 元数据/正文，以及 `/api/skill`、`/api/plugin`、`/api/mcp` 注册表目录（缓存到本地） | **不调模型、不联网** |
+| 技能用量统计 | 启动后后台增量扫描（启用时）、打开“用量统计”、刷新、CLI/MCP/API | 本机 OpenCode 会话库 | 只读 `opencode.db` 中的技能 ID、技能内文件相对路径、时间、会话目录和项目；不持久化完整 shell 命令/workdir，不读提示词正文/工具输出 | **不调模型、不联网** |
+| 注入同步 | 点击卡片/保存设置/项目移动清理后自动 | 项目路径、应用数据目录、OpenCode 全局插件目录 | 原子写 `opencode-injection.json`；安装/更新 `~/.config/opencode/plugins/winged-writ-injection.js`；清理项目旧托管 policies/instructions 并维护 `PROJECT.md` instructions，写前备份 | 不调模型 |
+| 修复/移除注入插件 | 默认技能页/设置页按钮、CLI、API | OpenCode 全局插件目录 | 安装/更新插件文件（旧文件先备份）或移入回收站并关闭注入 | 不调模型、不联网 |
 | 项目介绍自动识别 | 手动点击 | 本地文件 | 读 README/package.json 等，生成草稿；不保存不写入 | 不调模型 |
 | 深度验证 | 手动点击“深度验证” | OpenCode、免费模型、网络 | 在项目目录创建 OpenCode 会话，让模型列出可见技能 ID | **会调免费模型，可能发送项目上下文** |
-| 本地 API | 外部客户端请求 | `127.0.0.1` + Bearer token | 技能/项目 CRUD、介绍、激活 | 本身不调模型 |
-| MCP / CLI | 模型或用户调用 | 本机 Node/OpenCode | 读写技能、项目、介绍、激活 | 本身不调模型 |
+| 本地 API | 外部客户端请求 | `127.0.0.1` + Bearer token | 技能/项目 CRUD、介绍、激活、注入状态与默认技能 | 默认不调模型；仅显式 `verify` `deep=true` 时调用免费模型 |
+| MCP / CLI | 模型或用户调用 | 本机 Node/OpenCode | 读写技能、项目、介绍、激活、注入状态与默认技能 | 默认不调模型；仅显式深度验证（`verify --deep` / `verify_project_skills(deep=true)`）调用免费模型 |
 | 安装 MCP | 设置页按钮 | 全局 `opencode.jsonc` | 写 `mcp.servers.writ`，写前备份 | 不调模型 |
 | 安装 CLI | 设置页按钮 | 本地 AppData | 复制 CLI 到 `%APPDATA%\羽书\cli` | 不联网 |
 | 文件监听 | 自动 | 本地文件系统 | 监听技能目录和项目 `.writ`/`.opencode` | 只读事件，不调模型 |
@@ -254,7 +276,7 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 扫描是 **本地只读操作**：
 
 - 只读取上述技能目录和 `opencode.json(c)`
-- 调用本机 OpenCode API `GET /api/skill` 获取内置技能与注册信息
+- 调用本机 OpenCode API `GET /api/skill`、`/api/plugin`、`/api/mcp` 刷新统一目录与注册信息（MCP 离线时保留上次缓存并标不可用/过期）
 - 不调用 `opencode run`，不请求任何模型提供商
 - 不上传文件；文件内容只在界面打开/编辑时读取
 
@@ -268,17 +290,18 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 - 用户在提示词里 `@技能`
 - 技能目录内被 `read`/`edit`/`write`/`grep`/`glob`/`shell` 明确引用的文件
 
-首次扫描会建立本地索引，使用分页读取并在界面显示进度；之后按 `rowid` 增量扫描，只处理新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。扫描在后台分页执行，不阻塞窗口。
+启用用量统计时，应用启动约 3.5 秒后会在后台检查并增量扫描；首次扫描建立本地索引并分页显示进度，之后按 `rowid` 增量扫描新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。扫描在后台分页执行，不阻塞窗口。设置中关闭“允许读取 OpenCode 会话数据库”后，启动/刷新/重建/扫描都不会读取源库，数据管理页会禁用扫描与重建按钮并提示已关闭。
 
-统计只提取技能 ID、文件路径、时间、会话目录和项目；**不读取提示词正文或工具输出，不修改技能文件，不上传数据**。OpenCode 数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本。
+统计只持久化技能 ID、技能内文件相对路径（以及文件/目录类型、是否近似解析）、时间、会话目录和项目归属；**不持久化完整 shell 命令或 workdir，不读取提示词正文或工具输出，不修改技能文件，不上传数据**。OpenCode 数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本；多来源事件按事件键去重并集，源库 rowid 下降或 `page_count` 变化只重置游标重扫，不会自动删除本地已索引历史。
 
 边界：
 
 - 只是出现在“可用技能”列表不算调用
 - 内置技能只有调用次数，没有文件明细
 - `shell` 文件引用是尽力解析，界面会标“近似”
-- OpenCode 升级导致表结构变化时，功能会显示“不支持”，不影响其他功能
-- CLI 的 `usage` 命令需要 Node.js 22.13+（22.12 需要 `--experimental-sqlite`）；GUI 使用 Electron 自带 Node 24
+- OpenCode 升级导致表或必需列变化时，功能会显示“不支持”，不影响其他功能
+- 没有可识别的技能目录时不记录文件触达（fail-closed）
+- CLI 与 MCP 需要 Node.js 22.13+（CLI 启动时会检查版本）；GUI 使用 Electron 自带 Node 24
 
 ### 数据管理与技能备份
 
@@ -292,12 +315,36 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 技能备份支持：
 
 - **备份技能**：把全局或项目技能打包到 `%APPDATA%\羽书\backups\skills`
-- **导出备份**：另存为 `.zip`
-- **导入备份**：先进入备份仓库，不直接写技能目录
-- **恢复备份**：恢复到全局或项目 `.opencode/skills`，支持跳过/覆盖/重命名
-- 覆盖前自动创建“恢复前”备份；删除技能前自动创建“删除前”备份
+- **导出备份**：另存为 `.zip`；默认拒绝覆盖已有文件，显式 `overwrite`/`--overwrite` 才覆盖
+- **导入备份**：先进入备份仓库，不直接写技能目录；校验归档中央目录、压缩比、条目数、大小与 sha256，拒绝 Zip Slip、ADS/保留设备名和 Zip Bomb
+- **恢复备份**：恢复到全局或项目 `.opencode/skills`，支持跳过/覆盖/重命名；先暂存并校验完整后替换，失败不留下不完整新目录
+- 覆盖前自动创建“恢复前”备份（按实际恢复目标范围创建，备份失败则中止恢复）；删除技能前自动创建“删除前”备份（备份失败中止删除）
+- 手动编辑/配置覆盖前也同样要求备份成功；备份/恢复失败会明确报错而不是继续写入；设置页“清理过期备份”同时按保留天数和每个文件最大版本数裁剪
 
 归档只包含文件技能，不包含 OpenCode 内置技能；项目配置和 `intro.json` 仍随项目目录保存。
+
+### 资源管理（只读）
+
+侧边栏“资源”（`Ctrl+6`）在普通权限下提供只读观察，不结束进程、不修改优先级，也不要求管理员权限：
+
+- **概览**：整机 CPU（100% = 全部逻辑核心）、物理内存、固定磁盘卷可用空间；羽书后台状态（文件监听、本地 API、用量扫描、资源采集器、Electron 各进程）；共享与未归属摘要。
+- **项目资源**：按登记项目展示可归属进程数、CPU 与内存合计，可展开进程明细并跳转项目详情；每个项目可手动“统计磁盘占用”，单任务队列、忽略符号链接/junction、可取消，结果只保存在内存中。
+- **系统进程**：只读进程列表，支持按进程名/PID 搜索、按归属筛选、按 CPU/内存/名称排序，以及平铺/进程树视图。
+
+归属规则（界面会明确标注为近似归属）：
+
+- **羽书自身**：`app.getAppMetrics()` 返回的 Electron 进程与资源采集器自身，不摊入项目。
+- **项目进程**：进程命令行中出现已登记项目路径，按路径边界匹配；嵌套项目按最长路径优先；同时命中多个不同项目时不归属任何项目并计入歧义告警。
+- **OpenCode 共享服务**：识别共享常驻服务根进程及其未明确命中项目路径的 PTY/MCP 后代，单独展示且不计入项目合计；若后代命令行明确命中单个项目路径，则归入该项目；同时命中多个项目时计入“未归属/多项目歧义”并告警，不并入共享合计。
+- **其余进程**：计入未归属，不猜测；访问状态要求 CPU、命令行、工作集和私有内存四项都可用才显示“完整”，部分或全部不可读分别显示“受限/无权限”，缺省值显示“—”，不按 0 处理。
+
+采样与隐私边界：
+
+- 只在资源页打开、窗口可见且未最小化时采样；离开页面、最小化/隐藏窗口、手动暂停或退出应用时停止采样并清理采集器，不产生孤儿进程。
+- CPU 需要前后两次采样计算差值；采集器在读取进程 CPU 的前后记录 `cpuAtMs` 时间戳作为差值锚点，首帧只建立基线，约 0.6 秒后出现 CPU 数值，不用 0 冒充；采集间隔约 2 秒。物理内存/固定磁盘卷约每 10 秒刷新一次，界面会显示真实采样时间/旧数据提示。
+- 采集器是单个常驻隐藏 Windows PowerShell 5.1 子进程，按需读取 `Get-Process` 与进程元数据（不采集可执行文件路径）；结果仅在主进程内存中组装，不写入数据库，不提供历史趋势。
+- 不显示、记录或持久化完整命令行、可执行文件路径、用户名和环境变量；原始命令行只在主进程内用于路径归属判断。暂停采样时保留的旧快照会明确标记为暂停前/旧数据。
+- 资源页数据只通过 GUI IPC 提供；不新增 REST / CLI / MCP 资源采样接口。
 
 ### 深度验证：唯一会调用模型的常规操作
 
@@ -318,15 +365,17 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 - 会在**当前项目目录**创建一个 OpenCode 会话
 - OpenCode 会加载该项目的正常上下文，例如 `AGENTS.md`、`instructions`（包括 `.writ/PROJECT.md`）、技能列表元数据等，并发送给模型提供商
 - 当前实现带 `--auto`，用于避免模型尝试调用工具时卡在权限提示；提示词要求模型“不要调用任何工具”，但这**不是硬沙箱**
-- 如果项目上下文（`AGENTS.md`、项目介绍、技能正文等）包含密钥、内部地址或敏感业务信息，深度验证前应先清理，或只使用“策略检查”
+- 如果项目上下文（`AGENTS.md`、项目介绍、技能正文等）包含密钥、内部地址或敏感业务信息，深度验证前应先清理，或只使用“注入检查”
 - 不想联网/调模型时，不要点“深度验证”；静态检查不需要模型
 
 ### 本地 API / MCP / CLI 的权限范围
 
-- 本地 API 只绑定 `127.0.0.1`，`/api/v1/*` 需要 Bearer token；token 在设置页可查看/复制/轮换
-- 持有 token 的客户端可以调用技能/项目 CRUD、介绍、激活等接口；不要把 token 暴露给不可信页面或脚本
+- 本地 API 只绑定 `127.0.0.1`，`/api/v1/*` 需要 Bearer token；`/health` 与 `/openapi.json` 公开；认证每次请求读取当前配置，token 在设置页可查看（支持明文/掩码切换）/复制/轮换，轮换后旧 token 立即失效
+- 持有 token 的客户端可以调用技能/项目 CRUD、介绍、激活等接口；`PATCH /api/v1/settings` 拒绝修改 `api.*` 字段，避免把打码值写回或绕开 GUI 的 API 启停/端口/token 管理；不要把 token 暴露给不可信页面或脚本
+- REST `POST /api/v1/projects/:id/skills/verify` 支持可选 `{ deep, model }`；默认只做静态检查，仅显式 `deep=true` 才创建 OpenCode 会话调用模型
 - MCP 通过 stdio 运行（`writ mcp`），由 OpenCode 启动；工具拥有当前用户对本机技能/项目文件的读写权限
 - CLI 同样以当前用户权限读写技能/项目
+- 资源页的进程与磁盘采样仅通过 GUI IPC 提供，不进入本地 API、CLI 或 MCP
 - 应用不会执行技能脚本；脚本是否运行由 OpenCode/终端决定
 - 安装 MCP 会修改全局 `~/.config/opencode/opencode.jsonc`（写前备份）；安装 CLI 会写 `%APPDATA%\羽书\cli`
 
@@ -334,18 +383,22 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 
 ```
 %APPDATA%\羽书\
-├─ data\writ.db      # 本地数据库：设置、项目缓存、用量索引、备份索引
-├─ config.json            # API token、默认值、外观配置（数据库镜像）
+├─ data\writ.db            # 本地数据库（schema v4）：设置、项目/注册表缓存、用量索引、备份索引
+├─ opencode-injection.json # OpenCode 注入状态文件（默认技能/项目注入集合，插件热重载）
+├─ config.json            # API token、默认值、injection 配置、外观配置（数据库镜像）
 ├─ projects.json          # 项目索引（数据库镜像）
 ├─ backgrounds\           # 自定义背景（归一化后的 WebP）
 ├─ backups\
 │  ├─ skills\             # 技能备份 zip
+│  ├─ config\             # 配置/旧托管策略清理/注入插件备份
 │  └─ db\                 # 数据库备份
-├─ trash\                 # 删除的技能/文件
+├─ trash\                 # 删除的技能/文件/移除的注入插件
 ├─ logs\                  # 应用日志
 └─ cli\                   # 安装的 CLI
 
-OpenCode 数据（羽书只读）：
+OpenCode 数据（羽书只读；插件由羽书安装到 ~/.config/opencode/plugins/）：
+~/.config/opencode/
+└─ plugins\winged-writ-injection.js  # 全局注入插件（遵循 XDG_CONFIG_HOME）
 ~/.local/share/opencode/
 ├─ opencode.db            # 会话数据库；用量统计从这里读取
 ├─ opencode.db-wal
@@ -353,10 +406,10 @@ OpenCode 数据（羽书只读）：
 
 <项目>\
 ├─ .writ\
-│  ├─ project.json        # 项目元数据、激活列表
+│  ├─ project.json        # 项目元数据、统一注入集合（activeSkillIds）
 │  ├─ intro.json          # 项目介绍
 │  ├─ PROJECT.md          # 从 intro.json 生成，供 OpenCode instructions
-│  └─ config-sync.json    # 由羽书管理的策略记录
+│  └─ config-sync.json    # 旧托管策略/说明记录与最近同步/验证状态
 └─ .opencode\opencode.json
 ```
 
@@ -384,11 +437,31 @@ writ skills create my-skill --name "My Skill" --description "..." --scope global
 writ skills create my-skill --name "..." --description "..." --scope project --project D:\path\to\project --body-file SKILL.md --files files.json
 writ skills validate <key> [--project <project>]
 writ skills trash <key> --confirm
+writ injection status [--json]
+writ injection sync [--json]
+writ injection repair [--json]
+writ injection restart-opencode --yes [--json]         # 重启 OpenCode 共享服务以加载更新后的注入插件
+writ injection remove-plugin --yes [--json]            # 关闭注入并移除羽书注入插件
+writ default-skills list [--json]
+writ default-skills set <id...> [--json]               # 设置默认技能集合
+writ default-skills set --clear [--json]               # 清空默认技能集合
+writ default-skills add <id> [--json]
+writ default-skills remove <id> [--json]
 writ projects list
+writ projects show <idOrPath>
 writ projects import D:\path\to\project --type real
 writ projects create D:\path\to\parent project-name --type coursework
-writ projects update [project] --type real --include-builtins true --strict false
-writ projects remove [project] --confirm
+writ projects create project-name --type real          # 单参数：使用默认项目根目录
+writ projects update [project] --type real [--include-builtins true --strict false]  # 后两项为兼容参数
+writ projects update [project] --name "新名称" --sync-intro-title
+writ projects remove [project] --confirm               # 支持路径丢失项目按 ID 移除；保留源码与 .writ
+writ projects move [project] --to <parentDir> [--folder-name <name>] [--dry-run] [--confirm] [--no-sync]
+writ projects relocate [project] <path> [--dry-run] [--confirm] [--no-sync]
+writ projects clean [project] [--dry-run] [--confirm]      # 清理托管配置 + .writ 进回收站，保留源码
+writ projects operations [--json]
+writ projects operations recover [project] [--json]   # project 可省略；恢复未完成操作
+writ projects leftovers [--json]
+writ projects leftover-remove <id> --confirm
 writ skills-active [project] --set id1,id2 [--no-sync]
 writ intro get [project]
 writ intro set [project] --file intro.json
@@ -396,20 +469,21 @@ writ intro template
 writ intro detect [project] [--save]
 writ preview [project]
 writ sync [project]
-writ verify [project] [--deep] [--model opencode-go/hy4-flash-free]
+writ verify [project] [--deep] [--model <model>]        # 未传 --model 时使用 WRIT_VERIFY_MODEL 或默认免费模型
 writ usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebuild] [--json]
 writ usage-status [--json]
 writ backup create [--scope global|project] [--project <idOrPath>] [--include-compat] [--note <text>]
 writ backup list [--json]
 writ backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
-writ backup export <id> <path>
+writ backup export <id> <path> [--overwrite]
 writ backup import <path>
+writ backup delete <id> --yes
 writ db info|backup|check|vacuum|clear-usage
-writ doctor
+writ doctor [--json]                  # 含注入状态 injection
 writ mcp
 ```
 
-`--json` 可用于所有读取类命令，方便模型/脚本解析。
+`--json` 可用于所有读取类命令，方便模型/脚本解析。所有项目参数（`[project]`、`--project`）均支持项目 ID、登记路径或省略时从当前目录向上查找；`skills` 命令也接受项目 ID。CLI 需要 Node.js 22.13+；`skills validate` / `verify` / 备份恢复 / 恢复操作 / 不可用用量等失败状态会以非 0 退出（包括 `--json` 模式）。`doctor` 会输出 `lastErrors`、`injection` 并读取历史错误日志。
 
 ## MCP
 
@@ -429,19 +503,34 @@ writ mcp
 }
 ```
 
-工具：`list_skills`、`get_skill`、`validate_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_skill_usage`、`get_usage_status`、`scan_usage`、`get_database_info`、`list_skill_backups`、`create_skill_backup`、`restore_skill_backup`、`export_skill_backup`、`import_skill_backup`、`delete_skill_backup`、`get_current_project`。
+工具（共 44 个）：`list_skills`、`get_skill`、`validate_skill`、`update_skill`、`read_skill_file`、`write_skill_file`、`create_skill`、`list_projects`、`get_project`、`create_project`、`import_project`、`update_project_settings`、`remove_project`、`preview_project_move`、`move_project`、`preview_project_relocate`、`relocate_project`、`preview_project_cleanup`、`clean_project_traces`、`list_project_operations`、`recover_project_operations`、`list_project_leftovers`、`get_project_intro`、`set_project_intro`、`validate_project_intro`、`get_project_skills`、`set_project_skills`、`sync_project_skills`、`verify_project_skills`、`get_injection_status`、`sync_injection`、`get_default_skills`、`set_default_skills`、`get_skill_usage`、`get_usage_status`、`scan_usage`、`get_database_info`、`list_skill_backups`、`create_skill_backup`、`restore_skill_backup`、`export_skill_backup`、`import_skill_backup`、`delete_skill_backup`、`get_current_project`。
 
-`create_skill` 支持 `body`、`files`、`activate`；项目技能默认激活。`validate_skill` 只做静态检查，不执行脚本。
+`create_skill` 支持 `body`、`files`、`activate`；项目技能默认激活。`validate_skill` 只做静态检查，不执行脚本。注入类工具只提供状态查看、同步修复与默认技能读写，**不提供移除注入插件能力**（需在桌面应用、CLI `--yes` 或 REST `confirm=true` 显式确认）。
 
-MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机 Node 和已安装的 CLI。
+项目工具补充：
+
+- `create_project` 的 `parentDir` 可省略，省略时使用默认项目根目录。
+- `update_project_settings` 支持 `name` + `syncIntroTitle: true`，改名时可选同步介绍标题。
+- `remove_project` 从羽书列表移除项目（`confirm: true` 必需）；只移除注册信息，保留源码、`.writ` 与 OpenCode 配置；路径丢失时可用项目 ID 移除。
+- `preview_project_move` / `move_project`：预检并移动/重命名项目目录；`move_project` 需 `confirm: true`。跨盘旧源副本只读列在 `list_project_leftovers`，MCP 不提供删除保留副本。
+- `preview_project_relocate` / `relocate_project`：预检并重新定位路径丢失项目；`relocate_project` 需 `confirm: true`。
+- `preview_project_cleanup` / `clean_project_traces`：预览并执行“移除并清理羽书痕迹”；`clean_project_traces` 需 `confirm: true`，不删除源码。
+- `recover_project_operations`：恢复未完成项目操作，参数 `project` 可选（ID/路径）；不依赖桌面应用。
+- `get_project_skills` 返回完整扫描字段（含 `sources` 与 `opencodeError`）；`export_skill_backup` 支持 `overwrite`（默认拒绝覆盖已有 zip）。
+
+MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机 Node.js 22.13+ 和已安装的 CLI。
 
 ## 本地 API
 
 - 默认 `http://127.0.0.1:47831`，只绑定 localhost
-- `/health` 不需要 token；`/openapi.json` 可公开访问
-- `/api/v1/*` 需要 `Authorization: Bearer <token>`
-- token 在设置页查看/复制/轮换
+- `/health` 和 `/openapi.json` 不需要 token，可公开访问；`/api/v1/*`（包括 `/api/v1/openapi.json`）需要 `Authorization: Bearer <token>`
+- 带 `Origin` 的请求被拒绝；token 在设置页查看（支持明文/掩码切换）/复制/轮换，轮换后旧 token 立即失效
 - 端口被占用时自动尝试后续端口，并把实际端口写回配置
+- 请求体/查询参数做运行时校验，错误响应使用统一的 `{ error: { code, message, details? } }`；未知异常返回 500，缺少确认返回 400 `CONFIRM_REQUIRED`（query 或 JSON body 的 `confirm`/`yes` 均可）
+- `PATCH /api/v1/settings` 允许修改非 `api` 设置（包括 `projects.defaultRoot` 与 `injection.*`），但拒绝任何 `api` 字段；API 开关/端口/token 请在桌面应用设置页管理
+- 注入与默认技能：`GET /api/v1/injection/status`、`POST /api/v1/injection/repair|sync`、`POST /api/v1/injection/restart-opencode?confirm=true`、`POST /api/v1/injection/remove-plugin?confirm=true`、`GET/PUT /api/v1/default-skills`；项目 skills 响应包含 `registryPlugins`
+- `POST /api/v1/projects/:id/skills/verify` 支持可选 `{ deep, model }`（默认仅静态检查；`deep=true` 才调用模型）
+- `/openapi.json` 提供完整路由、安全声明、参数与基础请求/响应 schema，并由测试校验与路由一致
 
 主要路由：
 
@@ -451,22 +540,51 @@ POST   /api/v1/skills
 GET    /api/v1/skills/:key
 PATCH  /api/v1/skills/:key
 GET    /api/v1/skills/:key/validate
+GET    /api/v1/skills/:key/files?path=...
+PUT    /api/v1/skills/:key/files
+POST   /api/v1/skills/:key/files
+DELETE /api/v1/skills/:key/files?path=...&confirm=true
 GET    /api/v1/projects
+POST   /api/v1/projects                         # parentDir 可省略，使用默认项目根目录
 POST   /api/v1/projects/import
+GET    /api/v1/projects/:id
+PATCH  /api/v1/projects/:id                     # 白名单字段；支持 name + syncIntroTitle
+DELETE /api/v1/projects/:id?confirm=true        # 只移除注册；legacy deleteMetadata=true 走清理流程
+GET    /api/v1/projects/operations
+POST   /api/v1/projects/operations/recover      # 可选 { projectId }
+GET    /api/v1/projects/leftovers
+DELETE /api/v1/projects/leftovers/:id?confirm=true
+POST   /api/v1/projects/:id/move/preview
+POST   /api/v1/projects/:id/move                # { targetParent, folderName, confirm: true, sync? }
+POST   /api/v1/projects/:id/relocate/preview
+POST   /api/v1/projects/:id/relocate            # { path, confirm: true, sync? }
+POST   /api/v1/projects/:id/clean/preview
+POST   /api/v1/projects/:id/clean               # { confirm: true }；清理托管配置 + .writ 进回收站
 GET    /api/v1/projects/:id/overview
 GET    /api/v1/projects/:id/intro
 PUT    /api/v1/projects/:id/intro
+POST   /api/v1/projects/:id/intro/validate
 GET    /api/v1/projects/:id/skills
-PUT    /api/v1/projects/:id/skills
+PUT    /api/v1/projects/:id/skills              # { activeSkillIds: string[], sync?: boolean }
+POST   /api/v1/projects/:id/skills/preset
 GET    /api/v1/projects/:id/skills/preview
 POST   /api/v1/projects/:id/skills/sync
-POST   /api/v1/projects/:id/skills/verify
+POST   /api/v1/projects/:id/skills/verify       # 可选 { deep, model }，默认静态
 GET    /api/v1/usage
 GET    /api/v1/usage/skills/:id
 POST   /api/v1/usage/refresh
 POST   /api/v1/usage/scan
 GET    /api/v1/usage/status
 DELETE /api/v1/usage/history?confirm=true
+GET    /api/v1/settings                         # token 打码为 ***
+PATCH  /api/v1/settings                         # 含 projects.defaultRoot、injection.*；拒绝 api.*；未知字段会被拒绝
+GET    /api/v1/injection/status
+POST   /api/v1/injection/repair
+POST   /api/v1/injection/sync
+POST   /api/v1/injection/restart-opencode?confirm=true
+POST   /api/v1/injection/remove-plugin?confirm=true
+GET    /api/v1/default-skills
+PUT    /api/v1/default-skills                   # { defaultSkillIds: string[] }
 GET    /api/v1/db/info
 POST   /api/v1/db/backup
 POST   /api/v1/db/check
@@ -476,18 +594,20 @@ POST   /api/v1/skill-backups
 GET    /api/v1/skill-backups/:id
 POST   /api/v1/skill-backups/import
 POST   /api/v1/skill-backups/:id/restore
-POST   /api/v1/skill-backups/:id/export
+POST   /api/v1/skill-backups/:id/export         # { targetPath, overwrite? }，默认拒绝覆盖已有 zip
 DELETE /api/v1/skill-backups/:id?confirm=true
+GET    /openapi.json                            # 公开
+GET    /api/v1/openapi.json                     # 需 Bearer
 ```
 
 ## 项目结构
 
 ```
 src/
-├─ core/      # 技能扫描、编辑、项目、介绍、激活、OpenCode 交互、用量索引、技能备份、数据库
-├─ main/      # Electron 主进程、IPC、REST API、文件监听、后台任务
+├─ core/      # 技能扫描/统一目录、编辑、项目、介绍、注入式激活、OpenCode 交互、用量索引、技能备份、数据库
+├─ main/      # Electron 主进程、IPC、REST API、文件监听、后台任务、资源采样
 ├─ preload/   # contextBridge 暴露的 typed API
-├─ renderer/  # React 界面、用量统计页、数据管理页与技能详情页签
+├─ renderer/  # React 界面、默认技能页、用量统计页、数据管理页、资源页与技能详情页签
 ├─ cli/       # CLI + MCP server
 └─ shared/    # 共享类型与 IPC 契约
 tests/        # Vitest 单元测试
@@ -513,19 +633,25 @@ node dist/cli/writ.cjs doctor
 
 - 安装包未签名，Windows SmartScreen 可能提示
 - 不执行技能脚本；脚本编辑后需在 OpenCode/终端里运行
-- 不提供 zip 导入导出、技能市场、拖拽排序、云同步
-- 内置技能由项目统一开关控制，不能单独切换
+- 不提供技能市场、拖拽排序、云同步
+- 内置、MCP、第三方插件与文件技能统一由默认技能/项目注入集合控制，不再单独区分“允许内置技能”或严格模式；MCP 离线时只保留缓存并标记不可用；插件归属无法精确匹配本地路径时只能推断
+- 技能注入依赖羽书安装的 OpenCode 全局注入插件；状态文件缺失、损坏或版本不匹配时插件会 fail-open（不过滤）并在设置页、默认技能页和 `writ doctor` 报告；该机制不是安全沙箱，隐藏技能不等于阻止模型通过 shell/read 访问磁盘文件
+- MCP 技能解析器可能先触发一次 skills/get 再被权限 hook 拦截（不返回正文）；技能可见性仍建议用深度验证复核
 - 深度验证会创建一个 OpenCode 会话，依赖 OpenCode 服务和免费模型可用
 - 用量统计读取 OpenCode 内部会话表；OpenCode 升级改表时会降级为“不支持”
-- 用量统计只能看到工具级文件访问，技能正文内嵌内容不产生文件级记录
-- 项目级 `policies` 可能被全局 `policies` 覆盖；应用会提示，请用深度验证复核
-- 目前只在 Windows 11 上完成实测
+- 用量统计只能看到工具级文件访问，技能正文内嵌内容不产生文件级记录；本地索引只保存技能内派生路径，不保存完整命令
+- 语义化版本升级时的数据迁移会重建 `usage_file_touches` 派生表并触发下一次扫描重算文件明细；数据库 schema v4 新增注册表技能/插件缓存；历史调用事件不因源库 rowid 下降而自动删除
+- 资源页中的项目资源是按命令行路径的近似归属，不提供 cgroup 式精确核算；无权限进程只显示受限/无权限
+- 资源页只读，不提供结束进程、调整优先级或按需提权
+- 目前只在 Windows 11 上完成实测；资源采集器使用 PowerShell 5.1 与 Windows 10/11 可用的标准 CIM 类，但未在 Windows 10 实机单独验证
 
 ## 文档
 
 - [使用指南](docs/USER_GUIDE.md)
 - [项目介绍格式](docs/INTRO_FORMAT.md)
 - [AI 提示词](docs/AI_PROMPTS.md)
+- [注入式技能管理（0.7）](docs/development/INJECTION_MANAGEMENT_0.7.md)
+- [审查决策记录](docs/development/REVIEW_DECISIONS_2026-12.md)
 - `resources/templates/intro.schema.json`
 
 ## License

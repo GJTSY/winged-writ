@@ -1,6 +1,14 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser'
+import {
+  applyEdits,
+  findNodeAtLocation,
+  getNodeValue,
+  modify,
+  parse,
+  parseTree,
+  type ParseError
+} from 'jsonc-parser'
 import type {
   ActivationPlan,
   ActivationPolicyStatement,
@@ -16,10 +24,13 @@ import {
   pathExists,
   readTextFile
 } from './fs-utils.js'
+import { isPathWithinCanonicalRoot } from './path-identity.js'
 import { scanSkills } from './scanner.js'
 import { listVisibleSkillsWithModel } from './opencode.js'
 import { findGlobalOpencodeConfig } from './opencode-config.js'
 import { readProjectIntro, writeProjectMarkdown } from './intro.js'
+import { getInjectionStatus, readInjectionStateFile } from './skill-injection.js'
+import { loadAppConfig } from './config.js'
 import {
   configSyncSidecarPath,
   readProjectSidecar,
@@ -28,6 +39,8 @@ import {
 
 export interface ConfigSyncSidecar {
   target?: string
+  /** 相对项目根目录的配置目标；移动/重定位项目后优先使用它 */
+  targetRelative?: string
   managedPolicies?: ActivationPolicyStatement[]
   managedInstructions?: string[]
   baseHash?: string
@@ -39,6 +52,8 @@ export interface ConfigSyncSidecar {
   modelVisibleSkillIds?: string[]
   deepVerified?: boolean
   deepModel?: string
+  injectedSkillIds?: string[]
+  unexpectedVisibleSkillIds?: string[]
 }
 
 const DEFAULT_SCHEMA = 'https://opencode.ai/config.json'
@@ -55,8 +70,58 @@ function isPolicyStatement(value: unknown): value is ActivationPolicyStatement {
   return typeof item.action === 'string' && typeof item.resource === 'string' && (item.effect === 'allow' || item.effect === 'deny')
 }
 
-async function findConfigTarget(project: Project, previousTarget?: string): Promise<string> {
-  if (previousTarget && (await pathExists(previousTarget))) return previousTarget
+function isRelativeSafe(relative: string): boolean {
+  const normalized = path.normalize(relative)
+  return Boolean(relative.trim()) && !path.isAbsolute(normalized) && !normalized.startsWith('..') && normalized !== '.'
+}
+
+export function relativeConfigTarget(projectPath: string, targetPath: string): string | null {
+  const relative = path.relative(path.resolve(projectPath), path.resolve(targetPath))
+  if (!relative || !isRelativeSafe(relative)) return null
+  return relative.replaceAll('\\', '/')
+}
+
+/**
+ * 解析项目 OpenCode 配置目标，保证目标位于项目根目录内。
+ * 返回 error 表示侧车记录指向项目外部或包含非法相对路径，调用方应拒绝移动/清理。
+ */
+export function resolveSidecarConfigTarget(
+  projectPath: string,
+  sidecar: ConfigSyncSidecar
+): { targetPath: string; relative: string; error?: string } {
+  const root = path.resolve(projectPath)
+  if (typeof sidecar.targetRelative === 'string' && sidecar.targetRelative.trim()) {
+    if (!isRelativeSafe(sidecar.targetRelative)) {
+      return { targetPath: path.join(root, '.opencode', 'opencode.json'), relative: '', error: '配置目标的相对路径不合法' }
+    }
+    const targetPath = path.resolve(root, sidecar.targetRelative)
+    const relative = relativeConfigTarget(root, targetPath)
+    if (!relative) {
+      return { targetPath, relative: '', error: '配置目标不在项目目录内' }
+    }
+    return { targetPath, relative }
+  }
+  if (typeof sidecar.target === 'string' && sidecar.target.trim()) {
+    const targetPath = path.resolve(sidecar.target)
+    const relative = relativeConfigTarget(root, targetPath)
+    if (!relative) {
+      return { targetPath, relative: '', error: `配置目标不在项目目录内：${targetPath}` }
+    }
+    return { targetPath, relative }
+  }
+  return { targetPath: path.join(root, '.opencode', 'opencode.json'), relative: '.opencode/opencode.json' }
+}
+
+async function findConfigTarget(project: Project, sidecar: ConfigSyncSidecar = {}): Promise<string> {
+  const resolved = resolveSidecarConfigTarget(project.path, sidecar)
+  if (resolved.error) throw new Error(resolved.error)
+  const explicitTarget = Boolean(
+    (typeof sidecar.targetRelative === 'string' && sidecar.targetRelative.trim()) ||
+      (typeof sidecar.target === 'string' && sidecar.target.trim())
+  )
+  const previousTarget = resolved.targetPath
+  if (explicitTarget && (await pathExists(previousTarget))) return previousTarget
+  // 无显式 sidecar 记录时严格按优先级探测，不能被默认 `.opencode/opencode.json` 抢先命中。
   const candidates = [
     path.join(project.path, '.opencode', 'opencode.jsonc'),
     path.join(project.path, '.opencode', 'opencode.json'),
@@ -66,7 +131,13 @@ async function findConfigTarget(project: Project, previousTarget?: string): Prom
   for (const candidate of candidates) {
     if (await pathExists(candidate)) return candidate
   }
-  return path.join(project.path, '.opencode', 'opencode.json')
+  return explicitTarget ? previousTarget : path.join(project.path, '.opencode', 'opencode.json')
+}
+
+async function assertSafeConfigTarget(projectPath: string, targetPath: string): Promise<void> {
+  if (!(await isPathWithinCanonicalRoot(projectPath, targetPath))) {
+    throw new Error('配置目标经过符号链接或 junction，或不在真实项目目录内')
+  }
 }
 
 async function readConfigText(target: string): Promise<string> {
@@ -81,6 +152,74 @@ function parseConfig(text: string): { value: Record<string, unknown>; errors: Pa
   if (errors.length) return { value: {}, errors }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { value: {}, errors: [] }
   return { value: value as Record<string, unknown>, errors: [] }
+}
+
+function findCommaInRange(text: string, start: number, limit: number): number {
+  let cursor = start
+  while (cursor < limit) {
+    const char = text[cursor]
+    if (char === '/') {
+      if (text[cursor + 1] === '/') {
+        const lineEnd = text.indexOf('\n', cursor + 2)
+        cursor = lineEnd < 0 ? limit : lineEnd + 1
+        continue
+      }
+      if (text[cursor + 1] === '*') {
+        const blockEnd = text.indexOf('*/', cursor + 2)
+        cursor = blockEnd < 0 ? limit : blockEnd + 2
+        continue
+      }
+    }
+    if (char === ',') return cursor
+    cursor += 1
+  }
+  return -1
+}
+
+function removeArrayElementPreservingComments(text: string, key: string, index: number): string {
+  const errors: ParseError[] = []
+  const tree = parseTree(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (!tree || errors.length) return text
+  const arrayNode = findNodeAtLocation(tree, [key])
+  if (!arrayNode || arrayNode.type !== 'array' || !arrayNode.children) return text
+  const child = arrayNode.children[index]
+  if (!child) return text
+  const children = arrayNode.children
+  const nodeEnd = child.offset + child.length
+  if (children.length === 1) {
+    return text.slice(0, child.offset) + text.slice(nodeEnd)
+  }
+  if (index < children.length - 1) {
+    const next = children[index + 1]
+    const comma = findCommaInRange(text, nodeEnd, next.offset)
+    const end = comma >= 0 ? comma + 1 : nodeEnd
+    return text.slice(0, child.offset) + text.slice(end)
+  }
+  const previous = children[index - 1]
+  const comma = findCommaInRange(text, previous.offset + previous.length, child.offset)
+  const start = comma >= 0 ? comma : child.offset
+  return text.slice(0, start) + text.slice(nodeEnd)
+}
+
+function removeMatchingArrayElements(
+  text: string,
+  key: string,
+  matcher: (value: unknown) => boolean
+): string {
+  const errors: ParseError[] = []
+  const tree = parseTree(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (!tree || errors.length) return text
+  const arrayNode = findNodeAtLocation(tree, [key])
+  if (!arrayNode || arrayNode.type !== 'array' || !arrayNode.children) return text
+  const indices: number[] = []
+  for (let index = 0; index < arrayNode.children.length; index += 1) {
+    if (matcher(getNodeValue(arrayNode.children[index]))) indices.push(index)
+  }
+  let next = text
+  for (const index of indices.reverse()) {
+    next = removeArrayElementPreservingComments(next, key, index)
+  }
+  return next
 }
 
 export function mergeConfigText(
@@ -126,18 +265,42 @@ export function mergeConfigText(
   }
 
   const formatting = { insertSpaces: true, tabSize: 2, eol: '\n' }
-  if (policies.length) {
-    const edits = modify(text, ['policies'], policies, { formattingOptions: formatting })
-    text = applyEdits(text, edits)
-  } else if (Object.prototype.hasOwnProperty.call(current, 'policies')) {
-    const edits = modify(text, ['policies'], undefined, { formattingOptions: formatting })
+  // 只删除/追加由羽书管理的数组元素，保留用户数组内部注释、顺序与文本格式。
+  text = removeMatchingArrayElements(
+    text,
+    'policies',
+    (value) => isPolicyStatement(value) && managedPolicyKeys.has(policyKey(value))
+  )
+  text = removeMatchingArrayElements(
+    text,
+    'instructions',
+    (value) => typeof value === 'string' && managedInstructionSet.has(value)
+  )
+
+  const existingTree = parseTree(text, [], {
+    allowTrailingComma: true,
+    disallowComments: false
+  })
+  const existingPoliciesNode = existingTree ? findNodeAtLocation(existingTree, ['policies']) : undefined
+  if (policies.length && !existingPoliciesNode) {
+    const edits = modify(text, ['policies'], keptPolicies, { formattingOptions: formatting })
     text = applyEdits(text, edits)
   }
-  if (instructions.length) {
-    const edits = modify(text, ['instructions'], instructions, { formattingOptions: formatting })
+  for (const policy of policies) {
+    if (keptPolicies.some((existing) => policyKey(existing) === policyKey(policy))) continue
+    const edits = modify(text, ['policies', -1], policy, { formattingOptions: formatting })
     text = applyEdits(text, edits)
-  } else if (Object.prototype.hasOwnProperty.call(current, 'instructions')) {
-    const edits = modify(text, ['instructions'], undefined, { formattingOptions: formatting })
+  }
+  const existingInstructionsNode = existingTree
+    ? findNodeAtLocation(existingTree, ['instructions'])
+    : undefined
+  if (instructions.length && !existingInstructionsNode) {
+    const edits = modify(text, ['instructions'], keptInstructions, { formattingOptions: formatting })
+    text = applyEdits(text, edits)
+  }
+  for (const instruction of instructions) {
+    if (keptInstructions.includes(instruction)) continue
+    const edits = modify(text, ['instructions', -1], instruction, { formattingOptions: formatting })
     text = applyEdits(text, edits)
   }
   return { text, policies, instructions }
@@ -145,40 +308,16 @@ export function mergeConfigText(
 
 export function computeActivationPlan(project: Project, skills: SkillSummary[], targetPath: string): ActivationPlan {
   const active = new Set(project.activeSkillIds)
-  const builtins = skills.filter((skill) => skill.scope === 'builtin')
-  const fileSkills = skills.filter((skill) => skill.scope !== 'builtin' && skill.editable)
-  const inactiveSkills = fileSkills.filter((skill) => !active.has(skill.id))
-  if (!project.includeBuiltins) {
-    inactiveSkills.push(...builtins.filter((skill) => !active.has(skill.id)))
-  }
-  const inactiveIds = [...new Set(inactiveSkills.map((skill) => skill.id))]
-  const builtinIds = [...new Set(builtins.map((skill) => skill.id))]
-
-  let policies: ActivationPolicyStatement[]
-  if (project.strictSkills) {
-    policies = [{ action: 'skill.use', resource: '*', effect: 'deny' }]
-    const allowIds = new Set(project.activeSkillIds)
-    if (project.includeBuiltins) for (const id of builtinIds) allowIds.add(id)
-    for (const id of allowIds) {
-      policies.push({ action: 'skill.use', resource: id, effect: 'allow' })
-    }
-    const keys = new Set<string>()
-    policies = policies.filter((policy) => {
-      const key = policyKey(policy)
-      if (keys.has(key)) return false
-      keys.add(key)
-      return true
-    })
-  } else {
-    policies = inactiveIds.map((id) => ({ action: 'skill.use', resource: id, effect: 'deny' as const }))
-  }
-
+  const builtinIds = [...new Set(skills.filter((skill) => skill.scope === 'builtin').map((skill) => skill.id))]
+  const inactiveIds = [
+    ...new Set(skills.filter((skill) => !active.has(skill.id)).map((skill) => skill.id))
+  ]
   return {
-    mode: project.strictSkills ? 'strict' : 'explicit',
+    mode: 'injection',
     activeSkillIds: [...new Set(project.activeSkillIds)],
     inactiveSkillIds: inactiveIds,
     builtinSkillIds: builtinIds,
-    policies,
+    policies: [],
     targetPath
   }
 }
@@ -205,7 +344,8 @@ function statusFromSidecar(project: Project, sidecar: ConfigSyncSidecar): Activa
     staticIssues: sidecar.staticIssues,
     modelVisibleSkillIds: sidecar.modelVisibleSkillIds,
     deepVerified: sidecar.deepVerified,
-    deepModel: sidecar.deepModel
+    deepModel: sidecar.deepModel,
+    injectedSkillIds: sidecar.injectedSkillIds
   }
 }
 
@@ -310,7 +450,8 @@ export async function previewProjectConfig(project: Project): Promise<{
   plan: ActivationPlan
 }> {
   const sidecar = (await readProjectSidecar(project.path)) as ConfigSyncSidecar
-  const targetPath = await findConfigTarget(project, sidecar.target)
+  const targetPath = await findConfigTarget(project, sidecar)
+  await assertSafeConfigTarget(project.path, targetPath)
   const before = await readConfigText(targetPath)
   const scan = await scanSkills({ projectPath: project.path, includeBuiltins: true, queryOpencode: true })
   const plan = computeActivationPlan(project, scan.skills, targetPath)
@@ -320,7 +461,7 @@ export async function previewProjectConfig(project: Project): Promise<{
     before,
     sidecar.managedPolicies ?? [],
     sidecar.managedInstructions ?? [],
-    plan.policies,
+    [],
     instructions,
     Boolean(before)
   )
@@ -333,10 +474,9 @@ export async function syncProjectConfig(project: Project): Promise<ActivationSta
     return clearProjectConfig(project)
   }
 
-  const targetPath = await findConfigTarget(project, sidecar.target)
+  const targetPath = await findConfigTarget(project, sidecar)
+  await assertSafeConfigTarget(project.path, targetPath)
   const before = await readConfigText(targetPath)
-  const scan = await scanSkills({ projectPath: project.path, includeBuiltins: true, queryOpencode: true })
-  const plan = computeActivationPlan(project, scan.skills, targetPath)
 
   const intro = await readProjectIntro(project.path)
   if (project.injectIntro && intro.intro) {
@@ -348,7 +488,7 @@ export async function syncProjectConfig(project: Project): Promise<ActivationSta
     before,
     sidecar.managedPolicies ?? [],
     sidecar.managedInstructions ?? [],
-    plan.policies,
+    [],
     instructions,
     Boolean(before)
   )
@@ -360,13 +500,14 @@ export async function syncProjectConfig(project: Project): Promise<ActivationSta
 
   const nextSidecar: ConfigSyncSidecar = {
     target: targetPath,
-    managedPolicies: plan.policies,
+    targetRelative: relativeConfigTarget(project.path, targetPath) ?? undefined,
+    managedPolicies: [],
     managedInstructions: instructions,
     baseHash: hashText(text),
     lastSyncedAt: new Date().toISOString(),
     lastVerifiedAt: undefined,
     state: 'synced',
-    message: `已写入 ${plan.policies.length} 条 skill 策略；建议重新做策略检查/深度验证`
+    message: '注入管理已同步；旧 deny 策略已清理，技能可见性由 OpenCode 注入插件控制。'
   }
   await writeProjectSidecar(project.path, nextSidecar)
   return statusFromSidecar(project, nextSidecar)
@@ -374,28 +515,37 @@ export async function syncProjectConfig(project: Project): Promise<ActivationSta
 
 export async function clearProjectConfig(project: Project): Promise<ActivationStatus> {
   const sidecar = (await readProjectSidecar(project.path)) as ConfigSyncSidecar
-  if (sidecar.target && (await pathExists(sidecar.target))) {
-    const before = await readConfigText(sidecar.target)
-    if (before) {
-      await backupFile(sidecar.target, 'config', project.id, path.basename(sidecar.target))
-      const { text } = mergeConfigText(
-        before,
-        sidecar.managedPolicies ?? [],
-        sidecar.managedInstructions ?? [],
-        [],
-        [],
-        true
-      )
-      await atomicWriteText(sidecar.target, text)
+  const resolvedTarget = resolveSidecarConfigTarget(project.path, sidecar)
+  if (!resolvedTarget.error) {
+    const targetPath = (await pathExists(resolvedTarget.targetPath))
+      ? resolvedTarget.targetPath
+      : await findConfigTarget(project, {}).catch(() => '')
+    if (targetPath && (await pathExists(targetPath))) {
+      await assertSafeConfigTarget(project.path, targetPath)
+      const before = await readConfigText(targetPath)
+      if (before) {
+        await backupFile(targetPath, 'config', project.id, path.basename(targetPath))
+        const { text } = mergeConfigText(
+          before,
+          sidecar.managedPolicies ?? [],
+          sidecar.managedInstructions ?? [],
+          [],
+          [],
+          true
+        )
+        await atomicWriteText(targetPath, text)
+      }
     }
   }
   const nextSidecar: ConfigSyncSidecar = {
     ...sidecar,
+    targetRelative: relativeConfigTarget(project.path, sidecar.target ?? '') ?? sidecar.targetRelative,
     managedPolicies: [],
     managedInstructions: [],
+    injectedSkillIds: [],
     baseHash: undefined,
     state: 'disabled',
-    message: '已移除羽书管理的策略'
+    message: '已移除羽书管理的配置项'
   }
   await writeProjectSidecar(project.path, nextSidecar)
   return {
@@ -413,6 +563,70 @@ export interface VerifyProjectOptions {
   model?: string
 }
 
+async function staticInjectionCheck(
+  project: Project,
+  scan: Awaited<ReturnType<typeof scanSkills>>,
+  sidecar: ConfigSyncSidecar
+): Promise<{ issues: string[]; expectedVisibleIds: string[] }> {
+  const issues: string[] = []
+  const injectionStatus = await getInjectionStatus()
+  const config = await loadAppConfig().catch(() => null)
+  if (!config || !config.injection.enabled) issues.push('全局注入管理已关闭')
+  if (!injectionStatus.pluginInstalled) issues.push('OpenCode 注入插件尚未安装，请修复注入插件')
+  else if (!injectionStatus.pluginCurrent) issues.push('OpenCode 注入插件版本不一致，请修复注入插件')
+  if (!injectionStatus.stateValid) {
+    issues.push('注入状态文件缺失或无效')
+  } else {
+    const state = await readInjectionStateFile()
+    const entry = state?.projects.find((item) => item.id === project.id)
+    if (!entry) {
+      issues.push('注入状态文件尚未包含当前项目，请同步项目')
+    } else {
+      if (!entry.injectionEnabled) issues.push('注入状态文件中当前项目未启用注入')
+      const expected = [...new Set(project.activeSkillIds)].sort()
+      const actual = [...entry.activeSkillIds].sort()
+      if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+        issues.push('注入状态文件与当前激活技能不一致，请重新同步项目')
+      }
+    }
+  }
+  if ((sidecar.managedPolicies?.length ?? 0) > 0) {
+    issues.push('项目配置仍残留羽书托管的旧策略，请重新同步清理')
+  }
+
+  const allowed = new Set(project.activeSkillIds)
+  const expectedVisibleIds = [
+    ...new Set(
+      scan.skills
+        .filter((skill) => !skill.shadowed && allowed.has(skill.id) && Boolean(skill.description?.trim()))
+        .map((skill) => skill.id)
+    )
+  ]
+
+  if (scan.opencodeError) {
+    issues.push(`无法读取 OpenCode 技能注册表：${scan.opencodeError}`)
+    return { issues, expectedVisibleIds }
+  }
+
+  const rawById = new Map(scan.registered.map((item) => [item.id, item]))
+  const missingInRegistry = expectedVisibleIds.filter((id) => !rawById.has(id))
+  if (missingInRegistry.length) {
+    issues.push(`已激活技能未在 OpenCode 注册：${missingInRegistry.slice(0, 8).join(', ')}`)
+  }
+  const hiddenExpected = expectedVisibleIds.filter((id) => rawById.get(id)?.autoinvoke === false)
+  if (hiddenExpected.length) {
+    issues.push(`已注入技能在 OpenCode 中未启用自动展示：${hiddenExpected.slice(0, 8).join(', ')}`)
+  }
+  const unexpected: string[] = []
+  for (const item of scan.registered) {
+    if (!allowed.has(item.id)) unexpected.push(item.id)
+  }
+  if (unexpected.length) {
+    issues.push(`未注入技能仍出现在 OpenCode 注册表中（注入插件可能未生效或版本过旧）：${unexpected.slice(0, 8).join(', ')}`)
+  }
+  return { issues, expectedVisibleIds }
+}
+
 export async function verifyProjectConfig(
   project: Project,
   options: VerifyProjectOptions = {}
@@ -422,21 +636,13 @@ export async function verifyProjectConfig(
   if (!status.enabled) return status
 
   try {
-    const targetPath = sidecar.target ?? (await findConfigTarget(project))
+    const targetPath = await findConfigTarget(project, sidecar)
+    await assertSafeConfigTarget(project.path, targetPath)
     const scan = await scanSkills({ projectPath: project.path, includeBuiltins: true, queryOpencode: true })
-    const available = scan.skills
-    const active = new Set(project.activeSkillIds)
-    const availableIds = new Set(available.map((skill) => skill.id))
-    const inactiveIds = [
-      ...new Set(
-        available
-          .filter((skill) => skill.scope !== 'builtin' || !project.includeBuiltins)
-          .filter((skill) => !active.has(skill.id))
-          .map((skill) => skill.id)
-      )
-    ]
-    const activeFileIds = project.activeSkillIds.filter((id) => availableIds.has(id))
-    const staticIssues = await staticPolicyCheck(project, inactiveIds, targetPath)
+    const injectedSkillIds = [...new Set(project.activeSkillIds)]
+    const staticResult = await staticInjectionCheck(project, scan, sidecar)
+    const staticIssues = staticResult.issues
+    const expectedVisibleIds = staticResult.expectedVisibleIds
 
     let missingActive: string[] = []
     let stillVisible: string[] = []
@@ -449,24 +655,32 @@ export async function verifyProjectConfig(
       visibleIds = result.skillIds
       deepModel = result.model
       deepVerified = true
-      stillVisible = inactiveIds.filter((id) => visibleIds!.includes(id))
-      missingActive = activeFileIds.filter((id) => !visibleIds!.includes(id))
+      const expectedSet = new Set(expectedVisibleIds)
+      stillVisible = [...new Set(visibleIds.filter((id) => !expectedSet.has(id)))]
+      missingActive = expectedVisibleIds.filter((id) => !visibleIds!.includes(id))
     }
 
-    const deepOk = deepVerified ? stillVisible.length === 0 : staticIssues.length === 0
+    const deepOk = deepVerified
+      ? stillVisible.length === 0 && missingActive.length === 0 && staticIssues.length === 0
+      : staticIssues.length === 0
     const state: SyncState = deepOk ? 'synced' : 'conflict'
     let message: string
     if (deepVerified) {
-      message = deepOk
-        ? `深度验证通过（${deepModel}）：模型可见 ${visibleIds?.length ?? 0} 个技能，未激活技能均不可见`
-        : `深度验证未通过：${stillVisible.join(', ') || '未知技能'} 仍然可见`
-      if (missingActive.length) {
-        message += `；有 ${missingActive.length} 个已激活技能没有被模型列出：${missingActive.join(', ')}`
+      if (deepOk) {
+        message = `深度验证通过（${deepModel}）：模型可见 ${visibleIds?.length ?? 0} 个技能，仅注入技能可见`
+      } else {
+        const reasons: string[] = []
+        if (stillVisible.length) reasons.push(`存在未注入但仍可见的技能：${stillVisible.join(', ')}`)
+        if (missingActive.length) {
+          reasons.push(`有 ${missingActive.length} 个已注入技能没有被模型列出：${missingActive.join(', ')}`)
+        }
+        if (staticIssues.length) reasons.push(`静态注入问题：${staticIssues.slice(0, 3).join('；')}`)
+        message = `深度验证未通过：${reasons.join('；') || '存在未通过的验证项'}`
       }
     } else if (staticIssues.length) {
-      message = `策略检查未通过：${staticIssues.slice(0, 3).join('；')}`
+      message = `注入检查未通过：${staticIssues.slice(0, 3).join('；')}`
     } else {
-      message = `策略检查通过：${inactiveIds.length} 个未激活技能已写入 deny。点击“深度验证”让免费模型确认真实可见列表。`
+      message = `注入检查通过：当前项目注入 ${injectedSkillIds.length} 个技能。点击“深度验证”让免费模型确认真实可见列表。`
     }
 
     const nextSidecar: ConfigSyncSidecar = {
@@ -478,13 +692,16 @@ export async function verifyProjectConfig(
       staticIssues,
       modelVisibleSkillIds: visibleIds,
       deepVerified,
-      deepModel
+      deepModel,
+      injectedSkillIds
     }
     await writeProjectSidecar(project.path, nextSidecar)
     return {
       ...statusFromSidecar(project, nextSidecar),
       missingActiveSkillIds: missingActive,
       stillVisibleInactiveSkillIds: stillVisible,
+      unexpectedVisibleSkillIds: stillVisible,
+      injectedSkillIds,
       staticIssues,
       modelVisibleSkillIds: visibleIds,
       deepVerified,

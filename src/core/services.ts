@@ -7,6 +7,7 @@ import type {
   ProjectOverview,
   ProjectSummary,
   ProjectType,
+  RegistryPluginSummary,
   SetActiveSkillsInput,
   SkillSummary,
   SkillUsageResult,
@@ -18,16 +19,30 @@ import { getCachedOpencodeStatus } from './opencode.js'
 import { APP_DATA_DIR } from './paths.js'
 import { discoverSources, scanSkills } from './scanner.js'
 import { readSkillCache } from './skill-cache.js'
+import {
+  catalogLocationKey,
+  readRegistryPluginCatalog,
+  readRegistrySkillCatalog
+} from './skill-catalog.js'
+import { getInjectionStatus, syncInjectionState } from './skill-injection.js'
+import { KNOWN_BUILTIN_SKILL_IDS } from './builtin-skills.js'
 import { APP_VERSION } from '../shared/version.js'
 import {
   createProject,
+  ensureDefaultProjectRootInitialized,
+  findProjectRegistration,
   getProject,
   getProjectSummary,
   importProject,
   listProjects,
+  parseProjectSettingsPatch,
+  readProjectSidecar,
   touchProject,
-  updateProject
+  updateProject,
+  writeProjectSidecar
 } from './projects.js'
+import { validateProjectDisplayName } from './directories.js'
+import { AppError } from './errors.js'
 import {
   clearProjectConfig,
   getActivationStatus,
@@ -36,6 +51,7 @@ import {
   verifyProjectConfig,
   type VerifyProjectOptions
 } from './activation.js'
+import { withProjectLock } from './project-lock.js'
 import {
   introCompleteness,
   readProjectIntro,
@@ -71,6 +87,7 @@ function withActiveProjects(skills: SkillSummary[], projects: ProjectSummary[]):
 export async function scanAllSkills(): Promise<{
   skills: SkillSummary[]
   sources: Awaited<ReturnType<typeof scanSkills>>['sources']
+  registryPlugins?: RegistryPluginSummary[]
   opencodeError?: string
 }> {
   const projects = await listProjects()
@@ -78,6 +95,7 @@ export async function scanAllSkills(): Promise<{
   return {
     skills: withActiveProjects(scan.skills, projects),
     sources: scan.sources,
+    registryPlugins: scan.registryPlugins,
     opencodeError: scan.opencodeError
   }
 }
@@ -86,6 +104,7 @@ export async function scanProjectSkills(projectIdOrPath: string): Promise<{
   project: Project
   skills: SkillSummary[]
   sources: Awaited<ReturnType<typeof scanSkills>>['sources']
+  registryPlugins?: RegistryPluginSummary[]
   opencodeError?: string
 }> {
   const project = await getProject(projectIdOrPath)
@@ -100,11 +119,13 @@ export async function scanProjectSkills(projectIdOrPath: string): Promise<{
     project,
     skills: withActiveProjects(scan.skills, projects),
     sources: scan.sources,
+    registryPlugins: scan.registryPlugins,
     opencodeError: scan.opencodeError
   }
 }
 
 export async function getBootstrap(): Promise<AppBootstrap> {
+  await ensureDefaultProjectRootInitialized().catch(() => null)
   const cachedSkills = await readSkillCache()
   const scan = cachedSkills.length
     ? {
@@ -114,19 +135,32 @@ export async function getBootstrap(): Promise<AppBootstrap> {
         scannedAt: new Date().toISOString()
       }
     : await scanSkills({ includeBuiltins: true, queryOpencode: false })
-  const [config, projects, cachedOpencode] = await Promise.all([
+  const [config, projects, cachedOpencode, cachedRegistry, registryPlugins, injection] = await Promise.all([
     loadAppConfig(),
     listProjects(),
     // Do not spawn the OpenCode CLI on the startup critical path. Builtins are
     // refreshed in the background and arrive through the skills-changed event.
-    getCachedOpencodeStatus()
+    getCachedOpencodeStatus(),
+    readRegistrySkillCatalog(catalogLocationKey()),
+    readRegistryPluginCatalog(catalogLocationKey()),
+    getInjectionStatus().catch(() => undefined)
   ])
+  const existingIds = new Set(scan.skills.map((skill) => skill.id))
+  const mergedSkills = [...scan.skills]
+  for (const skill of cachedRegistry) {
+    if (!existingIds.has(skill.id)) {
+      mergedSkills.push(skill)
+      existingIds.add(skill.id)
+    }
+  }
   return {
     appVersion: process.env.WRIT_VERSION || APP_VERSION,
     config,
     projects,
-    skills: withActiveProjects(scan.skills, projects),
+    skills: withActiveProjects(mergedSkills, projects),
     sources: scan.sources,
+    registryPlugins,
+    injection,
     opencode: cachedOpencode ?? {
       installed: false,
       serviceRunning: false,
@@ -156,26 +190,51 @@ async function choosePresetSkills(project: Project, projectType: ProjectType): P
 export async function applyProjectTypePreset(idOrPath: string): Promise<Project> {
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
-  const active = await choosePresetSkills(project, project.projectType)
-  const next = await updateProject(project.id, { activeSkillIds: active })
-  if (next.syncEnabled) await syncProjectConfig(next)
-  return next
+  return withProjectLock(project.id, async () => {
+    const active = await choosePresetSkills(project, project.projectType)
+    const next = await updateProject(project.id, { activeSkillIds: active })
+    if (next.syncEnabled) await syncProjectConfig(next)
+    return next
+  })
+}
+
+async function applyPresetAndSync(project: Project): Promise<Project> {
+  return withProjectLock(project.id, async () => {
+    const latest = (await getProject(project.id)) ?? project
+    const config = await loadAppConfig()
+    const active = [
+      ...new Set([
+        ...config.injection.defaultSkillIds,
+        ...(await choosePresetSkills(latest, latest.projectType ?? 'real'))
+      ])
+    ]
+    const next = await updateProject(latest.id, { activeSkillIds: active })
+    if (next.syncEnabled) {
+      try {
+        await syncProjectConfig(next)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const sidecar = await readProjectSidecar(next.path).catch(() => ({}))
+        await writeProjectSidecar(next.path, {
+          ...sidecar,
+          state: 'error',
+          message: `预设已应用，但同步 OpenCode 配置失败：${message}`
+        }).catch(() => undefined)
+        throw error
+      }
+    }
+    return next
+  })
 }
 
 export async function importProjectAndPreset(input: ImportProjectInput): Promise<Project> {
-  let project = await importProject(input)
-  const active = await choosePresetSkills(project, project.projectType ?? 'real')
-  project = await updateProject(project.id, { activeSkillIds: active })
-  if (project.syncEnabled) await syncProjectConfig(project)
-  return project
+  const project = await importProject(input)
+  return applyPresetAndSync(project)
 }
 
 export async function createProjectAndPreset(input: CreateProjectInput): Promise<Project> {
-  let project = await createProject(input)
-  const active = await choosePresetSkills(project, project.projectType ?? 'real')
-  project = await updateProject(project.id, { activeSkillIds: active })
-  if (project.syncEnabled) await syncProjectConfig(project)
-  return project
+  const project = await createProject(input)
+  return applyPresetAndSync(project)
 }
 
 export async function getProjectOverview(idOrPath: string): Promise<ProjectOverview> {
@@ -199,10 +258,13 @@ export async function getProjectOverview(idOrPath: string): Promise<ProjectOverv
 export async function setProjectIntro(idOrPath: string, input: unknown): Promise<ProjectIntro> {
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
-  const intro = await writeProjectIntro(project.path, input, { projectType: project.projectType })
-  const next = await updateProject(project.id, { introUpdatedAt: intro.updatedAt })
-  if (next.syncEnabled) await syncProjectConfig(next)
-  return intro
+  return withProjectLock(project.id, async () => {
+    const latest = (await getProject(project.id)) ?? project
+    const intro = await writeProjectIntro(latest.path, input, { projectType: latest.projectType })
+    const next = await updateProject(latest.id, { introUpdatedAt: intro.updatedAt })
+    if (next.syncEnabled) await syncProjectConfig(next)
+    return intro
+  })
 }
 
 export async function getProjectIntroData(idOrPath: string): Promise<{
@@ -222,45 +284,108 @@ export async function setProjectActiveSkills(
 ): Promise<Project> {
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
-  const next = await updateProject(project.id, { activeSkillIds: input.activeSkillIds })
-  if (input.sync !== false && next.syncEnabled) await syncProjectConfig(next)
-  return next
+  return withProjectLock(project.id, async () => {
+    const next = await updateProject(project.id, { activeSkillIds: input.activeSkillIds })
+    if (input.sync !== false && next.syncEnabled) await syncProjectConfig(next)
+    return next
+  })
 }
 
-export async function setProjectSettings(
-  idOrPath: string,
-  patch: {
-    name?: string
-    projectType?: ProjectType
-    includeBuiltins?: boolean
-    strictSkills?: boolean
-    syncEnabled?: boolean
-    injectIntro?: boolean
-  }
-): Promise<Project> {
-  const project = await getProject(idOrPath)
-  if (!project) throw new Error('项目不存在')
-  const next = await updateProject(project.id, patch)
-  if (patch.syncEnabled === false) {
-    await clearProjectConfig(next)
+export async function setProjectSettings(idOrPath: string, rawPatch: unknown): Promise<Project> {
+  const patch = parseProjectSettingsPatch(rawPatch)
+  const initial = await getProject(idOrPath)
+  if (!initial) throw new AppError('PROJECT_NOT_FOUND', '项目不存在', 404)
+  return withProjectLock(initial.id, async () => {
+    const project = await getProject(initial.id)
+    if (!project) throw new AppError('PROJECT_NOT_FOUND', '项目不存在', 404)
+
+    let activeSkillIds: string[] | undefined
+    if (patch.includeBuiltins !== undefined) {
+      const active = new Set(project.activeSkillIds)
+      for (const id of KNOWN_BUILTIN_SKILL_IDS) {
+        if (patch.includeBuiltins) active.add(id)
+        else active.delete(id)
+      }
+      activeSkillIds = [...active]
+    }
+    const fields = {
+      projectType: patch.projectType,
+      activeSkillIds,
+      includeBuiltins: patch.includeBuiltins,
+      strictSkills: patch.strictSkills,
+      syncEnabled: patch.syncEnabled,
+      injectIntro: patch.injectIntro
+    }
+
+    let next: Project
+    if (patch.name !== undefined) {
+      const newName = validateProjectDisplayName(patch.name)
+      let previousIntro: ProjectIntro | null = null
+      let savedIntro: ProjectIntro | null = null
+      if (patch.syncIntroTitle) {
+        const current = await readProjectIntro(project.path)
+        if (!current.intro) {
+          throw new AppError('PROJECT_INTRO_NOT_FOUND', '项目还没有介绍，无法同步介绍标题', 404)
+        }
+        previousIntro = current.intro
+        savedIntro = await writeProjectIntro(
+          project.path,
+          { ...current.intro, name: newName },
+          { projectType: project.projectType }
+        )
+      }
+      try {
+        next = await updateProject(project.id, {
+          ...fields,
+          name: newName,
+          introUpdatedAt: savedIntro?.updatedAt
+        })
+      } catch (error) {
+        if (previousIntro) {
+          await writeProjectIntro(project.path, previousIntro, { projectType: project.projectType }).catch(() => undefined)
+        }
+        throw error
+      }
+    } else {
+      next = await updateProject(project.id, fields)
+    }
+
+    if (patch.syncEnabled === false) {
+      await clearProjectConfig(next)
+      return next
+    }
+    const affectsActivation =
+      patch.syncEnabled === true ||
+      patch.projectType !== undefined ||
+      patch.includeBuiltins !== undefined ||
+      patch.strictSkills !== undefined ||
+      patch.injectIntro !== undefined
+    if (next.syncEnabled && affectsActivation) {
+      try {
+        await syncProjectConfig(next)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const sidecar = await readProjectSidecar(next.path).catch(() => ({}))
+        await writeProjectSidecar(next.path, {
+          ...sidecar,
+          state: 'error',
+          message: `设置已保存，但同步 OpenCode 配置失败：${message}`
+        }).catch(() => undefined)
+        throw error
+      }
+    }
     return next
-  }
-  const affectsActivation =
-    patch.syncEnabled === true ||
-    patch.projectType !== undefined ||
-    patch.includeBuiltins !== undefined ||
-    patch.strictSkills !== undefined ||
-    patch.injectIntro !== undefined
-  if (next.syncEnabled && affectsActivation) {
-    await syncProjectConfig(next)
-  }
-  return next
+  })
 }
 
 export async function syncProject(idOrPath: string) {
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
-  return syncProjectConfig(project)
+  return withProjectLock(project.id, async () => {
+    const latest = (await getProject(project.id)) ?? project
+    await syncInjectionState()
+    return syncProjectConfig(latest)
+  })
 }
 
 export async function previewProject(idOrPath: string) {
@@ -272,12 +397,20 @@ export async function previewProject(idOrPath: string) {
 export async function verifyProject(idOrPath: string, options: VerifyProjectOptions = {}) {
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
-  return verifyProjectConfig(project, options)
+  return withProjectLock(project.id, async () => {
+    const latest = (await getProject(project.id)) ?? project
+    return verifyProjectConfig(latest, options)
+  })
 }
 
 export async function touchProjectById(idOrPath: string): Promise<void> {
   const project = await getProject(idOrPath)
-  if (project) await touchProject(project.id)
+  if (project) {
+    await touchProject(project.id)
+    return
+  }
+  const entry = await findProjectRegistration(idOrPath)
+  if (entry) await touchProject(entry.id)
 }
 
 export async function getUsageOverview(query: UsageQuery = {}): Promise<UsageOverview> {
@@ -317,6 +450,18 @@ export async function scanUsage(options: UsageSyncOptions = {}): Promise<UsageSy
 }
 
 export async function rebuildUsage(options: Omit<UsageSyncOptions, 'rebuild'> = {}): Promise<UsageSyncResult> {
+  const config = await loadAppConfig()
+  if (!config.usage.enabled) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: '用量统计已在设置中关闭',
+      events: 0,
+      fileTouches: 0,
+      processedRows: 0,
+      durationMs: 0
+    }
+  }
   return rebuildUsageDb(options)
 }
 
@@ -333,6 +478,19 @@ export async function getUsageDbInfo() {
 }
 
 export { getProject, getProjectSummary, listProjects, updateProject }
+
+export {
+  moveProject,
+  relocateProject,
+  cleanProjectTraces,
+  previewProjectMove,
+  previewProjectRelocate,
+  previewProjectCleanup,
+  listProjectOperations,
+  recoverPendingProjectOperations,
+  listProjectLeftovers,
+  deleteProjectLeftover
+} from './project-lifecycle.js'
 
 export {
   createSkillBackup,

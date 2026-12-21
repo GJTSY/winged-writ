@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { pushHistory, stepHistory, viewKey } from '../../src/shared/navigation'
+import {
+  pushHistory,
+  resolveProjectRelativeLink,
+  stepHistory,
+  viewKey
+} from '../../src/shared/navigation'
 
 describe('view history', () => {
   const skills = { name: 'skills' as const }
@@ -40,5 +45,33 @@ describe('view history', () => {
     expect(viewKey({ name: 'skill', key: 'a' })).not.toBe(viewKey({ name: 'skill', key: 'b' }))
     expect(viewKey({ name: 'skill', key: 'a', tab: 'usage' })).toBe(viewKey({ name: 'skill', key: 'a' }))
     expect(viewKey({ name: 'usage' })).toBe('usage')
+    expect(viewKey({ name: 'resources' })).toBe('resources')
+  })
+})
+
+describe('project relative links', () => {
+  it('resolves relative files inside Windows and POSIX project roots', () => {
+    expect(resolveProjectRelativeLink('D:\\proj', 'README.md')).toBe('D:\\proj\\README.md')
+    expect(resolveProjectRelativeLink('D:\\proj\\', 'docs/../README.md#intro')).toBe(
+      'D:\\proj\\README.md'
+    )
+    expect(resolveProjectRelativeLink('D:\\proj', 'docs/U%53ER.md?raw=1')).toBe(
+      'D:\\proj\\docs\\USER.md'
+    )
+    expect(resolveProjectRelativeLink('/home/user/proj', 'docs/a.md')).toBe(
+      '/home/user/proj/docs/a.md'
+    )
+  })
+
+  it('rejects escapes, absolute paths and URL schemes', () => {
+    expect(resolveProjectRelativeLink('D:\\proj', '../outside.md')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', 'docs/../../outside.md')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', '/abs.md')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', 'C:\\abs.md')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', 'https://example.com')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', '//example.com/a')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', 'mailto:a@example.com')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', '#section')).toBeNull()
+    expect(resolveProjectRelativeLink('D:\\proj', '.')).toBeNull()
   })
 })

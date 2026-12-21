@@ -449,6 +449,36 @@ function themeFromSeed(seedHex: string, options: ThemeOptions = {}): ThemeVars {
   }
 }
 
+export interface BackgroundPaletteChoice {
+  palette: PaletteConfig
+  /** True when a grayscale image caused auto/classic mode to use the classic theme. */
+  grayscaleFallback: boolean
+}
+
+/**
+ * Chooses the palette state after a background image is normalized.
+ * A grayscale image (seed === null) falls back to the classic theme in auto
+ * mode and never switches an explicit classic choice to auto; manual mode is
+ * left untouched. For a vivid image, auto/classic follow the extracted seed.
+ */
+export function paletteAfterBackgroundImage(
+  palette: PaletteConfig,
+  seed: string | null
+): BackgroundPaletteChoice {
+  if (seed === null) {
+    if (palette.mode === 'manual') return { palette, grayscaleFallback: false }
+    if (palette.mode === 'auto') {
+      return { palette: { ...palette, mode: 'classic' }, grayscaleFallback: true }
+    }
+    return { palette, grayscaleFallback: true }
+  }
+  if (palette.mode === 'manual') return { palette, grayscaleFallback: false }
+  return {
+    palette: { ...palette, mode: 'auto', seed },
+    grayscaleFallback: false
+  }
+}
+
 export function resolveThemeVars(appearance: AppearanceConfig): ThemeVars {
   const hasBackground = appearance.background.kind !== 'none'
   if (appearance.palette.mode === 'classic') {

@@ -3,10 +3,25 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { APP_DATA_DIR } from './paths.js'
 import { ensureLegacyDataMigrated } from './legacy-migration.js'
+import { pathKey as identityPathKey } from './path-identity.js'
 
 export const DB_DIR = path.join(APP_DATA_DIR, 'data')
 export const DB_PATH = path.join(DB_DIR, 'writ.db')
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 4
+const MISSING_PATH_KEY_PREFIX = '~missing/'
+
+/** 失效项目不占用活动路径：统一用带 id 的 tombstone 作为 path_key。 */
+export function missingProjectPathKey(id: string): string {
+  return `${MISSING_PATH_KEY_PREFIX}${id}`
+}
+
+export function retireMissingProjectPathKeys(db: DatabaseSync): void {
+  db.prepare(
+    `UPDATE projects
+     SET path_key = ? || id
+     WHERE missing = 1 AND path_key NOT LIKE ?`
+  ).run(MISSING_PATH_KEY_PREFIX, `${MISSING_PATH_KEY_PREFIX}%`)
+}
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -57,6 +72,33 @@ CREATE TABLE IF NOT EXISTS project_sync (
   last_verified_at TEXT,
   state TEXT,
   message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS project_path_ranges (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  path_key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  valid_from INTEGER NOT NULL,
+  valid_to INTEGER,
+  source TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_path_ranges_lookup
+  ON project_path_ranges(path_key, valid_from, valid_to);
+CREATE INDEX IF NOT EXISTS project_path_ranges_project
+  ON project_path_ranges(project_id, valid_to);
+
+CREATE TABLE IF NOT EXISTS project_leftovers (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  project_name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  path_key TEXT NOT NULL UNIQUE,
+  size_bytes INTEGER,
+  created_at INTEGER NOT NULL,
+  note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS skill_cache (
@@ -142,9 +184,10 @@ CREATE TABLE IF NOT EXISTS usage_file_touches (
   session_id TEXT NOT NULL,
   project_id TEXT,
   tool TEXT NOT NULL,
-  file_path TEXT,
-  workdir TEXT,
-  command TEXT,
+  skill_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  approximate INTEGER NOT NULL DEFAULT 0,
   timestamp INTEGER NOT NULL,
   UNIQUE (source_id, event_key)
 );
@@ -227,6 +270,44 @@ CREATE TABLE IF NOT EXISTS skill_restore_runs (
   detail_json TEXT
 );
 
+CREATE TABLE IF NOT EXISTS registry_skill_cache (
+  location_key TEXT NOT NULL,
+  skill_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  owner_id TEXT,
+  owner_label TEXT,
+  provenance_confidence TEXT NOT NULL DEFAULT 'inferred',
+  autoinvoke INTEGER NOT NULL DEFAULT 1,
+  registered INTEGER NOT NULL DEFAULT 1,
+  fingerprint TEXT NOT NULL DEFAULT '',
+  available INTEGER NOT NULL DEFAULT 1,
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  PRIMARY KEY (location_key, skill_id)
+);
+CREATE INDEX IF NOT EXISTS registry_skill_cache_owner ON registry_skill_cache(location_key, owner_id);
+
+CREATE TABLE IF NOT EXISTS registry_plugin_cache (
+  location_key TEXT NOT NULL,
+  plugin_key TEXT NOT NULL,
+  plugin_id TEXT,
+  source_type TEXT NOT NULL,
+  target TEXT,
+  version TEXT,
+  local_path TEXT,
+  features_json TEXT NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL,
+  error TEXT,
+  fingerprint TEXT NOT NULL DEFAULT '',
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  PRIMARY KEY (location_key, plugin_key)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -284,12 +365,17 @@ export function migrateDatabase(db: DatabaseSync): void {
   }
   if (current === SCHEMA_VERSION) {
     ensureColumns(db)
+    retireMissingProjectPathKeys(db)
     return
   }
   db.exec('BEGIN IMMEDIATE')
   try {
     db.exec(SCHEMA_SQL)
     ensureColumns(db)
+    retireMissingProjectPathKeys(db)
+    if (current < 2) backfillProjectPathRanges(db)
+    if (current < 3) migrateUsageFileTouchesV3(db)
+    // v4 adds registry_skill_cache / registry_plugin_cache (created by SCHEMA_SQL above).
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     db.exec('COMMIT')
   } catch (error) {
@@ -363,6 +449,158 @@ function ensureColumns(db: DatabaseSync): void {
   const names = new Set(table.map((column) => String(column.name)))
   if (!names.has('project_path')) {
     db.exec('ALTER TABLE skill_cache ADD COLUMN project_path TEXT')
+  }
+}
+
+function migrateUsageFileTouchesV3(db: DatabaseSync): void {
+  const table = db.prepare('PRAGMA table_info(usage_file_touches)').all() as Array<{ name?: string }>
+  const names = new Set(table.map((column) => String(column.name)))
+  if (names.has('skill_id') && names.has('kind') && names.has('approximate') && !names.has('command')) return
+  // 旧表存有完整 shell 命令/workdir；隐私契约变更后直接重建派生表并强制重扫来源。
+  db.exec(`
+    DROP TABLE IF EXISTS usage_file_touches;
+    CREATE TABLE usage_file_touches (
+      id INTEGER PRIMARY KEY,
+      source_id INTEGER NOT NULL REFERENCES usage_sources(id) ON DELETE CASCADE,
+      event_key TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      project_id TEXT,
+      tool TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      approximate INTEGER NOT NULL DEFAULT 0,
+      timestamp INTEGER NOT NULL,
+      UNIQUE (source_id, event_key)
+    );
+    CREATE INDEX IF NOT EXISTS usage_file_project_time ON usage_file_touches(project_id, timestamp);
+    CREATE INDEX IF NOT EXISTS usage_file_session ON usage_file_touches(session_id);
+    CREATE INDEX IF NOT EXISTS usage_file_time ON usage_file_touches(timestamp);
+    DELETE FROM usage_cursors;
+    UPDATE usage_sources
+       SET last_scan_status = 'idle', last_scan_finished_at = NULL, last_error = NULL,
+           db_size = NULL, db_mtime = NULL, wal_size = NULL, wal_mtime = NULL;
+  `)
+}
+
+interface BackfillRangeCandidate {
+  projectId: string
+  path: string
+  pathKey: string
+  validFrom: number
+  lastSeen: number
+  active: boolean
+}
+
+/**
+ * 从 v1 的 project_paths + projects 回填路径归属区间。
+ * 同一路径按首次出现时间排序，较早的区间在新区间开始时关闭，最后一条保持有效。
+ */
+function backfillProjectPathRanges(db: DatabaseSync): void {
+  const existing = Number(
+    (db.prepare('SELECT COUNT(*) AS count FROM project_path_ranges').get() as { count?: number } | undefined)
+      ?.count ?? 0
+  )
+  if (existing > 0) return
+  const candidates: BackfillRangeCandidate[] = []
+  const add = (
+    projectId: string,
+    projectPath: string,
+    firstSeen: number | null,
+    lastSeen: number | null,
+    createdAt: unknown,
+    active: boolean
+  ): void => {
+    const resolved = path.resolve(projectPath)
+    let from = typeof firstSeen === 'number' && Number.isFinite(firstSeen) ? firstSeen : NaN
+    if (!Number.isFinite(from)) {
+      const parsed = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN
+      from = Number.isFinite(parsed) ? parsed : 0
+    }
+    const fromMs = Math.max(0, Math.floor(from))
+    const last = typeof lastSeen === 'number' && Number.isFinite(lastSeen) ? Math.max(fromMs, Math.floor(lastSeen)) : fromMs
+    candidates.push({
+      projectId,
+      path: resolved,
+      pathKey: identityPathKey(resolved),
+      validFrom: fromMs,
+      lastSeen: last,
+      active
+    })
+  }
+  try {
+    const rows = db
+      .prepare(
+        `SELECT pp.project_id AS project_id, pp.path AS path,
+                MIN(COALESCE(pp.first_seen_at, pp.last_seen_at)) AS first_seen,
+                MAX(COALESCE(pp.last_seen_at, pp.first_seen_at)) AS last_seen,
+                p.path AS current_path, p.created_at AS created_at, COALESCE(p.missing, 0) AS missing
+         FROM project_paths pp
+         LEFT JOIN projects p ON p.id = pp.project_id
+         GROUP BY pp.project_id, pp.path_key`
+      )
+      .all() as Array<Record<string, unknown>>
+    for (const row of rows) {
+      const rowPath = String(row.path)
+      const currentPath = typeof row.current_path === 'string' ? row.current_path : ''
+      const active =
+        Number(row.missing ?? 0) === 0 &&
+        Boolean(currentPath) &&
+        identityPathKey(path.resolve(rowPath)) === identityPathKey(path.resolve(currentPath))
+      add(
+        String(row.project_id),
+        rowPath,
+        row.first_seen === null || row.first_seen === undefined ? null : Number(row.first_seen),
+        row.last_seen === null || row.last_seen === undefined ? null : Number(row.last_seen),
+        row.created_at,
+        active
+      )
+    }
+  } catch {
+    // project_paths may predate the table in very old data; active projects below still cover it.
+  }
+  const activeRows = db
+    .prepare('SELECT id, path, created_at FROM projects WHERE missing = 0')
+    .all() as Array<Record<string, unknown>>
+  for (const row of activeRows) {
+    const id = String(row.id)
+    if (candidates.some((item) => item.projectId === id && item.active)) continue
+    const resolved = path.resolve(String(row.path))
+    const key = identityPathKey(resolved)
+    // 若已有相同 id/path 的历史候选，则沿用；否则追加当前有效区间。
+    if (candidates.some((item) => item.projectId === id && item.pathKey === key)) continue
+    add(id, resolved, null, null, row.created_at, true)
+  }
+  if (!candidates.length) return
+
+  const now = Date.now()
+  const byPath = new Map<string, BackfillRangeCandidate[]>()
+  for (const item of candidates) {
+    const list = byPath.get(item.pathKey) ?? []
+    list.push(item)
+    byPath.set(item.pathKey, list)
+  }
+  const insert = db.prepare(
+    `INSERT INTO project_path_ranges
+       (project_id, path_key, path, valid_from, valid_to, source, created_at)
+     VALUES (?, ?, ?, ?, ?, 'backfill', ?)`
+  )
+  for (const list of byPath.values()) {
+    list.sort((a, b) => {
+      if (a.validFrom !== b.validFrom) return a.validFrom - b.validFrom
+      if (a.active !== b.active) return a.active ? 1 : -1
+      return a.projectId.localeCompare(b.projectId)
+    })
+    for (let index = 0; index < list.length; index += 1) {
+      const item = list[index]
+      const next = list[index + 1]
+      let validTo: number | null = null
+      if (next) validTo = next.validFrom
+      else if (!item.active) validTo = Math.max(item.validFrom + 1, item.lastSeen)
+      // 同一毫秒的多个候选：让后一个拥有区间，前一个用 +1 保持可区分。
+      if (validTo !== null && validTo <= item.validFrom) validTo = item.validFrom + 1
+      insert.run(item.projectId, item.pathKey, item.path, item.validFrom, validTo, now)
+    }
   }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { LayoutGroup } from 'motion/react'
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import type {
   ActivationStatus,
   ProjectIntro,
   ProjectOverview,
+  ProjectSummary,
   ProjectType,
   SkillSummary
 } from '../../../shared/types'
@@ -36,6 +37,14 @@ import { SkillCard } from '../components/SkillCard'
 import { SkillDetailPanel } from '../components/SkillDetailPanel'
 import { IntroView } from '../components/IntroView'
 import { IntroEditor } from '../components/IntroEditor'
+import {
+  CleanProjectDialog,
+  MissingProjectNotice,
+  MoveProjectDialog,
+  RelocateProjectDialog,
+  RemoveProjectDialog,
+  RenameProjectDialog
+} from '../components/ProjectDialogs'
 import { cardColumns, focusCardAt, nextCardIndex, type CardDirection } from '../lib/card-nav'
 import {
   introCompleteness,
@@ -50,8 +59,10 @@ import {
 
 type ProjectTab = 'overview' | 'skills' | 'settings'
 
-function isActiveSkill(skill: SkillSummary, activeIds: string[], includeBuiltins: boolean): boolean {
-  return skill.scope === 'builtin' ? includeBuiltins : activeIds.includes(skill.id)
+const LARGE_LIST_THRESHOLD = 60
+
+function isActiveSkill(skill: SkillSummary, activeIds: string[]): boolean {
+  return activeIds.includes(skill.id)
 }
 
 export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
@@ -68,69 +79,213 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const [verifying, setVerifying] = useState<'static' | 'deep' | null>(null)
   const [focusedSkillKey, setFocusedSkillKey] = useState<string | null>(null)
   const [detailSkillKey, setDetailSkillKey] = useState<string | null>(null)
+  const [detailDirty, setDetailDirty] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorIntro, setEditorIntro] = useState<ProjectIntro | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewDiff, setPreviewDiff] = useState('')
   const [previewTarget, setPreviewTarget] = useState('')
-  const [removing, setRemoving] = useState(false)
-  const savedIdsRef = useRef('')
+  const [missingSummary, setMissingSummary] = useState<ProjectSummary | null>(null)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [removeOpen, setRemoveOpen] = useState(false)
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [relocateOpen, setRelocateOpen] = useState(false)
+  const [cleanOpen, setCleanOpen] = useState(false)
+  const savedIdsRef = useRef<string | null>(null)
   const activeIdsRef = useRef<string[]>([])
   const syncingRef = useRef(false)
+  const projectIdRef = useRef(projectId)
+  const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
+  const syncSeqRef = useRef(0)
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const syncTimerRef = useRef<number | null>(null)
+  const detailSkillKeyRef = useRef<string | null>(detailSkillKey)
+  const detailDirtyRef = useRef(detailDirty)
+  const sortedSkillsRef = useRef<SkillSummary[]>([])
+  detailSkillKeyRef.current = detailSkillKey
+  detailDirtyRef.current = detailDirty
   const [settingsForm, setSettingsForm] = useState({
-    name: '',
     projectType: 'real' as ProjectType,
-    includeBuiltins: true,
-    strictSkills: false,
     syncEnabled: true,
     injectIntro: true
   })
 
-  const load = async () => {
+  const applyActiveIds = (ids: string[]) => {
+    activeIdsRef.current = ids
+    setActiveIds(ids)
+  }
+
+  const enqueueSync = (
+    pid: string,
+    ids: string[],
+    options: { source: 'auto' | 'manual'; needsSave: boolean }
+  ): Promise<void> => {
+    const seq = ++syncSeqRef.current
+    const sentSignature = JSON.stringify([...ids].sort())
+    const recordSaved = (savedProject: { activeSkillIds: string[] }) => {
+      const savedSignature = JSON.stringify([...savedProject.activeSkillIds].sort())
+      savedIdsRef.current = savedSignature
+      if (
+        savedSignature !== sentSignature &&
+        JSON.stringify([...activeIdsRef.current].sort()) === sentSignature
+      ) {
+        applyActiveIds(savedProject.activeSkillIds)
+      }
+    }
+    if (mountedRef.current && projectIdRef.current === pid) {
+      syncingRef.current = true
+      setSyncing(true)
+    }
+    const run = async () => {
+      try {
+        if (options.source === 'manual') {
+          if (options.needsSave) {
+            const savedProject = await window.writ.projects.skillsSet(pid, {
+              activeSkillIds: ids,
+              sync: false
+            })
+            if (seq === syncSeqRef.current && mountedRef.current && projectIdRef.current === pid) {
+              recordSaved(savedProject)
+            }
+          }
+          const status = await window.writ.projects.sync(pid)
+          if (seq === syncSeqRef.current && mountedRef.current && projectIdRef.current === pid) {
+            setOverview((prev) => (prev ? { ...prev, activation: status } : prev))
+            notify(
+              status.state === 'synced' ? '项目注入配置已同步' : status.message || '同步完成',
+              'success'
+            )
+          }
+        } else {
+          const savedProject = await window.writ.projects.skillsSet(pid, {
+            activeSkillIds: ids,
+            sync: true
+          })
+          if (seq === syncSeqRef.current && mountedRef.current && projectIdRef.current === pid) {
+            recordSaved(savedProject)
+          }
+          const next = await window.writ.projects.overview(pid)
+          if (seq === syncSeqRef.current && mountedRef.current && projectIdRef.current === pid) {
+            setOverview((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    activeSkillIds: next.activeSkillIds,
+                    activation: next.activation,
+                    project: next.project
+                  }
+                : next
+            )
+          }
+        }
+      } catch (error) {
+        if (seq === syncSeqRef.current) {
+          notify(error instanceof Error ? error.message : String(error), 'error')
+        }
+      } finally {
+        if (seq === syncSeqRef.current && mountedRef.current && projectIdRef.current === pid) {
+          syncingRef.current = false
+          setSyncing(false)
+        }
+      }
+    }
+    const task = syncQueueRef.current.catch(() => undefined).then(run)
+    syncQueueRef.current = task.catch(() => undefined)
+    return task
+  }
+
+  const flushPendingFor = (pid: string): Promise<void> | null => {
+    if (syncTimerRef.current != null) {
+      window.clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = null
+    }
+    if (savedIdsRef.current === null) return null
+    const ids = [...activeIdsRef.current]
+    const signature = JSON.stringify([...ids].sort())
+    if (signature === savedIdsRef.current) return null
+    return enqueueSync(pid, ids, { source: 'auto', needsSave: true })
+  }
+
+  const load = async (targetProjectId = projectId) => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setError(null)
+    setMissingSummary(null)
     try {
-      const data = await window.writ.projects.overview(projectId)
+      const data = await window.writ.projects.overview(targetProjectId)
+      if (seq !== loadSeqRef.current || projectIdRef.current !== targetProjectId) return
       setOverview(data)
-      setActiveIds(data.activeSkillIds)
-      activeIdsRef.current = data.activeSkillIds
       savedIdsRef.current = JSON.stringify([...data.activeSkillIds].sort())
+      applyActiveIds(data.activeSkillIds)
       setSettingsForm({
-        name: data.project.name,
         projectType: data.project.projectType,
-        includeBuiltins: data.project.includeBuiltins,
-        strictSkills: data.project.strictSkills,
         syncEnabled: data.project.syncEnabled,
         injectIntro: data.project.injectIntro
       })
     } catch (err) {
+      if (seq !== loadSeqRef.current || projectIdRef.current !== targetProjectId) return
+      try {
+        const summary = await window.writ.projects.summary(targetProjectId)
+        if (seq !== loadSeqRef.current || projectIdRef.current !== targetProjectId) return
+        if (summary && (!summary.exists || (summary.pathState && summary.pathState !== 'ok'))) {
+          setOverview(null)
+          setMissingSummary(summary)
+          return
+        }
+      } catch {
+        // Fall through to the regular error state.
+      }
+      if (seq !== loadSeqRef.current || projectIdRef.current !== targetProjectId) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current && projectIdRef.current === targetProjectId) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    projectIdRef.current = projectId
+    savedIdsRef.current = null
+    activeIdsRef.current = []
+    syncingRef.current = false
+    setSyncing(false)
+    detailSkillKeyRef.current = null
+    detailDirtyRef.current = false
+    setDetailDirty(false)
     setTab('overview')
     setFocusedSkillKey(null)
     setDetailSkillKey(null)
-    void load()
+    setVerifying(null)
+    setRenameOpen(false)
+    setRemoveOpen(false)
+    setMoveOpen(false)
+    setRelocateOpen(false)
+    setCleanOpen(false)
+    setOverview(null)
+    setActiveIds([])
+    void load(projectId)
+    return () => {
+      loadSeqRef.current += 1
+      void flushPendingFor(projectId)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId])
 
   useEffect(() => {
-    activeIdsRef.current = activeIds
-  }, [activeIds])
-
-  useEffect(() => {
-    syncingRef.current = syncing
-  }, [syncing])
-
-  useEffect(() => {
     const off = window.writ.events.onProjectsChanged(() => {
       if (syncingRef.current) return
+      if (savedIdsRef.current === null) return
       if (JSON.stringify([...activeIdsRef.current].sort()) !== savedIdsRef.current) return
-      void load()
+      void load(projectId)
     })
     return off
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,52 +293,47 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
   useEffect(() => {
     if (!overview) return
+    if (projectIdRef.current !== projectId) return
     const current = JSON.stringify([...activeIds].sort())
-    if (current === savedIdsRef.current) return
-    const timer = setTimeout(async () => {
-      setSyncing(true)
-      try {
-        await window.writ.projects.skillsSet(projectId, { activeSkillIds: activeIds, sync: true })
-        savedIdsRef.current = current
-        const next = await window.writ.projects.overview(projectId)
-        setOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                activeSkillIds: next.activeSkillIds,
-                activation: next.activation,
-                project: next.project
-              }
-            : next
-        )
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'error')
-      } finally {
-        setSyncing(false)
-      }
+    if (savedIdsRef.current === null || current === savedIdsRef.current) return
+    const timer = window.setTimeout(() => {
+      if (syncTimerRef.current === timer) syncTimerRef.current = null
+      if (!mountedRef.current || projectIdRef.current !== projectId) return
+      const latest = [...activeIdsRef.current]
+      const signature = JSON.stringify([...latest].sort())
+      if (savedIdsRef.current === null || signature === savedIdsRef.current) return
+      void enqueueSync(projectId, latest, { source: 'auto', needsSave: true })
     }, 700)
-    return () => clearTimeout(timer)
+    syncTimerRef.current = timer
+    return () => {
+      window.clearTimeout(timer)
+      if (syncTimerRef.current === timer) syncTimerRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIds])
+  }, [activeIds, overview, projectId])
 
-  const builtinSkills = useMemo(
-    () => (overview?.availableSkills ?? []).filter((skill) => skill.scope === 'builtin'),
-    [overview]
-  )
-  const fileSkills = useMemo(
-    () => (overview?.availableSkills ?? []).filter((skill) => skill.scope !== 'builtin'),
-    [overview]
-  )
+  const sourceCounts = useMemo(() => {
+    const counts = { file: 0, builtin: 0, mcp: 0, plugin: 0 }
+    for (const skill of overview?.availableSkills ?? []) {
+      if (skill.scope === 'builtin') counts.builtin += 1
+      else if (skill.scope === 'mcp') counts.mcp += 1
+      else if (skill.scope === 'plugin') counts.plugin += 1
+      else counts.file += 1
+    }
+    return counts
+  }, [overview])
   const sortedSkills = useMemo(() => {
-    const includeBuiltins = overview?.project.includeBuiltins ?? true
     return [...(overview?.availableSkills ?? [])].sort((a, b) => {
-      const aActive = isActiveSkill(a, activeIds, includeBuiltins)
-      const bActive = isActiveSkill(b, activeIds, includeBuiltins)
+      const aActive = isActiveSkill(a, activeIds)
+      const bActive = isActiveSkill(b, activeIds)
       if (aActive !== bActive) return aActive ? -1 : 1
       return a.name.localeCompare(b.name, 'zh-CN')
     })
   }, [overview, activeIds])
-  const activeCount = activeIds.length + (overview?.project.includeBuiltins ? builtinSkills.length : 0)
+  const activeCount = activeIds.length
+  const injectedIds = overview?.activation.injectedSkillIds ?? activeIds
+  const unexpectedVisibleIds =
+    overview?.activation.unexpectedVisibleSkillIds ?? overview?.activation.stillVisibleInactiveSkillIds ?? []
   const selectedSkill = detailSkillKey
     ? overview?.availableSkills.find((skill) => skill.key === detailSkillKey)
     : undefined
@@ -196,90 +346,160 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
         overview.intro.architecture?.trim())
   )
 
-  const toggleSkill = (skill: SkillSummary) => {
-    if (skill.scope === 'builtin') return
-    setActiveIds((current) =>
-      current.includes(skill.id) ? current.filter((id) => id !== skill.id) : [...current, skill.id]
-    )
-  }
+  sortedSkillsRef.current = sortedSkills
 
-  const moveSkillFocus = (key: string, direction: CardDirection) => {
-    const index = sortedSkills.findIndex((skill) => skill.key === key)
+  const toggleSkill = useCallback((skill: SkillSummary) => {
+    const current = activeIdsRef.current
+    const next = current.includes(skill.id)
+      ? current.filter((id) => id !== skill.id)
+      : [...current, skill.id]
+    activeIdsRef.current = next
+    setActiveIds(next)
+  }, [])
+
+  const handleSelectSkill = useCallback((skill: SkillSummary) => {
+    setFocusedSkillKey(skill.key)
+  }, [])
+
+  const handleMoveSkill = useCallback((skill: SkillSummary, direction: CardDirection) => {
+    const list = sortedSkillsRef.current
+    const index = list.findIndex((item) => item.key === skill.key)
     if (index < 0) return
-    const next = nextCardIndex(index, sortedSkills.length, cardColumns(), direction)
+    const next = nextCardIndex(index, list.length, cardColumns(), direction)
     if (next == null) return
-    setFocusedSkillKey(sortedSkills[next].key)
+    setFocusedSkillKey(list[next].key)
     focusCardAt(next)
+  }, [])
+
+  const handleShowDetail = useCallback((skill: SkillSummary) => {
+    const currentKey = detailSkillKeyRef.current
+    const switching = currentKey !== null && currentKey !== skill.key
+    if (switching && detailDirtyRef.current) {
+      if (!window.confirm('技能详情有未保存的修改，切换技能将丢失，确定继续吗？')) return
+      detailDirtyRef.current = false
+      setDetailDirty(false)
+    }
+    detailSkillKeyRef.current = skill.key
+    setFocusedSkillKey(skill.key)
+    setDetailSkillKey(skill.key)
+  }, [])
+
+  const handleCloseDetail = useCallback(() => {
+    detailSkillKeyRef.current = null
+    setDetailSkillKey(null)
+    detailDirtyRef.current = false
+    setDetailDirty(false)
+  }, [])
+
+  const handleDetailDirtyChange = useCallback((dirty: boolean) => {
+    detailDirtyRef.current = dirty
+    setDetailDirty(dirty)
+  }, [])
+
+  const handleTabChange = (id: string) => {
+    const next = id as ProjectTab
+    if (next === tab) return
+    if (next !== 'skills' && detailDirtyRef.current) {
+      if (!window.confirm('技能详情有未保存的修改，切换页签将丢失，确定继续吗？')) return
+      detailDirtyRef.current = false
+      setDetailDirty(false)
+    }
+    setTab(next)
   }
 
   const setAll = (all: boolean) => {
-    setActiveIds(all ? fileSkills.map((skill) => skill.id) : [])
+    applyActiveIds(
+      all
+        ? [
+            ...new Set(
+              (overview?.availableSkills ?? [])
+                .filter((skill) => skill.available !== false)
+                .map((skill) => skill.id)
+            )
+          ]
+        : []
+    )
   }
 
   const applyPreset = async () => {
+    if (syncTimerRef.current != null) {
+      window.clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = null
+    }
+    syncingRef.current = true
     setSyncing(true)
     try {
+      await syncQueueRef.current.catch(() => undefined)
       await window.writ.projects.preset(projectId)
       await load()
       notify('已应用项目类型预设', 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
+      syncingRef.current = false
       setSyncing(false)
     }
   }
 
   const syncNow = async () => {
-    setSyncing(true)
-    try {
-      const status = await window.writ.projects.sync(projectId)
-      setOverview((prev) => (prev ? { ...prev, activation: status } : prev))
-      notify(status.state === 'synced' ? '已同步到 OpenCode' : status.message || '同步完成', 'success')
-    } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
-    } finally {
-      setSyncing(false)
+    if (!overview) return
+    if (syncTimerRef.current != null) {
+      window.clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = null
     }
+    const ids = [...activeIdsRef.current]
+    const signature = JSON.stringify([...ids].sort())
+    const needsSave = savedIdsRef.current === null || signature !== savedIdsRef.current
+    await enqueueSync(projectId, ids, { source: 'manual', needsSave })
   }
 
   const verify = async (deep = false) => {
+    const pid = projectId
     setVerifying(deep ? 'deep' : 'static')
     try {
-      const status = await window.writ.projects.verify(projectId, { deep })
+      const status = await window.writ.projects.verify(pid, { deep })
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       setOverview((prev) => (prev ? { ...prev, activation: status } : prev))
       notify(
         status.state === 'synced'
           ? deep
-            ? '深度验证通过：模型看不到未激活技能'
-            : '策略检查通过'
+            ? '深度验证通过：模型仅能看到已注入技能'
+            : '注入检查通过'
           : status.message || '验证未通过',
         status.state === 'synced' ? 'success' : 'error'
       )
     } catch (error) {
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
-      setVerifying(null)
+      if (mountedRef.current && projectIdRef.current === pid) setVerifying(null)
     }
   }
 
   const preview = async () => {
+    const pid = projectId
     try {
-      const result = await window.writ.projects.preview(projectId)
+      const result = await window.writ.projects.preview(pid)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       setPreviewTarget(result.targetPath)
       setPreviewDiff(
         createTwoFilesPatch(result.targetPath, result.targetPath, result.before, result.after, 'before', 'after')
       )
       setPreviewOpen(true)
     } catch (error) {
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       notify(error instanceof Error ? error.message : String(error), 'error')
     }
   }
 
   const refreshProjectSkills = async () => {
+    const pid = projectId
     try {
-      const result = await window.writ.projects.skillsScan(projectId)
+      const result = await window.writ.projects.skillsScan(pid)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       setOverview((prev) => (prev ? { ...prev, availableSkills: result.skills } : prev))
     } catch (error) {
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       notify(error instanceof Error ? error.message : String(error), 'error')
     }
   }
@@ -290,40 +510,38 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   }
 
   const detectIntro = async () => {
+    const pid = projectId
     try {
-      const draft = await window.writ.projects.introDetect(projectId)
+      const draft = await window.writ.projects.introDetect(pid)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       openIntroEditor(draft)
       notify('已生成介绍草稿，检查后保存', 'success')
     } catch (error) {
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       notify(error instanceof Error ? error.message : String(error), 'error')
     }
   }
 
   const saveSettings = async () => {
+    const pid = projectId
     try {
-      await window.writ.projects.update(projectId, settingsForm)
-      await load()
+      const pending = flushPendingFor(pid)
+      if (pending) await pending
+      await window.writ.projects.update(pid, settingsForm)
+      await load(pid)
       await refreshProjects()
-      notify('项目设置已保存', 'success')
+      if (mountedRef.current && projectIdRef.current === pid) {
+        notify('项目设置已保存', 'success')
+      }
     } catch (error) {
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       notify(error instanceof Error ? error.message : String(error), 'error')
     }
   }
 
-  const removeProject = async () => {
-    if (!overview) return
-    if (!window.confirm(`从羽书移除「${overview.project.name}」？不会删除项目源码。`)) return
-    setRemoving(true)
-    try {
-      await window.writ.projects.remove(projectId, false)
-      await refreshProjects()
-      notify('项目已从列表移除', 'success')
-      backTo({ name: 'projects' })
-    } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
-    } finally {
-      setRemoving(false)
-    }
+  const handleRemoved = () => {
+    void refreshProjects()
+    backTo({ name: 'projects' })
   }
 
   if (loading && !overview) {
@@ -333,6 +551,103 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           <span className="spinner" />
           <div>读取项目…</div>
         </div>
+      </div>
+    )
+  }
+
+  if (!overview && missingSummary && !loading) {
+    const pathMissing = missingSummary.pathState === 'missing' || !missingSummary.exists
+    return (
+      <div className="page">
+        <div className="mb-4 flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => backTo({ name: 'projects' })}>
+            <ChevronLeft /> 项目
+          </Button>
+          <span className="text-[var(--muted-2)]">/</span>
+          <span className="truncate text-[12px] text-[var(--muted)]">{missingSummary.name}</span>
+        </div>
+
+        <div className="page-header">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="page-eyebrow">Project</div>
+              <Badge tone="cyan">{projectTypeLabel(missingSummary.projectType)}</Badge>
+              <Badge tone={pathMissing ? 'red' : 'amber'}>{pathMissing ? '路径丢失' : '元数据异常'}</Badge>
+            </div>
+            <h1 className="page-title">{missingSummary.name}</h1>
+            <p className="page-subtitle mono break-all">{missingSummary.path}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-4">
+          {pathMissing ? (
+            <MissingProjectNotice
+              name={missingSummary.name}
+              onRelocate={() => setRelocateOpen(true)}
+            />
+          ) : (
+            <Callout tone="warning">
+              项目目录仍然存在，但其中的 <span className="mono">.writ/project.json</span>{' '}
+              缺失、格式错误或与登记信息不一致。为避免误操作，暂不提供移动或清理；请先检查项目元数据，必要时从列表移除后重新导入。
+            </Callout>
+          )}
+
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <div className="panel-title">登记信息</div>
+                <div className="panel-subtitle">以下信息来自羽书项目注册表</div>
+              </div>
+            </div>
+            <div className="panel-body flex flex-col gap-2 text-[11px] text-[var(--muted)]">
+              <div>
+                <div className="text-[var(--muted-2)]">登记路径</div>
+                <div className="mono mt-0.5 break-all">{missingSummary.path}</div>
+              </div>
+              <div className="flex flex-wrap gap-x-6 gap-y-1">
+                <span>类型：{projectTypeLabel(missingSummary.projectType)}</span>
+                <span>注入技能：{missingSummary.activeSkillCount} 个</span>
+                {missingSummary.lastOpenedAt ? <span>最近打开：{formatDate(missingSummary.lastOpenedAt)}</span> : null}
+              </div>
+            </div>
+          </div>
+
+          <div className="actions-row">
+            <Button variant="ghost" onClick={() => backTo({ name: 'projects' })}>
+              <ChevronLeft /> 返回项目列表
+            </Button>
+            {pathMissing ? (
+              <Button variant="primary" onClick={() => setRelocateOpen(true)}>
+                <RefreshCw /> 重新定位…
+              </Button>
+            ) : null}
+            <Button variant="danger" onClick={() => setRemoveOpen(true)}>
+              <Trash2 /> 从列表移除
+            </Button>
+          </div>
+        </div>
+
+        <RelocateProjectDialog
+          open={relocateOpen}
+          project={{
+            id: missingSummary.id,
+            name: missingSummary.name,
+            path: missingSummary.path,
+            exists: missingSummary.exists
+          }}
+          onClose={() => setRelocateOpen(false)}
+          onRelocated={() => {
+            setRelocateOpen(false)
+            void load()
+            void refreshProjects()
+          }}
+        />
+        <RemoveProjectDialog
+          open={removeOpen}
+          project={{ id: missingSummary.id, name: missingSummary.name, exists: pathMissing ? false : true }}
+          onClose={() => setRemoveOpen(false)}
+          onRemoved={handleRemoved}
+        />
       </div>
     )
   }
@@ -405,7 +720,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
       </div>
 
       <div className="mb-5">
-        <Tabs tabs={tabs} active={tab} onChange={(id) => setTab(id as ProjectTab)} />
+        <Tabs tabs={tabs} active={tab} onChange={handleTabChange} />
       </div>
 
       {overview.introIssues.length ? (
@@ -421,6 +736,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           <IntroView
             intro={overview.intro}
             projectType={overview.project.projectType}
+            projectPath={overview.project.path}
             onEdit={() => openIntroEditor()}
           />
         ) : (
@@ -442,9 +758,9 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                 </Button>
               </div>
               <div className="mt-5 grid grid-cols-2 gap-2 text-[11px] text-[var(--muted)] md:grid-cols-4">
-                <div>技能：{activeCount} 个已激活</div>
-                <div>文件技能：{fileSkills.length}</div>
-                <div>内置技能：{builtinSkills.length}</div>
+                <div>注入技能：{activeCount} 个</div>
+                <div>文件 {sourceCounts.file} · 内置 {sourceCounts.builtin}</div>
+                <div>MCP {sourceCounts.mcp} · 插件 {sourceCounts.plugin}</div>
                 <div>同步：{syncStateLabel(activation.state)}</div>
               </div>
             </div>
@@ -455,7 +771,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
               <div className="panel-body flex flex-col gap-3">
                 <Stat label="介绍完整度" value={`${completeness}%`} />
                 <ProgressBar value={completeness} />
-                <Stat label="已激活技能" value={activeCount} />
+                <Stat label="已注入技能" value={activeCount} />
                 <Stat label="同步状态" value={syncStateLabel(activation.state)} small />
                 <div className="text-[11px] text-[var(--muted)]">{activation.message}</div>
               </div>
@@ -469,15 +785,15 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           <div className="panel">
             <div className="panel-header">
               <div>
-                <div className="panel-title">激活技能</div>
+                <div className="panel-title">项目注入技能</div>
                 <div className="panel-subtitle">
-                  单击选中，双击激活/取消；已激活的排到左上角。未激活的技能会写入 OpenCode 的 deny 策略。
+                  单击选中，双击加入/移出注入集合；已注入的排到左上角。只有勾选的技能会注入当前项目，其余（含内置、MCP、插件技能）不会被模型看到。
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <Badge tone={syncing ? 'amber' : 'green'}>{syncing ? '同步中…' : `已激活 ${activeCount} / ${overview.availableSkills.length}`}</Badge>
+                <Badge tone={syncing ? 'amber' : 'green'}>{syncing ? '同步中…' : `已注入 ${activeCount} / ${overview.availableSkills.length}`}</Badge>
                 <Button size="sm" variant="ghost" onClick={() => void syncNow()} loading={syncing}>
-                  <RefreshCw /> 同步
+                  <RefreshCw /> 同步项目
                 </Button>
               </div>
             </div>
@@ -487,29 +803,15 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   <Sparkles /> 应用项目类型预设
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
-                  全部激活文件技能
+                  全部注入
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setAll(false)}>
-                  清空文件技能
+                  清空注入
                 </Button>
                 <span className="spacer" />
-                <label className="flex items-center gap-2 text-[11px] text-[var(--muted)]">
-                  <input
-                    type="checkbox"
-                    checked={overview.project.includeBuiltins}
-                    onChange={async (event) => {
-                      try {
-                        await window.writ.projects.update(projectId, {
-                          includeBuiltins: event.target.checked
-                        })
-                        await load()
-                      } catch (error) {
-                        notify(error instanceof Error ? error.message : String(error), 'error')
-                      }
-                    }}
-                  />
-                  允许 OpenCode 内置技能
-                </label>
+                <span className="text-[11px] text-[var(--muted-2)]">
+                  统一管理：文件 {sourceCounts.file} · 内置 {sourceCounts.builtin} · MCP {sourceCounts.mcp} · 插件 {sourceCounts.plugin}
+                </span>
               </div>
 
               <Callout tone={activation.state === 'synced' ? 'success' : activation.state === 'error' ? 'error' : 'info'}>
@@ -523,15 +825,16 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   </div>
                   <div className="flex gap-2">
                     <Button size="sm" variant="ghost" onClick={() => void preview()}>
-                      预览 diff
+                      预览同步 diff
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
                       loading={verifying === 'static'}
                       onClick={() => void verify(false)}
+                      title="静态注入检查，不调用模型"
                     >
-                      <ShieldCheck /> 策略检查
+                      <ShieldCheck /> 注入检查
                     </Button>
                     <Button
                       size="sm"
@@ -548,76 +851,125 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
               {activation.staticIssues?.length ? (
                 <Callout tone="warning">
+                  <div className="mb-1">注入检查发现 {activation.staticIssues.length} 个问题：</div>
                   {activation.staticIssues.map((issue) => (
                     <div key={issue}>{issue}</div>
                   ))}
                 </Callout>
               ) : null}
 
-              {activation.modelVisibleSkillIds?.length ? (
-                <Callout tone={activation.stillVisibleInactiveSkillIds?.length ? 'error' : 'success'}>
+              {activation.injectedSkillIds ? (
+                activation.injectedSkillIds.length ? (
+                  <Callout tone="info">
+                    <div>
+                      已注入技能（{activation.injectedSkillIds.length} 个）：
+                      <span className="mono break-all"> {activation.injectedSkillIds.join(', ')}</span>
+                    </div>
+                  </Callout>
+                ) : (
+                  <Callout tone="warning">当前注入集合为空，模型不会看到任何技能。</Callout>
+                )
+              ) : null}
+
+              {unexpectedVisibleIds.length ? (
+                <Callout tone="error">
                   <div>
-                    模型可见 {activation.modelVisibleSkillIds.length} 个技能（{activation.deepModel ?? '免费模型'}）：
-                    <span className="mono"> {activation.modelVisibleSkillIds.join(', ')}</span>
+                    未注入但仍可见（{unexpectedVisibleIds.length} 个）：
+                    <span className="mono break-all"> {unexpectedVisibleIds.join(', ')}</span>
                   </div>
-                  {activation.stillVisibleInactiveSkillIds?.length ? (
-                    <div className="mt-1">
-                      其中未激活但可见：{activation.stillVisibleInactiveSkillIds.join(', ')}
-                    </div>
-                  ) : null}
-                  {activation.missingActiveSkillIds?.length ? (
-                    <div className="mt-1">
-                      已激活但模型未列出：{activation.missingActiveSkillIds.join(', ')}
-                    </div>
-                  ) : null}
+                  <div className="mt-1">可能是注入插件未生效、全局配置覆盖或 OpenCode 尚未重载。</div>
                 </Callout>
-              ) : activation.stillVisibleInactiveSkillIds?.length ? (
+              ) : null}
+
+              {activation.missingActiveSkillIds?.length ? (
                 <Callout tone="warning">
-                  仍有未激活技能可见：{activation.stillVisibleInactiveSkillIds.join(', ')}。可能是全局 policy 覆盖，或
-                  OpenCode 尚未重载。
+                  <div>
+                    已注入但模型未列出（{activation.missingActiveSkillIds.length} 个）：
+                    <span className="mono break-all"> {activation.missingActiveSkillIds.join(', ')}</span>
+                  </div>
+                </Callout>
+              ) : null}
+
+              {activation.deepVerified || activation.modelVisibleSkillIds ? (
+                <Callout
+                  tone={
+                    unexpectedVisibleIds.length ||
+                    activation.missingActiveSkillIds?.length ||
+                    activation.staticIssues?.length
+                      ? 'error'
+                      : 'success'
+                  }
+                >
+                  <div>
+                    深度验证{activation.deepVerified ? '已执行' : '结果'}（{activation.deepModel ?? '免费模型'}）：
+                    {activation.modelVisibleSkillIds?.length
+                      ? `模型可见 ${activation.modelVisibleSkillIds.length} 个技能`
+                      : '模型未列出任何技能'}
+                    {activation.modelVisibleSkillIds?.length ? (
+                      <span className="mono break-all"> {activation.modelVisibleSkillIds.join(', ')}</span>
+                    ) : null}
+                  </div>
                 </Callout>
               ) : null}
 
               <div className="grid grid-cols-2 gap-2 text-[11px] text-[var(--muted)] md:grid-cols-4">
                 <div>最近同步：{activation.lastSyncedAt ? formatDate(activation.lastSyncedAt) : '—'}</div>
                 <div>最近验证：{activation.lastVerifiedAt ? formatDate(activation.lastVerifiedAt) : '—'}</div>
-                <div>文件技能：{fileSkills.length}</div>
-                <div>内置技能：{builtinSkills.length}</div>
+                <div>
+                  注入检查：
+                  {activation.staticIssues?.length
+                    ? `${activation.staticIssues.length} 个问题`
+                    : activation.lastVerifiedAt
+                      ? '通过'
+                      : '未检查'}
+                </div>
+                <div>
+                  深度验证：
+                  {activation.deepVerified
+                    ? `已执行${activation.deepModel ? `（${activation.deepModel}）` : ''}`
+                    : '未执行'}
+                </div>
+                <div>注入集合：{injectedIds.length} 个</div>
+                <div>来源：文件 {sourceCounts.file} · 内置 {sourceCounts.builtin}</div>
+                <div>MCP {sourceCounts.mcp} · 插件 {sourceCounts.plugin}</div>
+                <div>模型可见：{activation.modelVisibleSkillIds ? `${activation.modelVisibleSkillIds.length} 个` : '—'}</div>
               </div>
             </div>
           </div>
 
-          <LayoutGroup>
-            <div className="skill-grid">
-              {selectedSkill ? (
-                <SkillDetailPanel
-                  key={selectedSkill.key}
-                  skillKey={selectedSkill.key}
-                  projectPath={overview.project.path}
-                  onClose={() => setDetailSkillKey(null)}
-                  onChanged={() => void refreshProjectSkills()}
-                />
-              ) : null}
-              {sortedSkills.map((skill) => (
-                <SkillCard
-                  key={skill.key}
-                  skill={skill}
-                  mode="activation"
-                  active={isActiveSkill(skill, activeIds, overview.project.includeBuiltins)}
-                  builtinLocked={skill.scope === 'builtin'}
-                  selected={focusedSkillKey === skill.key}
-                  usageCount={usageBySkillId[skill.id] ?? 0}
-                  onSelect={() => setFocusedSkillKey(skill.key)}
-                  onToggle={() => toggleSkill(skill)}
-                  onShowDetail={() => {
-                    setFocusedSkillKey(skill.key)
-                    setDetailSkillKey(skill.key)
-                  }}
-                  onMove={(direction) => moveSkillFocus(skill.key, direction)}
-                />
-              ))}
-            </div>
-          </LayoutGroup>
+          {(() => {
+            const useLayoutAnimations = sortedSkills.length <= LARGE_LIST_THRESHOLD
+            const grid = (
+              <div className="skill-grid">
+                {selectedSkill ? (
+                  <SkillDetailPanel
+                    key={selectedSkill.key}
+                    skillKey={selectedSkill.key}
+                    projectPath={overview.project.path}
+                    onClose={handleCloseDetail}
+                    onDirtyChange={handleDetailDirtyChange}
+                    onChanged={() => void refreshProjectSkills()}
+                  />
+                ) : null}
+                {sortedSkills.map((skill) => (
+                  <SkillCard
+                    key={skill.key}
+                    skill={skill}
+                    mode="activation"
+                    layoutAnimation={useLayoutAnimations}
+                    active={isActiveSkill(skill, activeIds)}
+                    selected={focusedSkillKey === skill.key}
+                    usageCount={usageBySkillId[skill.id] ?? 0}
+                    onSelect={handleSelectSkill}
+                    onToggle={toggleSkill}
+                    onShowDetail={handleShowDetail}
+                    onMove={handleMoveSkill}
+                  />
+                ))}
+              </div>
+            )
+            return useLayoutAnimations ? <LayoutGroup>{grid}</LayoutGroup> : grid
+          })()}
         </div>
       ) : null}
 
@@ -627,17 +979,18 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
             <div className="panel-header">
               <div>
                 <div className="panel-title">项目设置</div>
-                <div className="panel-subtitle">影响默认激活和 OpenCode 同步</div>
+                <div className="panel-subtitle">影响注入集合、项目介绍与 OpenCode 同步</div>
               </div>
             </div>
             <div className="panel-body flex flex-col gap-4">
               <div className="form-grid">
-                <Field label="项目名称">
-                  <input
-                    className="input"
-                    value={settingsForm.name}
-                    onChange={(event) => setSettingsForm({ ...settingsForm, name: event.target.value })}
-                  />
+                <Field label="项目显示名称" hint="只影响羽书列表与侧边栏；不建议在这里改介绍标题">
+                  <div className="flex gap-2">
+                    <input className="input" value={overview.project.name} readOnly />
+                    <Button variant="ghost" className="shrink-0" onClick={() => setRenameOpen(true)}>
+                      <Pencil /> 编辑名称
+                    </Button>
+                  </div>
                 </Field>
                 <Field label="项目类型" hint={projectTypeOptions.find((item) => item.value === settingsForm.projectType)?.hint}>
                   <select
@@ -658,32 +1011,10 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
               <div className="flex flex-col gap-2">
                 <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
                   <span>
-                    <span className="block text-[12px] font-semibold">允许内置技能</span>
-                    <span className="block text-[11px] text-[var(--muted-2)]">opencode / report / browser 等</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={settingsForm.includeBuiltins}
-                    onChange={(event) => setSettingsForm({ ...settingsForm, includeBuiltins: event.target.checked })}
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
-                  <span>
-                    <span className="block text-[12px] font-semibold">严格模式</span>
+                    <span className="block text-[12px] font-semibold">启用注入管理与项目介绍同步</span>
                     <span className="block text-[11px] text-[var(--muted-2)]">
-                      先 deny 所有技能，再 allow 已激活技能。可能受全局 policies 影响
+                      把注入集合与 PROJECT.md 同步到 OpenCode；旧 deny 策略会被清理
                     </span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={settingsForm.strictSkills}
-                    onChange={(event) => setSettingsForm({ ...settingsForm, strictSkills: event.target.checked })}
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2">
-                  <span>
-                    <span className="block text-[12px] font-semibold">同步到 OpenCode</span>
-                    <span className="block text-[11px] text-[var(--muted-2)]">写入项目配置的 skill.use policies</span>
                   </span>
                   <input
                     type="checkbox"
@@ -705,6 +1036,10 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   />
                 </label>
               </div>
+              <Callout tone="info">
+                技能可见性由全局 OpenCode 注入插件按项目注入集合（activeSkillIds）控制；同步只维护
+                PROJECT.md 等 instructions 并清理旧 deny 策略，不再新写 deny 策略。
+              </Callout>
               <div className="actions-row">
                 <Button variant="primary" onClick={() => void saveSettings()}>
                   保存设置
@@ -738,6 +1073,14 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   <div className="text-[var(--muted-2)]">创建时间</div>
                   <div className="mt-0.5">{formatDate(overview.project.createdAt)}</div>
                 </div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setMoveOpen(true)}>
+                    <FolderOpen /> 移动 / 重命名文件夹
+                  </Button>
+                </div>
+                <div className="text-[11px] leading-relaxed text-[var(--muted-2)]">
+                  移动/重命名会同步修改项目路径、OpenCode 配置目标与用量归属；项目 ID、注入技能和介绍保持不变。
+                </div>
               </div>
             </div>
 
@@ -745,14 +1088,21 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
               <div className="panel-header">
                 <div>
                   <div className="panel-title">危险区域</div>
-                  <div className="panel-subtitle">只移除注册信息，不删除源码</div>
+                  <div className="panel-subtitle">不提供删除源码目录</div>
                 </div>
                 <Trash2 size={16} className="text-[var(--red)]" />
               </div>
-              <div className="panel-body">
-                <Button variant="danger" loading={removing} onClick={() => void removeProject()}>
+              <div className="panel-body flex flex-wrap gap-2">
+                <Button variant="danger" onClick={() => setRemoveOpen(true)}>
                   <Trash2 /> 从项目列表移除
                 </Button>
+                <Button variant="danger" onClick={() => setCleanOpen(true)}>
+                  <Trash2 /> 移除并清理羽书痕迹…
+                </Button>
+              </div>
+              <div className="panel-body pt-0 text-[11px] leading-relaxed text-[var(--muted)]">
+                “从项目列表移除”保留源码、.writ 与 OpenCode 配置；“清理羽书痕迹”还会移除托管的
+                OpenCode 注入配置/instructions，并把 .writ/.skilldeck 移入回收站，但始终保留源码。
               </div>
             </div>
           </div>
@@ -773,7 +1123,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
 
       <Modal
         open={previewOpen}
-        title="OpenCode 配置预览"
+        title="OpenCode 配置同步预览"
         subtitle={previewTarget}
         onClose={() => setPreviewOpen(false)}
         wide
@@ -783,10 +1133,55 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
           </Button>
         }
       >
+        <div className="mb-3 text-[11px] leading-relaxed text-[var(--muted)]">
+          同步只会清理羽书托管的旧 deny 策略并维护 PROJECT.md 的 instructions 引用，不再新写 deny 策略；技能可见性由 OpenCode 注入插件按项目注入集合控制。
+        </div>
         <pre className="mono max-h-[550px] overflow-auto rounded-xl border border-[var(--border)] bg-[var(--code-bg)] p-4 text-[11px] leading-relaxed text-[var(--text-soft)]">
           {previewDiff || '没有变化'}
         </pre>
       </Modal>
+
+      <RenameProjectDialog
+        open={renameOpen}
+        project={{ id: overview.project.id, name: overview.project.name, introName: overview.intro?.name }}
+        onClose={() => setRenameOpen(false)}
+        onSaved={() => {
+          void load()
+          void refreshProjects()
+        }}
+      />
+      <RemoveProjectDialog
+        open={removeOpen}
+        project={{ id: overview.project.id, name: overview.project.name, exists: overview.project.exists }}
+        onClose={() => setRemoveOpen(false)}
+        onRemoved={handleRemoved}
+      />
+      <MoveProjectDialog
+        open={moveOpen}
+        project={{
+          id: overview.project.id,
+          name: overview.project.name,
+          path: overview.project.path,
+          exists: overview.project.exists
+        }}
+        onClose={() => setMoveOpen(false)}
+        onMoved={() => {
+          setMoveOpen(false)
+          void load()
+          void refreshProjects()
+        }}
+      />
+      <CleanProjectDialog
+        open={cleanOpen}
+        project={{
+          id: overview.project.id,
+          name: overview.project.name,
+          exists: overview.project.exists,
+          pathState: overview.project.pathState
+        }}
+        onClose={() => setCleanOpen(false)}
+        onCleaned={handleRemoved}
+      />
     </div>
   )
 }

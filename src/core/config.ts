@@ -12,7 +12,10 @@ import {
   LOGS_DIR,
   TRASH_DIR
 } from './paths.js'
-import { ensureDir, pathExists, readJsonFile, writeJsonFile } from './fs-utils.js'
+import { ensureDir, readJsonFile, setDefaultMaxBackupVersions, writeJsonFile } from './fs-utils.js'
+import { normalizeDefaultProjectRoot } from './directories.js'
+import { DEFAULT_DEFAULT_SKILL_IDS } from './builtin-skills.js'
+import { AppError } from './errors.js'
 
 const AppConfigSchema = z.object({
   schemaVersion: z.literal(1).default(1),
@@ -31,6 +34,12 @@ const AppConfigSchema = z.object({
       injectIntro: z.boolean().default(true)
     })
     .default({ syncEnabled: true, includeBuiltins: true, strict: false, injectIntro: true }),
+  injection: z
+    .object({
+      enabled: z.boolean().default(true),
+      defaultSkillIds: z.array(z.string()).default([...DEFAULT_DEFAULT_SKILL_IDS])
+    })
+    .default({ enabled: true, defaultSkillIds: [...DEFAULT_DEFAULT_SKILL_IDS] }),
   backups: z
     .object({
       retentionDays: z.number().int().min(1).max(365).default(14),
@@ -78,6 +87,11 @@ const AppConfigSchema = z.object({
       extraSources: z.array(z.string()).default([])
     })
     .default({ extraSources: [] }),
+  projects: z
+    .object({
+      defaultRoot: z.string().nullable().default(null)
+    })
+    .default({ defaultRoot: null }),
   usage: z
     .object({
       enabled: z.boolean().default(true)
@@ -86,6 +100,107 @@ const AppConfigSchema = z.object({
 })
 
 export const DEFAULT_CONFIG: AppConfig = AppConfigSchema.parse({})
+
+const BackgroundPatchSchema = z
+  .object({
+    kind: z.enum(['none', 'solid', 'gradient', 'image']),
+    color: z.string(),
+    color2: z.string(),
+    image: z.string(),
+    hash: z.string(),
+    fit: z.enum(['cover', 'contain', 'tile']),
+    blur: z.number().min(0).max(40),
+    dim: z.number().min(0).max(90),
+    brightness: z.number().min(40).max(140),
+    saturation: z.number().min(0).max(180)
+  })
+  .partial()
+  .strict()
+
+const SettingsPatchSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    api: z
+      .object({
+        enabled: z.boolean(),
+        port: z.number().int().min(1024).max(65535),
+        token: z.string()
+      })
+      .partial()
+      .strict(),
+    activation: z
+      .object({
+        syncEnabled: z.boolean(),
+        includeBuiltins: z.boolean(),
+        strict: z.boolean(),
+        injectIntro: z.boolean()
+      })
+      .partial()
+      .strict(),
+    injection: z
+      .object({
+        enabled: z.boolean(),
+        defaultSkillIds: z.array(z.string().min(1))
+      })
+      .partial()
+      .strict(),
+    backups: z
+      .object({
+        retentionDays: z.number().int().min(1).max(365),
+        maxVersionsPerFile: z.number().int().min(1).max(200)
+      })
+      .partial()
+      .strict(),
+    ui: z
+      .object({
+        theme: z.enum(['dark', 'light']),
+        appearance: z
+          .object({
+            background: BackgroundPatchSchema,
+            palette: z
+              .object({
+                mode: z.enum(['auto', 'classic', 'manual']),
+                seed: z.string()
+              })
+              .partial()
+              .strict()
+          })
+          .partial()
+          .strict()
+      })
+      .partial()
+      .strict(),
+    opencode: z
+      .object({
+        bin: z.string(),
+        mcpInstalled: z.boolean(),
+        cliInstalled: z.boolean()
+      })
+      .partial()
+      .strict(),
+    scanner: z
+      .object({
+        extraSources: z.array(z.string())
+      })
+      .partial()
+      .strict(),
+    projects: z
+      .object({
+        defaultRoot: z.string()
+      })
+      .partial()
+      .strict(),
+    usage: z
+      .object({
+        enabled: z.boolean()
+      })
+      .partial()
+      .strict()
+  })
+  .partial()
+  .strict()
+
+export type SettingsPatch = z.infer<typeof SettingsPatchSchema>
 
 function newToken(): string {
   return randomBytes(24).toString('base64url')
@@ -140,6 +255,7 @@ export async function loadAppConfig(): Promise<AppConfig> {
       await writeConfigToDb(config)
       await writeJsonFile(CONFIG_PATH, config)
     }
+    setDefaultMaxBackupVersions(config.backups.maxVersionsPerFile)
     return config
   }
 
@@ -149,6 +265,7 @@ export async function loadAppConfig(): Promise<AppConfig> {
   if (!config.api.token) config = { ...config, api: { ...config.api, token: newToken() } }
   await writeConfigToDb(config)
   await writeJsonFile(CONFIG_PATH, config)
+  setDefaultMaxBackupVersions(config.backups.maxVersionsPerFile)
   return config
 }
 
@@ -158,23 +275,37 @@ export async function saveAppConfig(next: AppConfig): Promise<AppConfig> {
   await ensureAppDirs()
   await writeConfigToDb(parsed)
   await writeJsonFile(CONFIG_PATH, parsed)
+  setDefaultMaxBackupVersions(parsed.backups.maxVersionsPerFile)
   return parsed
 }
 
-export async function updateAppConfig(patch: {
-  api?: Partial<AppConfig['api']>
-  activation?: Partial<AppConfig['activation']>
-  backups?: Partial<AppConfig['backups']>
-  ui?: Partial<AppConfig['ui']>
-  opencode?: Partial<AppConfig['opencode']>
-  scanner?: Partial<AppConfig['scanner']>
-  usage?: Partial<AppConfig['usage']>
-}): Promise<AppConfig> {
+export async function updateAppConfig(rawPatch: unknown): Promise<AppConfig> {
+  const parsed = SettingsPatchSchema.safeParse(rawPatch ?? {})
+  if (!parsed.success) {
+    throw new AppError(
+      'INVALID_SETTINGS_PATCH',
+      `设置参数不正确：${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'patch'}: ${issue.message}`).join('; ')}`,
+      400,
+      parsed.error.issues
+    )
+  }
+  const patch = parsed.data
   const current = await loadAppConfig()
+  let defaultRoot = current.projects.defaultRoot
+  if (patch.projects?.defaultRoot !== undefined) {
+    defaultRoot = await normalizeDefaultProjectRoot(patch.projects.defaultRoot)
+  }
   const next: AppConfig = {
     ...current,
     api: { ...current.api, ...(patch.api ?? {}) },
     activation: { ...current.activation, ...(patch.activation ?? {}) },
+    injection: {
+      ...current.injection,
+      ...(patch.injection ?? {}),
+      defaultSkillIds: patch.injection?.defaultSkillIds
+        ? [...new Set(patch.injection.defaultSkillIds.map((id) => id.trim()).filter(Boolean))]
+        : current.injection.defaultSkillIds
+    },
     backups: { ...current.backups, ...(patch.backups ?? {}) },
     ui: {
       ...current.ui,
@@ -194,6 +325,7 @@ export async function updateAppConfig(patch: {
     },
     opencode: { ...current.opencode, ...(patch.opencode ?? {}) },
     scanner: { ...current.scanner, ...(patch.scanner ?? {}) },
+    projects: { defaultRoot },
     usage: { ...current.usage, ...(patch.usage ?? {}) }
   }
   return saveAppConfig(next)

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -25,7 +26,7 @@ import {
   isSubPath,
   toPosix
 } from './paths.js'
-import { getProject, listProjects } from './projects.js'
+import { findProjectRegistration, getProject } from './projects.js'
 import { scanSkills } from './scanner.js'
 
 export const SKILL_BACKUPS_DIR = path.join(APP_DATA_DIR, 'backups', 'skills')
@@ -87,10 +88,26 @@ function backupDir(): string {
   return SKILL_BACKUPS_DIR
 }
 
+const WINDOWS_RESERVED_ENTRY = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
+
 function normaliseArchivePath(value: string): string {
-  const normalized = toPosix(value).replace(/^\/+/, '')
-  if (path.isAbsolute(value) || normalized.includes('..') || /^[a-z]:/i.test(normalized)) {
-    throw new Error(`备份清单包含非法路径：${value}`)
+  const raw = String(value ?? '')
+  const normalized = toPosix(raw)
+  if (
+    !normalized ||
+    path.isAbsolute(raw) ||
+    normalized.startsWith('/') ||
+    /^[a-z]:/i.test(normalized) ||
+    normalized.includes(':') ||
+    /[\u0000-\u001f<>"|?*]/.test(normalized) ||
+    normalized.endsWith('/') ||
+    normalized.split('/').some((part) => {
+      if (!part || part === '.' || part === '..') return true
+      if (/[. ]$/.test(part)) return true
+      return WINDOWS_RESERVED_ENTRY.test(part)
+    })
+  ) {
+    throw new Error(`备份清单包含非法路径：${raw}`)
   }
   return normalized
 }
@@ -138,11 +155,14 @@ function selectSkills(
   skills: SkillSummary[],
   scope: SkillBackupScope,
   includeCompat: boolean,
-  projectPath?: string
+  projectPath?: string,
+  skillKeys?: string[]
 ): SkillSummary[] {
+  const keySet = skillKeys?.length ? new Set(skillKeys) : null
   const selected = skills.filter((skill) => {
     if (!skill.editable || skill.shadowed || !skill.skillFilePath) return false
     if (!path.isAbsolute(skill.skillFilePath)) return false
+    if (keySet) return keySet.has(skill.key)
     if (scope === 'global') {
       return skill.scope === 'global' || (includeCompat && skill.scope === 'compat')
     }
@@ -305,7 +325,13 @@ export async function createSkillBackup(input: SkillBackupCreateInput): Promise<
     includeBuiltins: true,
     queryOpencode: false
   })
-  const skills = selectSkills(scan.skills, input.scope, Boolean(input.includeCompat), project?.path)
+  const skills = selectSkills(
+    scan.skills,
+    input.scope,
+    Boolean(input.includeCompat),
+    project?.path,
+    input.skillKeys
+  )
   if (!skills.length) throw new Error('没有可备份的技能')
 
   const prepared: PreparedSkill[] = []
@@ -336,7 +362,7 @@ export async function createSkillBackup(input: SkillBackupCreateInput): Promise<
     created_at: createdAt,
     kind: input.kind ?? 'manual',
     scope: input.scope,
-    project_id: input.projectId ?? null,
+    project_id: project?.id ?? input.projectId ?? null,
     note: input.note?.trim() || null,
     archive_path: archivePath,
     archive_size: zipped.length,
@@ -368,8 +394,14 @@ export async function getSkillBackup(id: string): Promise<SkillBackupSummary | n
   const summary = summaryFromRow(rowById(row), true)
   if (summary.status !== 'corrupt') {
     try {
-      await fs.access(summary.archivePath)
-      summary.status = 'ready'
+      const stat = await fs.stat(summary.archivePath)
+      const record = rowById(row)
+      const data = await fs.readFile(summary.archivePath)
+      if (sha256(data) !== record.archive_sha256) {
+        summary.status = 'corrupt'
+      } else {
+        summary.status = stat.isFile() ? 'ready' : 'corrupt'
+      }
     } catch {
       summary.status = 'missing'
     }
@@ -377,13 +409,28 @@ export async function getSkillBackup(id: string): Promise<SkillBackupSummary | n
   return summary
 }
 
-export async function exportSkillBackup(id: string, targetPath: string): Promise<string> {
+export async function exportSkillBackup(
+  id: string,
+  targetPath: string,
+  options: { overwrite?: boolean } = {}
+): Promise<string> {
   const backup = await getSkillBackup(id)
   if (!backup) throw new Error('备份不存在')
   if (backup.status !== 'ready') throw new Error('备份归档不可用')
   const resolved = path.resolve(targetPath)
   const target = path.extname(resolved).toLowerCase() === '.zip' ? resolved : path.join(resolved, `${id}.zip`)
   await ensureDir(path.dirname(target))
+  if (!options.overwrite) {
+    try {
+      await fs.copyFile(backup.archivePath, target, fsConstants.COPYFILE_EXCL)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error(`导出目标已存在：${target}。如需覆盖请显式允许覆盖`)
+      }
+      throw error
+    }
+    return target
+  }
   await fs.copyFile(backup.archivePath, target)
   return target
 }
@@ -408,46 +455,195 @@ function validateManifest(value: unknown): SkillBackupManifest {
   const manifest = value as Partial<SkillBackupManifest>
   if (manifest.schemaVersion !== 1) throw new Error('备份清单版本不兼容')
   if (manifest.scope !== 'global' && manifest.scope !== 'project') throw new Error('备份范围不正确')
+  if (typeof manifest.appVersion !== 'string' || !manifest.appVersion) throw new Error('备份清单缺少版本')
   if (!Array.isArray(manifest.skills) || !manifest.skills.length) throw new Error('备份里没有技能')
   let totalFiles = 0
   let totalBytes = 0
+  const archivePaths = new Set<string>()
   for (const skill of manifest.skills) {
     if (!skill || typeof skill.id !== 'string' || !skill.id.trim()) throw new Error('备份技能 ID 不正确')
+    if (typeof skill.flat !== 'boolean') throw new Error('备份技能格式不正确')
     if (!Array.isArray(skill.files) || !skill.files.length) throw new Error(`备份技能缺少文件：${skill.id}`)
-    normaliseArchivePath(skill.archivePath)
+    const archivePath = normaliseArchivePath(skill.archivePath)
+    if (archivePaths.has(archivePath)) throw new Error(`备份技能路径重复：${archivePath}`)
+    archivePaths.add(archivePath)
+    let skillBytes = 0
     for (const file of skill.files) {
-      normaliseArchivePath(file.path)
+      if (!file || typeof file !== 'object') throw new Error('备份文件条目不正确')
+      const filePath = normaliseArchivePath(file.path)
+      if (typeof file.size !== 'number' || !Number.isInteger(file.size) || file.size < 0) {
+        throw new Error(`备份文件大小不正确：${filePath}`)
+      }
+      if (typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) {
+        throw new Error(`备份文件哈希不正确：${filePath}`)
+      }
+      skillBytes += file.size
       totalFiles += 1
-      totalBytes += Number(file.size) || 0
+      totalBytes += file.size
+      if (totalFiles > MAX_RESTORE_FILES) throw new Error('备份文件数超过限制')
+      if (totalBytes > MAX_RESTORE_BYTES) throw new Error('备份解压后超过 1 GB')
+    }
+    if (skill.totalBytes !== undefined && Number(skill.totalBytes) !== skillBytes) {
+      throw new Error(`备份技能 totals 与文件不一致：${skill.id}`)
+    }
+    if (skill.fileCount !== undefined && Number(skill.fileCount) !== skill.files.length) {
+      throw new Error(`备份技能 fileCount 与文件不一致：${skill.id}`)
     }
   }
-  if (totalFiles > MAX_RESTORE_FILES) throw new Error('备份文件数超过限制')
-  if (totalBytes > MAX_RESTORE_BYTES) throw new Error('备份解压后超过 1 GB')
   return manifest as SkillBackupManifest
 }
 
-async function readArchive(archivePath: string): Promise<{ entries: Record<string, Uint8Array>; manifest: SkillBackupManifest }> {
+interface CentralEntry {
+  name: string
+  compressedSize: number
+  originalSize: number
+  compression: number
+  flags: number
+}
+
+function readCentralDirectory(data: Uint8Array): CentralEntry[] {
+  if (data.length > MAX_BACKUP_BYTES) throw new Error('备份归档超过 512 MB')
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+  let eocd = -1
+  const min = Math.max(0, buf.length - 65557)
+  for (let i = buf.length - 22; i >= min; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw new Error('备份归档格式不正确（缺少中央目录）')
+  const diskNo = buf.readUInt16LE(eocd + 4)
+  const cdDisk = buf.readUInt16LE(eocd + 6)
+  const entriesOnDisk = buf.readUInt16LE(eocd + 8)
+  const totalEntries = buf.readUInt16LE(eocd + 10)
+  const cdSize = buf.readUInt32LE(eocd + 12)
+  const cdOffset = buf.readUInt32LE(eocd + 16)
+  if (diskNo !== 0 || cdDisk !== 0 || entriesOnDisk !== totalEntries) {
+    throw new Error('备份归档格式不正确（不支持分卷 ZIP）')
+  }
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error('备份归档过大（不支持 ZIP64）')
+  }
+  if (totalEntries > MAX_RESTORE_FILES + 1) throw new Error('备份条目数超过限制')
+  if (cdOffset + cdSize > buf.length) throw new Error('备份归档中央目录越界')
+
+  const entries: CentralEntry[] = []
+  const names = new Set<string>()
+  let offset = cdOffset
+  let declaredTotal = 0
+  for (let index = 0; index < totalEntries; index += 1) {
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error('备份归档中央目录损坏')
+    }
+    const flags = buf.readUInt16LE(offset + 8)
+    const compression = buf.readUInt16LE(offset + 10)
+    const compressedSize = buf.readUInt32LE(offset + 20)
+    const originalSize = buf.readUInt32LE(offset + 24)
+    const nameLen = buf.readUInt16LE(offset + 28)
+    const extraLen = buf.readUInt16LE(offset + 30)
+    const commentLen = buf.readUInt16LE(offset + 32)
+    if (offset + 46 + nameLen + extraLen + commentLen > buf.length) {
+      throw new Error('备份归档中央目录条目越界')
+    }
+    const nameBytes = buf.subarray(offset + 46, offset + 46 + nameLen)
+    const name = normaliseArchivePath(new TextDecoder('utf-8', { fatal: false }).decode(nameBytes))
+    if (names.has(name)) throw new Error(`备份归档包含重复条目：${name}`)
+    names.add(name)
+    if (flags & 0x1) throw new Error('备份归档不支持加密条目')
+    if (compressedSize === 0xffffffff || originalSize === 0xffffffff) {
+      throw new Error('备份归档条目过大（不支持 ZIP64）')
+    }
+    if (originalSize > MAX_RESTORE_BYTES) throw new Error('备份解压后超过 1 GB')
+    if (originalSize > 1024 * 1024) {
+      if (compressedSize === 0 || originalSize / compressedSize > 200) {
+        throw new Error('备份归档压缩比异常，疑似 Zip Bomb')
+      }
+    }
+    declaredTotal += originalSize
+    if (declaredTotal > MAX_RESTORE_BYTES) throw new Error('备份解压后超过 1 GB')
+    entries.push({ name, compressedSize, originalSize, compression, flags })
+    offset += 46 + nameLen + extraLen + commentLen
+  }
+  return entries
+}
+
+async function readArchive(
+  archivePath: string,
+  options: { expectedSha256?: string } = {}
+): Promise<{ entries: Record<string, Uint8Array>; manifest: SkillBackupManifest; archiveSha256: string }> {
+  const stat = await fs.stat(archivePath)
+  if (stat.size > MAX_BACKUP_BYTES) throw new Error('备份归档超过 512 MB')
   const data = await fs.readFile(archivePath)
   if (data.length > MAX_BACKUP_BYTES) throw new Error('备份归档超过 512 MB')
-  const entries = unzipSync(new Uint8Array(data))
-  const manifestData = entries['manifest.json']
+  const archiveSha256 = sha256(data)
+  if (options.expectedSha256 && archiveSha256 !== options.expectedSha256.toLowerCase()) {
+    throw new Error('备份归档校验失败（sha256 不匹配）')
+  }
+  const central = readCentralDirectory(data)
+  const centralNames = new Set(central.map((entry) => entry.name))
+  if (!centralNames.has('manifest.json')) throw new Error('备份缺少 manifest.json')
+
+  const manifestOnly = unzipSync(new Uint8Array(data), { filter: (file) => file.name === 'manifest.json' })
+  const manifestData = manifestOnly['manifest.json']
   if (!manifestData) throw new Error('备份缺少 manifest.json')
-  const manifest = validateManifest(JSON.parse(strFromU8(manifestData)))
-  let totalBytes = 0
-  for (const entry of Object.values(entries)) totalBytes += entry.length
-  if (totalBytes > MAX_RESTORE_BYTES) throw new Error('备份解压后超过 1 GB')
-  return { entries, manifest }
+  let parsedManifest: unknown
+  try {
+    parsedManifest = JSON.parse(strFromU8(manifestData))
+  } catch {
+    throw new Error('备份 manifest.json 无法解析')
+  }
+  const manifest = validateManifest(parsedManifest)
+  const expectedEntries = new Map<string, { size: number; sha256: string }>()
+  for (const skill of manifest.skills) {
+    for (const file of skill.files) {
+      expectedEntries.set(archiveEntryFor(skill, file.path), { size: file.size, sha256: file.sha256.toLowerCase() })
+    }
+  }
+  for (const entry of central) {
+    if (entry.name === 'manifest.json') continue
+    if (!expectedEntries.has(entry.name)) {
+      throw new Error(`备份归档包含未声明条目：${entry.name}`)
+    }
+  }
+  for (const name of expectedEntries.keys()) {
+    if (!centralNames.has(name)) throw new Error(`备份归档缺少文件：${name}`)
+  }
+  const entries = unzipSync(new Uint8Array(data), { filter: (file) => expectedEntries.has(file.name) })
+  let totalBytes = manifestOnly['manifest.json']?.length ?? 0
+  for (const [name, expected] of expectedEntries) {
+    const dataEntry = entries[name]
+    if (!dataEntry) throw new Error(`备份缺少文件：${name}`)
+    if (dataEntry.length !== expected.size) throw new Error(`备份文件大小不一致：${name}`)
+    if (sha256(dataEntry) !== expected.sha256) throw new Error(`备份文件哈希不一致：${name}`)
+    totalBytes += dataEntry.length
+    if (totalBytes > MAX_RESTORE_BYTES) throw new Error('备份解压后超过 1 GB')
+  }
+  return { entries, manifest, archiveSha256 }
 }
 
 export async function importSkillBackup(input: SkillBackupImportInput): Promise<SkillBackupSummary> {
   const source = path.resolve(input.archivePath)
-  const { manifest } = await readArchive(source)
+  const { manifest, archiveSha256 } = await readArchive(source)
   const id = newBackupId()
   const dir = backupDir()
   await ensureDir(dir)
   const archivePath = path.join(dir, `${id}.zip`)
-  await fs.copyFile(source, archivePath)
+  const temporaryArchive = `${archivePath}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await fs.copyFile(source, temporaryArchive)
+    const copied = await fs.readFile(temporaryArchive)
+    if (sha256(copied) !== archiveSha256) throw new Error('导入过程中备份归档发生变化，请重试')
+    await fs.rename(temporaryArchive, archivePath)
+  } catch (error) {
+    await fs.unlink(temporaryArchive).catch(() => undefined)
+    throw error
+  }
   const archive = await fs.readFile(archivePath)
+  if (archive.length > MAX_BACKUP_BYTES) {
+    await fs.unlink(archivePath).catch(() => undefined)
+    throw new Error('备份归档超过 512 MB')
+  }
   const row: Omit<BackupRow, 'deleted_at'> = {
     id,
     created_at: Date.now(),
@@ -522,13 +718,13 @@ async function resolveRestoreRoot(
   }
 
   let project = null
-  if (input.projectId) project = await getProject(input.projectId)
-  else if (backup.projectId) project = await getProject(backup.projectId)
-  else if (manifest.projectName) {
-    const projects = await listProjects()
-    project = projects.find((item) => item.name === manifest.projectName) ?? null
+  const targetRef = input.projectId ?? backup.projectId ?? undefined
+  if (targetRef) {
+    // 兼容旧备份把路径写入 project_id 的情况：优先按注册表解析（ID 或登记路径），再尝试 manifest。
+    const registration = await findProjectRegistration(targetRef)
+    project = registration ? await getProject(registration.id) : await getProject(targetRef)
   }
-  if (!project) throw new Error('找不到恢复目标项目，请指定 projectId')
+  if (!project) throw new Error('找不到恢复目标项目，请指定 projectId（不再按项目名称自动匹配）')
   const root = getProjectSkillSources(project.path)[0]?.path
   if (!root) throw new Error('找不到项目技能目录')
   return { root, projectId: project.id }
@@ -543,6 +739,22 @@ function targetForSkill(root: string, skill: SkillBackupManifestSkill, renameId?
   return path.join(root, id)
 }
 
+async function pathExistsSafe(target: string): Promise<boolean> {
+  try {
+    await fs.lstat(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isStrictSubPath(root: string, target: string): boolean {
+  const resolvedRoot = path.resolve(root)
+  const resolvedTarget = path.resolve(target)
+  if (resolvedRoot.toLowerCase() === resolvedTarget.toLowerCase()) return false
+  return isSubPath(resolvedRoot, resolvedTarget)
+}
+
 function archiveEntryFor(skill: SkillBackupManifestSkill, relative: string): string {
   return skill.flat ? normaliseArchivePath(skill.archivePath) : normaliseArchivePath(`${skill.archivePath}/${relative}`)
 }
@@ -552,7 +764,13 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
   const backup = await getSkillBackup(input.backupId)
   if (!backup) throw new Error('备份不存在')
   if (!backup.manifest) throw new Error('备份清单缺失')
-  const { entries, manifest } = await readArchive(backup.archivePath)
+  const db = await getAppDb()
+  const archiveRow = db
+    .prepare('SELECT archive_sha256 FROM skill_backups WHERE id = ? AND deleted_at IS NULL')
+    .get(input.backupId) as { archive_sha256?: string } | undefined
+  const { entries, manifest } = await readArchive(backup.archivePath, {
+    expectedSha256: archiveRow?.archive_sha256
+  })
   const { root, projectId } = await resolveRestoreRoot(backup, manifest, input)
   const conflict = input.conflict ?? 'skip'
   const items: SkillBackupRestoreItem[] = []
@@ -561,30 +779,40 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
   let overwritten = 0
   let skipped = 0
 
-  const conflictPlan: Array<{ skill: SkillBackupManifestSkill; target: string; exists: boolean }> = []
-  for (const skill of manifest.skills) {
-    const target = targetForSkill(root, skill)
-    const exists = await fs
+  const targetExists = async (target: string): Promise<boolean> =>
+    fs
       .stat(target)
       .then(() => true)
       .catch(() => false)
-    conflictPlan.push({ skill, target, exists })
+
+  const uniqueTarget = async (skill: SkillBackupManifestSkill): Promise<string> => {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const suffix = `${Date.now()}-${attempt}-${randomBytes(2).toString('hex')}`
+      const candidate = targetForSkill(root, skill, `${fileKeySegment(skill.id)}-imported-${suffix}`)
+      if (!(await pathExistsSafe(candidate))) return candidate
+    }
+    throw new Error('无法为冲突技能生成唯一恢复目录')
+  }
+
+  const conflictPlan: Array<{ skill: SkillBackupManifestSkill; target: string; exists: boolean }> = []
+  for (const skill of manifest.skills) {
+    const target = targetForSkill(root, skill)
+    if (!isStrictSubPath(root, target)) throw new Error(`恢复路径越界：${target}`)
+    conflictPlan.push({ skill, target, exists: await targetExists(target) })
   }
 
   if (!input.dryRun && conflict === 'overwrite' && conflictPlan.some((item) => item.exists)) {
-    try {
-      await createSkillBackup({
-        scope: manifest.scope,
-        projectId,
-        includeCompat: true,
-        kind: 'pre-restore',
-        note: `恢复 ${backup.id} 前自动备份`
-      })
-    } catch {
-      // The target may be empty; do not block restore.
-    }
+    // 关键安全前置条件：按解析后的恢复目标范围备份；备份失败直接中止恢复。
+    await createSkillBackup({
+      scope: projectId ? 'project' : 'global',
+      projectId,
+      includeCompat: true,
+      kind: 'pre-restore',
+      note: `恢复 ${backup.id} 前自动备份`
+    })
   }
 
+  await ensureDir(root)
   for (const planned of conflictPlan) {
     const { skill } = planned
     let target = planned.target
@@ -594,35 +822,64 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
       else if (conflict === 'overwrite') action = 'overwrite'
       else {
         action = 'rename'
-        target = targetForSkill(root, skill, `${fileKeySegment(skill.id)}-imported-${Date.now()}`)
+        target = await uniqueTarget(skill)
       }
     }
+    if (!isStrictSubPath(root, target)) throw new Error(`恢复路径越界：${target}`)
     items.push({ skillId: skill.id, name: skill.name, targetPath: target, action })
     if (input.dryRun) continue
     if (action === 'skip') {
       skipped += 1
       continue
     }
+    const stagingRoot = path.join(root, `.writ-restore-${randomBytes(8).toString('hex')}`)
     try {
-      if (action === 'overwrite' && planned.exists) {
-        await moveToTrash(target, 'skills')
-      }
-      for (const file of skill.files) {
+      await ensureDir(stagingRoot)
+      let stagedItem: string
+      if (skill.flat) {
+        const file = skill.files[0]
         const key = archiveEntryFor(skill, file.path)
         const data = entries[key]
         if (!data) throw new Error(`备份缺少文件：${key}`)
-        const targetFile = skill.flat ? target : path.join(target, file.path)
-        if (!isSubPath(root, targetFile)) throw new Error(`恢复路径越界：${targetFile}`)
-        await atomicWriteBuffer(targetFile, data)
+        const stagedFile = path.join(stagingRoot, path.basename(target))
+        await atomicWriteBuffer(stagedFile, data)
+        stagedItem = stagedFile
+      } else {
+        for (const file of skill.files) {
+          const rel = normaliseArchivePath(file.path)
+          const key = archiveEntryFor(skill, rel)
+          const data = entries[key]
+          if (!data) throw new Error(`备份缺少文件：${key}`)
+          const stagedFile = path.join(stagingRoot, ...rel.split('/'))
+          if (!isStrictSubPath(stagingRoot, stagedFile)) throw new Error(`恢复路径越界：${rel}`)
+          await atomicWriteBuffer(stagedFile, data)
+        }
+        stagedItem = stagingRoot
+      }
+
+      let trashed: string | undefined
+      if (action === 'overwrite' && planned.exists) {
+        trashed = await moveToTrash(target, 'skills')
+      }
+      try {
+        await fs.rename(stagedItem, target)
+      } catch (swapError) {
+        if (trashed) {
+          await fs.rename(trashed, target).catch(async () => {
+            await fs.cp(trashed, target, { recursive: true, force: true }).catch(() => undefined)
+          })
+        }
+        throw swapError
       }
       if (action === 'overwrite') overwritten += 1
       else added += 1
     } catch (error) {
       errors.push(`${skill.id}: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      await fs.rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
     }
   }
 
-  const db = await getAppDb()
   const result: SkillBackupRestoreResult = {
     dryRun: Boolean(input.dryRun),
     backupId: backup.id,

@@ -6,13 +6,29 @@ import { IPC } from '../shared/ipc.js'
 import { DEFAULT_APPEARANCE, resolveWindowBackground, type AppearanceConfig } from '../shared/appearance.js'
 import { loadAppConfig } from '../core/config.js'
 import { registerIpc } from './ipc.js'
+import { pruneBackgrounds } from './appearance-service.js'
 import { registerMediaProtocol, registerMediaScheme } from './media-protocol.js'
 import { startApiServer, stopApiServer } from './api-server.js'
-import { startWatcher, stopWatcher } from './watcher.js'
+import {
+  refreshWatcher,
+  resumeWatcher,
+  startRegistryWatch,
+  startWatcher,
+  stopWatcher,
+  suspendWatcher
+} from './watcher.js'
+import { recoverPendingProjectOperations, setProjectOperationHooks } from '../core/project-lifecycle.js'
 import { scheduleStartupUsageScan } from './usage-service.js'
+import {
+  initResourceService,
+  invalidateResourceProjects,
+  shutdownResourceService
+} from './resource-service.js'
 import { closeAppDb } from '../core/db.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { getOpencodeStatus } from '../core/opencode.js'
+import { ensureInjectionSetup } from '../core/injection-migration.js'
+import { syncInjectionState } from '../core/skill-injection.js'
 import { APP_DATA_DIR } from '../core/paths.js'
 import { logError, logInfo } from './logger.js'
 
@@ -41,6 +57,16 @@ function iconPath(): string | undefined {
 function broadcast(channel: string): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send(channel)
+  }
+}
+
+/** 开发模式仅允许与 devUrl 同源导航；生产模式禁止任何页面导航。 */
+function isAllowedNavigation(url: string, devUrl: string | undefined): boolean {
+  if (!devUrl) return false
+  try {
+    return new URL(url).origin === new URL(devUrl).origin
+  } catch {
+    return false
   }
 }
 
@@ -83,7 +109,7 @@ function createWindow(): BrowserWindow {
 
   window.webContents.on('will-navigate', (event, url) => {
     const devUrl = process.env.ELECTRON_RENDERER_URL
-    if (devUrl && url.startsWith(devUrl)) return
+    if (isAllowedNavigation(url, devUrl)) return
     event.preventDefault()
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
   })
@@ -130,14 +156,52 @@ if (!gotLock) {
     }
 
     registerIpc()
+    initResourceService()
+    let appearanceLoaded = false
     try {
       const config = await loadAppConfig()
       currentAppearance = config.ui.appearance
+      appearanceLoaded = true
     } catch (error) {
       logError('读取外观配置失败', error)
     }
     registerMediaProtocol()
+    if (appearanceLoaded) {
+      // 启动时清理未被当前配置引用的孤儿背景文件（保护当前 image；WRIT_HOME 隔离由路径常量保证）。
+      void pruneBackgrounds(currentAppearance.background.image).catch((error) => {
+        logError('清理旧背景文件失败', error)
+      })
+    }
     mainWindow = createWindow()
+
+    try {
+      const recovered = await recoverPendingProjectOperations()
+      for (const item of recovered) {
+        if (item.ok) logInfo('项目操作恢复', `${item.opId}: ${item.message ?? '完成'}`)
+        else logError(`项目操作恢复失败 ${item.opId}`, item.error ?? '未知错误')
+      }
+      if (recovered.some((item) => item.ok)) {
+        broadcast(IPC.eventSkillsChanged)
+        broadcast(IPC.eventProjectsChanged)
+      }
+    } catch (error) {
+      logError('恢复未完成项目操作失败', error)
+    }
+
+    try {
+      const migration = await ensureInjectionSetup()
+      if (migration.migratedProjects || migration.cleanedPolicies) {
+        logInfo(
+          '注入式技能管理迁移',
+          `迁移项目 ${migration.migratedProjects} 个，清理旧策略 ${migration.cleanedPolicies} 个`
+        )
+      }
+      for (const item of migration.errors) {
+        logError(`注入迁移/插件安装失败：${item.projectName || item.projectId}`, item.error)
+      }
+    } catch (error) {
+      logError('注入式技能管理初始化失败', error)
+    }
 
     try {
       const api = await startApiServer()
@@ -146,14 +210,35 @@ if (!gotLock) {
       logError('本地 API 启动失败', error)
     }
 
+    const handleProjectFilesChange = (): void => {
+      void syncInjectionState().catch((error) => {
+        logError('同步注入状态失败', error)
+      })
+      broadcast(IPC.eventSkillsChanged)
+      broadcast(IPC.eventProjectsChanged)
+    }
     try {
-      await startWatcher(() => {
-        broadcast(IPC.eventSkillsChanged)
-        broadcast(IPC.eventProjectsChanged)
+      await startWatcher(handleProjectFilesChange)
+      startRegistryWatch(() => {
+        handleProjectFilesChange()
+        invalidateResourceProjects()
+        void syncInjectionState().catch((error) => {
+          logError('同步注入状态失败', error)
+        })
+        void refreshWatcher().catch((error) => {
+          logError('刷新文件监听失败', error)
+        })
       })
     } catch (error) {
       logError('文件监听启动失败', error)
     }
+    setProjectOperationHooks({
+      beforeFilesystemChange: suspendWatcher,
+      afterFilesystemChange: async () => {
+        await resumeWatcher()
+        handleProjectFilesChange()
+      }
+    })
 
     scheduleStartupUsageScan()
 
@@ -179,6 +264,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    shutdownResourceService()
     void stopWatcher()
     void stopApiServer()
     closeAppDb()

@@ -233,10 +233,43 @@ export async function getCachedOpencodeStatus(): Promise<OpencodeStatus | null> 
   }
 }
 
+export interface OpencodePluginRaw {
+  id?: string
+  source?: {
+    type?: string
+    target?: string
+    version?: string
+    path?: string
+  }
+  features?: Record<string, boolean>
+  state?: { status?: string; error?: string; ref?: string }
+}
+
+export interface OpencodeMcpServerRaw {
+  name: string
+  status: string
+  title?: string
+  error?: string
+}
+
+function parseOpenCodeData<T>(output: string): T[] {
+  try {
+    const parsed = JSON.parse(output) as { data?: T[] }
+    return Array.isArray(parsed.data) ? parsed.data : []
+  } catch {
+    return []
+  }
+}
+
+export function opencodeLocationApiPath(pathname: string, directory: string): string {
+  return `${pathname}?location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+}
+
 export async function listRegisteredSkills(projectPath: string): Promise<RegisteredSkill[]> {
   const output = await runOpencode(
-    ['api', 'get', '/api/skill', '--param', `location[directory]=${projectPath}`],
-    30000
+    ['api', 'get', opencodeLocationApiPath('/api/skill', projectPath)],
+    30000,
+    { cwd: projectPath }
   )
   const parsed = JSON.parse(output) as {
     data?: Array<{
@@ -260,12 +293,47 @@ export async function listRegisteredSkills(projectPath: string): Promise<Registe
     }))
 }
 
+export async function listOpencodePlugins(projectPath: string): Promise<OpencodePluginRaw[]> {
+  const output = await runOpencode(
+    ['api', 'get', opencodeLocationApiPath('/api/plugin', projectPath)],
+    30000,
+    { cwd: projectPath }
+  )
+  return parseOpenCodeData<OpencodePluginRaw>(output)
+}
+
+export async function listOpencodeMcpServers(projectPath: string): Promise<OpencodeMcpServerRaw[]> {
+  const output = await runOpencode(
+    ['api', 'get', opencodeLocationApiPath('/api/mcp', projectPath)],
+    30000,
+    { cwd: projectPath }
+  )
+  return parseOpenCodeData<Record<string, unknown>>(output)
+    .filter((item) => typeof item?.name === 'string')
+    .map((item) => ({
+      name: String(item.name),
+      status: typeof item.status === 'string' ? item.status : 'unknown',
+      title: typeof item.title === 'string' ? item.title : undefined,
+      error: typeof item.error === 'string' ? item.error : undefined
+    }))
+}
+
 export async function reloadOpencode(): Promise<void> {
   await runOpencode(['reload'], 20000)
   statusCache = undefined
 }
 
-function parseModelSkillList(output: string): string[] {
+export async function restartOpencodeService(): Promise<{ ok: boolean; output?: string; error?: string }> {
+  try {
+    const output = await runOpencode(['service', 'restart'], 30000)
+    statusCache = undefined
+    return { ok: true, output: output.trim() || undefined }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+export function parseModelSkillList(output: string): string[] | null {
   const texts: string[] = []
   for (const line of output.split(/\r?\n/)) {
     const trimmed = line.trim()
@@ -280,6 +348,7 @@ function parseModelSkillList(output: string): string[] {
     }
   }
   const text = texts.join('\n')
+  if (!text.trim()) return null
   const arrayMatch = text.match(/\[[\s\S]*?\]/)
   if (arrayMatch) {
     try {
@@ -292,7 +361,7 @@ function parseModelSkillList(output: string): string[] {
     }
   }
   const ids = [...text.matchAll(/["']([a-z0-9][a-z0-9-]*)["']/gi)].map((match) => match[1])
-  return [...new Set(ids)]
+  return ids.length ? [...new Set(ids)] : null
 }
 
 export async function listVisibleSkillsWithModel(
@@ -313,7 +382,7 @@ export async function listVisibleSkillsWithModel(
     { cwd: projectPath }
   )
   const skillIds = parseModelSkillList(output)
-  if (!skillIds.length) {
+  if (!skillIds) {
     throw new Error('无法从免费模型返回中解析技能列表，请检查模型是否可用')
   }
   return { model, skillIds, raw: output }

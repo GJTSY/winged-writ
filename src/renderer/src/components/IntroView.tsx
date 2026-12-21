@@ -11,6 +11,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import type { ProjectIntro } from '../../../shared/types'
+import { resolveProjectRelativeLink } from '../../../shared/navigation'
 import {
   featureStatusLabel,
   formatDate,
@@ -18,18 +19,22 @@ import {
   projectTypeLabel
 } from '../lib/format'
 import { introCompleteness } from '../lib/intro'
+import { useAppStore } from '../store'
 import { Badge, Button, SectionTitle } from './ui'
 import { MarkdownPreview } from './MarkdownPreview'
 
 export function IntroView({
   intro,
   projectType,
+  projectPath,
   onEdit
 }: {
   intro: ProjectIntro
   projectType?: string
+  projectPath?: string
   onEdit: () => void
 }): ReactNode {
+  const notify = useAppStore((state) => state.notify)
   const completeness = introCompleteness(intro)
   const techGroups = new Map<string, typeof intro.techStack>()
   for (const item of intro.techStack) {
@@ -63,7 +68,7 @@ export function IntroView({
         </div>
         {intro.summary ? (
           <div className="summary markdown">
-            <MarkdownPreview content={intro.summary} />
+            <MarkdownPreview content={intro.summary} basePath={projectPath} />
           </div>
         ) : (
           <div className="summary text-[var(--muted)]">还没有项目简介。可以让 OpenCode 生成，或手动编辑。</div>
@@ -104,7 +109,7 @@ export function IntroView({
                 <Box size={16} className="text-[var(--accent)]" />
               </div>
               <div className="panel-body">
-                <MarkdownPreview content={intro.architecture} />
+                <MarkdownPreview content={intro.architecture} basePath={projectPath} />
               </div>
             </div>
           ) : null}
@@ -265,21 +270,45 @@ export function IntroView({
                 <Link2 size={16} className="text-[var(--accent)]" />
               </div>
               <div className="panel-body row-list">
-                {intro.links.map((item) => (
-                  <button
-                    key={`${item.label}-${item.url}`}
-                    type="button"
-                    className="row-card text-left"
-                    onClick={() => {
-                      if (/^https?:\/\//i.test(item.url)) void window.writ.app.openExternal(item.url)
-                    }}
-                  >
-                    <div className="grow">
-                      <div className="title">{item.label}</div>
-                      <div className="sub">{item.url}</div>
-                    </div>
-                  </button>
-                ))}
+                {intro.links.map((item) => {
+                  const external = /^https?:\/\//i.test(item.url)
+                  const resolved =
+                    !external && projectPath ? resolveProjectRelativeLink(projectPath, item.url) : null
+                  const canOpen = external || Boolean(resolved)
+                  const title = external
+                    ? '在默认浏览器中打开外部链接'
+                    : resolved
+                      ? `在默认应用中打开项目内文件：${resolved}`
+                      : '无法直接打开：仅支持 http(s) 链接或项目内相对路径'
+                  return (
+                    <button
+                      key={`${item.label}-${item.url}`}
+                      type="button"
+                      className={`row-card text-left ${canOpen ? '' : 'cursor-default'}`}
+                      aria-disabled={!canOpen}
+                      title={title}
+                      onClick={() => {
+                        if (external) {
+                          void window.writ.app.openExternal(item.url).catch((error) => {
+                            notify(error instanceof Error ? error.message : String(error), 'error')
+                          })
+                        } else if (resolved) {
+                          void window.writ.projects.openFolder(resolved).catch((error) => {
+                            notify(error instanceof Error ? error.message : String(error), 'error')
+                          })
+                        }
+                      }}
+                    >
+                      <div className="grow">
+                        <div className="title">{item.label}</div>
+                        <div className="sub">
+                          {item.url}
+                          {!canOpen ? ' · 不支持直接打开，请按项目路径本地查看' : ''}
+                        </div>
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
             </div>
           ) : null}

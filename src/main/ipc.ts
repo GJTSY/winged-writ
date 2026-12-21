@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, clipboard, dialog, ipcMain, shell, type WebContents } from 'electron'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type {
@@ -11,11 +11,28 @@ import type {
   UpdateSkillMetaInput,
   UsageQuery
 } from '../shared/types.js'
-import { IPC, type ChosenImage, type IpcResult, type ProjectSettingsPatch, type SettingsUpdateOptions } from '../shared/ipc.js'
+import {
+  IPC,
+  type ChooseDirectoryOptions,
+  type ChosenImage,
+  type IpcResult,
+  type ProjectSettingsPatch,
+  type SettingsUpdateOptions
+} from '../shared/ipc.js'
 import { loadAppConfig, rotateApiToken, updateAppConfig } from '../core/config.js'
+import { inspectDirectory } from '../core/directories.js'
+import { AppError } from '../core/errors.js'
 import { cleanupBackups } from '../core/fs-utils.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import { APP_DATA_DIR, CONFIG_PATH, PROJECTS_PATH, getGlobalSkillSources } from '../core/paths.js'
+import {
+  getInjectionStatus,
+  reconcileInjectionSetup,
+  removePluginAndDisable,
+  setDefaultSkillIds,
+  setInjectionEnabled
+} from '../core/skill-injection.js'
+import { repairInjectionSetup, restartOpencodeForInjection } from '../core/injection-migration.js'
 import { MAX_BACKGROUND_SOURCE_BYTES, pruneBackgrounds, saveBackgroundImage } from './appearance-service.js'
 import { getSkillDetail } from '../core/scanner.js'
 import {
@@ -38,11 +55,22 @@ import {
   createProjectAndPreset,
   createSkillBackup,
   deleteSkillBackup,
+  deleteProjectLeftover,
   exportSkillBackup,
   getBootstrap,
+  listProjectLeftovers,
+  listProjectOperations,
+  cleanProjectTraces,
+  moveProject,
+  previewProjectCleanup,
+  previewProjectMove,
+  previewProjectRelocate,
+  recoverPendingProjectOperations,
+  relocateProject,
   getDatabaseInfo,
   getProjectIntroData,
   getProjectOverview,
+  getProjectSummary,
   getSkillBackup,
   getSkillUsage,
   getUsageDbInfo,
@@ -73,11 +101,36 @@ import { getRecentErrors, logError } from './logger.js'
 import { getApiServerInfo, restartApiServer } from './api-server.js'
 import { openInOpencode } from './opencode-launch.js'
 import { requestWatcherRefresh } from './watcher.js'
+import {
+  cancelProjectDisk,
+  measureProjectDisk,
+  refreshResources,
+  setResourcesPaused,
+  unwatchResources,
+  watchResources
+} from './resource-service.js'
 
 type Handler = (...args: any[]) => Promise<any> | any
 
+function isTrustedIpcSender(event: { senderFrame?: { parent?: unknown } | null; sender: WebContents }): boolean {
+  try {
+    const frame = event.senderFrame
+    if (!frame) return false
+    const mainFrame = event.sender.mainFrame
+    return !frame.parent && frame === mainFrame
+  } catch {
+    return false
+  }
+}
+
+const UNTRUSTED_IPC_ERROR = {
+  code: 'FORBIDDEN',
+  message: '不允许来自子框架或未知来源的 IPC 调用'
+}
+
 function handle(channel: string, fn: Handler): void {
-  ipcMain.handle(channel, async (_event, ...args): Promise<IpcResult<unknown>> => {
+  ipcMain.handle(channel, async (event, ...args): Promise<IpcResult<unknown>> => {
+    if (!isTrustedIpcSender(event)) return { ok: false, error: UNTRUSTED_IPC_ERROR }
     try {
       return { ok: true, data: await fn(...args) }
     } catch (error) {
@@ -87,8 +140,27 @@ function handle(channel: string, fn: Handler): void {
   })
 }
 
+function handleWithSender(
+  channel: string,
+  fn: (sender: WebContents, ...args: any[]) => Promise<any> | any
+): void {
+  ipcMain.handle(channel, async (event, ...args): Promise<IpcResult<unknown>> => {
+    if (!isTrustedIpcSender(event)) return { ok: false, error: UNTRUSTED_IPC_ERROR }
+    try {
+      return { ok: true, data: await fn(event.sender, ...args) }
+    } catch (error) {
+      logError(`IPC ${channel} 失败`, error)
+      return { ok: false, error: toApiError(error) }
+    }
+  })
+}
+
 async function buildDiagnostics(): Promise<DiagnosticsInfo> {
-  const [config, opencode] = await Promise.all([loadAppConfig(), getOpencodeStatus(true)])
+  const [config, opencode, injection] = await Promise.all([
+    loadAppConfig(),
+    getOpencodeStatus(true),
+    getInjectionStatus().catch(() => undefined)
+  ])
   return {
     appVersion: app.getVersion(),
     platform: process.platform,
@@ -99,20 +171,28 @@ async function buildDiagnostics(): Promise<DiagnosticsInfo> {
     projectsPath: PROJECTS_PATH,
     globalSources: getGlobalSkillSources().map((item) => item.path),
     opencode,
-    lastErrors: getRecentErrors()
+    lastErrors: getRecentErrors(),
+    injection
   }
 }
 
 export function registerIpc(): void {
   handle(IPC.appBootstrap, () => getBootstrap())
   handle(IPC.appDiagnostics, () => buildDiagnostics())
-  handle(IPC.appChooseDirectory, async () => {
+  handle(IPC.appChooseDirectory, async (options?: ChooseDirectoryOptions) => {
+    let defaultPath: string | undefined
+    if (options?.defaultPath?.trim()) {
+      const info = await inspectDirectory(options.defaultPath)
+      if (info.ok && info.path) defaultPath = info.path
+    }
     const result = await dialog.showOpenDialog({
-      title: '选择文件夹',
+      title: options?.title?.trim() || '选择文件夹',
+      defaultPath,
       properties: ['openDirectory', 'createDirectory']
     })
     return result.canceled ? null : result.filePaths[0] ?? null
   })
+  handle(IPC.appCheckDirectory, (input: string) => inspectDirectory(input))
   handle(IPC.appOpenDataDir, async () => {
     await shell.openPath(APP_DATA_DIR)
   })
@@ -130,7 +210,12 @@ export function registerIpc(): void {
   handle(IPC.skillsScan, async (projectPath?: string) => {
     if (projectPath) {
       const result = await scanProjectSkills(projectPath)
-      return { skills: result.skills, sources: result.sources, opencodeError: result.opencodeError }
+      return {
+        skills: result.skills,
+        sources: result.sources,
+        registryPlugins: result.registryPlugins,
+        opencodeError: result.opencodeError
+      }
     }
     return scanAllSkills()
   })
@@ -163,6 +248,7 @@ export function registerIpc(): void {
   handle(IPC.skillsTrash, (key: string, projectPath?: string) => trashSkill(key, { projectPath }))
 
   handle(IPC.projectsList, () => listProjects())
+  handle(IPC.projectsSummary, (idOrPath: string) => getProjectSummary(idOrPath))
   handle(IPC.projectsGet, async (idOrPath: string) => {
     const project = await getProject(idOrPath)
     if (!project) throw new Error('项目不存在')
@@ -182,9 +268,43 @@ export function registerIpc(): void {
   handle(IPC.projectsUpdate, (idOrPath: string, patch: ProjectSettingsPatch) => setProjectSettings(idOrPath, patch))
   handle(IPC.projectsRemove, async (idOrPath: string, deleteMetadata?: boolean) => {
     const result = await removeProject(idOrPath, deleteMetadata)
+    if (!result.removed) throw new AppError('PROJECT_NOT_FOUND', '项目不存在或已被移除', 404)
     requestWatcherRefresh()
     return result
   })
+  handle(IPC.projectsPreviewMove, (input: Parameters<typeof previewProjectMove>[0]) =>
+    previewProjectMove(input)
+  )
+  handle(IPC.projectsMove, async (input: Parameters<typeof moveProject>[0], options?: { sync?: boolean }) => {
+    const result = await moveProject(input, options)
+    requestWatcherRefresh()
+    return result
+  })
+  handle(IPC.projectsPreviewRelocate, (input: Parameters<typeof previewProjectRelocate>[0]) =>
+    previewProjectRelocate(input)
+  )
+  handle(
+    IPC.projectsRelocate,
+    async (input: Parameters<typeof relocateProject>[0], options?: { sync?: boolean }) => {
+      const result = await relocateProject(input, options)
+      requestWatcherRefresh()
+      return result
+    }
+  )
+  handle(IPC.projectsPreviewCleanup, (idOrPath: string) => previewProjectCleanup(idOrPath))
+  handle(IPC.projectsClean, async (idOrPath: string) => {
+    const result = await cleanProjectTraces(idOrPath)
+    requestWatcherRefresh()
+    return result
+  })
+  handle(IPC.projectsOperations, () => listProjectOperations())
+  handle(IPC.projectsRecoverOperations, async () => {
+    const result = await recoverPendingProjectOperations()
+    if (result.some((item) => item.ok)) requestWatcherRefresh()
+    return result
+  })
+  handle(IPC.projectsLeftovers, () => listProjectLeftovers())
+  handle(IPC.projectsDeleteLeftover, (id: string, confirm: boolean) => deleteProjectLeftover(id, confirm))
   handle(IPC.projectsTouch, (idOrPath: string) => touchProjectById(idOrPath))
   handle(IPC.projectsPreset, (idOrPath: string) => applyProjectTypePreset(idOrPath))
   handle(IPC.projectsIntroGet, (idOrPath: string) => getProjectIntroData(idOrPath))
@@ -197,7 +317,12 @@ export function registerIpc(): void {
   })
   handle(IPC.projectsSkillsScan, async (idOrPath: string) => {
     const result = await scanProjectSkills(idOrPath)
-    return { skills: result.skills, sources: result.sources, opencodeError: result.opencodeError }
+    return {
+      skills: result.skills,
+      sources: result.sources,
+      registryPlugins: result.registryPlugins,
+      opencodeError: result.opencodeError
+    }
   })
   handle(IPC.projectsSkillsSet, (idOrPath: string, input: SetActiveSkillsInput) => setProjectActiveSkills(idOrPath, input))
   handle(IPC.projectsSync, (idOrPath: string) => syncProject(idOrPath))
@@ -206,7 +331,22 @@ export function registerIpc(): void {
     verifyProject(idOrPath, options)
   )
   handle(IPC.projectsOpenFolder, async (target: string) => {
-    const result = await shell.openPath(path.resolve(target))
+    const resolved = path.resolve(String(target ?? ''))
+    const stat = await fs.lstat(resolved).catch(() => null)
+    if (!stat) throw new AppError('FILE_NOT_FOUND', '目标不存在', 404)
+    if (stat.isSymbolicLink()) throw new AppError('PATH_UNSAFE', '不允许直接打开符号链接路径', 400)
+    if (stat.isFile()) {
+      const ext = path.extname(resolved).toLowerCase()
+      if (
+        [
+          '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
+          '.wsf', '.wsh', '.scr', '.lnk', '.reg', '.dll', '.cpl', '.hta', '.pif'
+        ].includes(ext)
+      ) {
+        throw new AppError('PATH_UNSAFE', '出于安全考虑，不能直接打开可执行或脚本文件', 400)
+      }
+    }
+    const result = await shell.openPath(resolved)
     if (result) throw new Error(result)
   })
   handle(IPC.projectsOpenOpencode, (target: string) => openInOpencode(path.resolve(target)))
@@ -269,19 +409,34 @@ export function registerIpc(): void {
       }
     }
 
-    const next = await updateAppConfig({
-      api: nextPatch.api,
-      activation: nextPatch.activation,
-      backups: nextPatch.backups,
-      ui: nextPatch.ui,
-      opencode: nextPatch.opencode,
-      scanner: nextPatch.scanner,
-      usage: nextPatch.usage
-    })
+    const before = await loadAppConfig()
+    const next = await updateAppConfig(nextPatch)
     await pruneBackgrounds(next.ui.appearance.background.image)
-    if (patch.api) await restartApiServer()
+    const apiChanged =
+      before.api.enabled !== next.api.enabled ||
+      before.api.port !== next.api.port ||
+      before.api.token !== next.api.token
+    if (apiChanged) await restartApiServer()
+    if (JSON.stringify(before.scanner.extraSources) !== JSON.stringify(next.scanner.extraSources)) {
+      requestWatcherRefresh()
+    }
+    if (JSON.stringify(before.injection) !== JSON.stringify(next.injection)) {
+      await reconcileInjectionSetup()
+    }
     return next
   })
+  handle(IPC.injectionStatus, () => getInjectionStatus())
+  handle(IPC.injectionRepair, async () => {
+    await repairInjectionSetup()
+    return getInjectionStatus()
+  })
+  handle(IPC.injectionRestartOpencode, async (confirm?: boolean) => {
+    if (confirm !== true) throw new AppError('VALIDATION_ERROR', '重启 OpenCode 服务需要 confirm=true', 400)
+    return restartOpencodeForInjection()
+  })
+  handle(IPC.injectionRemovePlugin, () => removePluginAndDisable())
+  handle(IPC.injectionSetDefaults, (ids: string[]) => setDefaultSkillIds(ids))
+  handle(IPC.injectionSetEnabled, (enabled: boolean) => setInjectionEnabled(enabled))
   handle(IPC.settingsRotateToken, async () => {
     const next = await rotateApiToken()
     await restartApiServer()
@@ -293,7 +448,7 @@ export function registerIpc(): void {
   handle(IPC.settingsDiagnostics, () => buildDiagnostics())
   handle(IPC.settingsCleanupBackups, async () => {
     const config = await loadAppConfig()
-    const removed = await cleanupBackups(config.backups.retentionDays)
+    const removed = await cleanupBackups(config.backups.retentionDays, config.backups.maxVersionsPerFile)
     return { removed }
   })
   handle(IPC.settingsApiInfo, () => getApiServerInfo())
@@ -348,11 +503,24 @@ export function registerIpc(): void {
   handle(IPC.skillBackupCreate, (input) => createSkillBackup(input))
   handle(IPC.skillBackupGet, (id: string) => getSkillBackup(id))
   handle(IPC.skillBackupImport, (input) => importSkillBackup(input))
-  handle(IPC.skillBackupExport, (id: string, targetPath: string) => exportSkillBackup(id, targetPath))
+  handle(IPC.skillBackupExport, (id: string, targetPath: string, options?: { overwrite?: boolean }) =>
+    exportSkillBackup(id, targetPath, options ?? {})
+  )
   handle(IPC.skillBackupDelete, (id: string) => deleteSkillBackup(id))
   handle(IPC.skillBackupRestore, async (input) => {
     const result = await restoreSkillBackup(input)
     if (!result.dryRun) requestWatcherRefresh()
     return result
   })
+
+  handleWithSender(IPC.resourcesWatch, (sender) => watchResources(sender))
+  handleWithSender(IPC.resourcesUnwatch, (sender) => unwatchResources(sender))
+  handleWithSender(IPC.resourcesSetPaused, (sender, paused: boolean) =>
+    setResourcesPaused(sender, Boolean(paused))
+  )
+  handleWithSender(IPC.resourcesRefresh, (sender) => refreshResources(sender))
+  handleWithSender(IPC.resourcesMeasureDisk, (sender, projectId: string) =>
+    measureProjectDisk(sender, String(projectId ?? ''))
+  )
+  handle(IPC.resourcesCancelDisk, (projectId?: string) => cancelProjectDisk(projectId))
 }
