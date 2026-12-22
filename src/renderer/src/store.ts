@@ -39,6 +39,7 @@ interface AppState {
   registryPlugins: RegistryPluginSummary[]
   injection: InjectionStatus | null
   opencode: OpencodeStatus | null
+  opencodeError: string | null
   view: View
   history: View[]
   historyIndex: number
@@ -53,6 +54,7 @@ interface AppState {
   toasts: ToastMessage[]
   load(): Promise<void>
   refreshSkills(): Promise<void>
+  refreshConfig(): Promise<void>
   refreshProjects(): Promise<void>
   refreshOpencode(): Promise<void>
   refreshUsage(force?: boolean): Promise<void>
@@ -73,7 +75,11 @@ interface AppState {
   notify(message: string, tone?: ToastMessage['tone']): void
   dismissToast(id: string): void
   setConfig(config: AppConfig): void
+  setInjection(injection: InjectionStatus | null): void
 }
+
+let skillsRequestSeq = 0
+let configRequestSeq = 0
 
 function canNavigate(get: () => AppState): boolean {
   const guard = get().navigationGuard
@@ -92,6 +98,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   registryPlugins: [],
   injection: null,
   opencode: null,
+  opencodeError: null,
   view: { name: 'skills' },
   history: [{ name: 'skills' }],
   historyIndex: 0,
@@ -118,6 +125,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         registryPlugins: boot.registryPlugins ?? [],
         injection: boot.injection ?? null,
         opencode: boot.opencode,
+        opencodeError: boot.opencodeError ?? null,
         loading: false,
         ready: true
       })
@@ -133,19 +141,36 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   async refreshSkills() {
+    const seq = ++skillsRequestSeq
     try {
       const [result, injection] = await Promise.all([
         window.writ.skills.scan(),
         window.writ.injection.status().catch(() => get().injection)
       ])
+      if (seq !== skillsRequestSeq) return
       set({
         skills: result.skills,
         sources: result.sources,
         registryPlugins: result.registryPlugins ?? [],
-        injection: injection ?? null
+        injection: injection ?? null,
+        opencodeError: result.opencodeError ?? null
       })
     } catch (error) {
-      get().notify(error instanceof Error ? error.message : String(error), 'error')
+      if (seq !== skillsRequestSeq) return
+      const message = error instanceof Error ? error.message : String(error)
+      set({ opencodeError: message })
+      get().notify(message, 'error')
+    }
+  },
+
+  async refreshConfig() {
+    const seq = ++configRequestSeq
+    try {
+      const config = await window.writ.settings.get()
+      if (seq !== configRequestSeq) return
+      set({ config })
+    } catch {
+      // 配置刷新失败保留上次快照；下一事件或手动刷新重试。
     }
   },
 
@@ -290,5 +315,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setConfig(config) {
     set({ config })
+  },
+
+  setInjection(injection) {
+    set({ injection })
   }
 }))

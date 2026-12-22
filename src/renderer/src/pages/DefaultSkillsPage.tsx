@@ -25,6 +25,7 @@ import type {
   SkillProvenanceConfidence,
   SkillSummary
 } from '../../../shared/types'
+import { INJECTION_PLUGIN_FILENAME, INJECTION_PLUGIN_ID } from '../../../shared/injection'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, EmptyState, Modal, Spinner } from '../components/ui'
 import { formatDate, relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
@@ -193,8 +194,10 @@ export function DefaultSkillsPage(): ReactNode {
   const registryPlugins = useAppStore((state) => state.registryPlugins)
   const config = useAppStore((state) => state.config)
   const storeInjection = useAppStore((state) => state.injection)
+  const opencodeError = useAppStore((state) => state.opencodeError)
   const refreshSkills = useAppStore((state) => state.refreshSkills)
   const setConfig = useAppStore((state) => state.setConfig)
+  const setStoreInjection = useAppStore((state) => state.setInjection)
   const notify = useAppStore((state) => state.notify)
 
   const [status, setStatus] = useState<InjectionStatus | null>(() => useAppStore.getState().injection)
@@ -218,11 +221,20 @@ export function DefaultSkillsPage(): ReactNode {
   const persistedRef = useRef<string[]>(selectedIds)
   const dirtyRef = useRef(false)
   const savingRef = useRef(false)
+  const savePromiseRef = useRef<Promise<void>>(Promise.resolve())
   const saveTimerRef = useRef<number | null>(null)
 
   const mountedRef = useRef(true)
   const loadSeqRef = useRef(0)
   const busyRef = useRef<BusyAction>('')
+
+  const applyStatus = useCallback(
+    (nextStatus: InjectionStatus): void => {
+      setStatus(nextStatus)
+      setStoreInjection(nextStatus)
+    },
+    [setStoreInjection]
+  )
 
   // 将 store 中刷新后的注入状态同步到本页；本地操作后的状态以本地为准。
   useEffect(() => {
@@ -255,14 +267,14 @@ export function DefaultSkillsPage(): ReactNode {
       if (!mountedRef.current || seq !== loadSeqRef.current) return
       const nextStatus = await window.writ.injection.status()
       if (!mountedRef.current || seq !== loadSeqRef.current) return
-      setStatus(nextStatus)
+      applyStatus(nextStatus)
     } catch (caught) {
       if (!mountedRef.current || seq !== loadSeqRef.current) return
       setLoadError(errorMessage(caught))
     } finally {
       if (mountedRef.current && seq === loadSeqRef.current) setLoading(false)
     }
-  }, [refreshSkills])
+  }, [applyStatus, refreshSkills])
 
   // 串行保存队列：同一时间只有一个 setDefaults 请求，期间的新改动合并到下一轮。
   async function drainSaveQueue(): Promise<void> {
@@ -282,9 +294,11 @@ export function DefaultSkillsPage(): ReactNode {
           continue
         }
         if (mountedRef.current) {
-          setStatus((previous) =>
-            previous ? { ...previous, defaultSkillIds: persistedRef.current } : previous
-          )
+          setStatus((previous) => (previous ? { ...previous, defaultSkillIds: persistedRef.current } : previous))
+          const latestInjection = useAppStore.getState().injection
+          if (latestInjection) {
+            setStoreInjection({ ...latestInjection, defaultSkillIds: persistedRef.current })
+          }
           notify('默认注入技能已保存', 'success')
         }
       }
@@ -310,8 +324,19 @@ export function DefaultSkillsPage(): ReactNode {
     if (savingRef.current) return
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null
-      void drainSaveQueue()
+      savePromiseRef.current = drainSaveQueue()
     }, 280)
+  }
+
+  async function flushPendingSave(): Promise<void> {
+    if (saveTimerRef.current != null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (dirtyRef.current && !savingRef.current) {
+      savePromiseRef.current = drainSaveQueue()
+    }
+    await savePromiseRef.current.catch(() => undefined)
   }
 
   useEffect(() => {
@@ -323,7 +348,7 @@ export function DefaultSkillsPage(): ReactNode {
       if (saveTimerRef.current != null) {
         window.clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
-        if (dirtyRef.current) void drainSaveQueue()
+        if (dirtyRef.current) savePromiseRef.current = drainSaveQueue()
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -346,10 +371,11 @@ export function DefaultSkillsPage(): ReactNode {
     if (!beginAction('refresh')) return
     setLoadError(null)
     try {
+      await flushPendingSave()
       await refreshSkills()
       if (!mountedRef.current) return
       const nextStatus = await window.writ.injection.status()
-      if (mountedRef.current) setStatus(nextStatus)
+      if (mountedRef.current) applyStatus(nextStatus)
     } catch (caught) {
       if (mountedRef.current) {
         const message = errorMessage(caught)
@@ -365,21 +391,22 @@ export function DefaultSkillsPage(): ReactNode {
     if (!beginAction('enabled')) return
     setLoadError(null)
     try {
+      await flushPendingSave()
       const nextConfig = await window.writ.injection.setEnabled(enabled)
       setConfig(nextConfig)
       if (!mountedRef.current) return
-      setStatus((previous) =>
-        previous
-          ? {
-              ...previous,
-              enabled: nextConfig.injection.enabled,
-              defaultSkillIds: nextConfig.injection.defaultSkillIds
-            }
-          : previous
-      )
+      if (status) {
+        const optimistic = {
+          ...status,
+          enabled: nextConfig.injection.enabled,
+          defaultSkillIds: nextConfig.injection.defaultSkillIds
+        }
+        setStatus(optimistic)
+        setStoreInjection(optimistic)
+      }
       try {
         const nextStatus = await window.writ.injection.status()
-        if (mountedRef.current) setStatus(nextStatus)
+        if (mountedRef.current) applyStatus(nextStatus)
       } catch {
         // 状态刷新失败不影响已经保存的开关结果。
       }
@@ -395,11 +422,19 @@ export function DefaultSkillsPage(): ReactNode {
     if (!beginAction('repair')) return
     setLoadError(null)
     try {
+      await flushPendingSave()
       const nextStatus = await window.writ.injection.repair()
       if (!mountedRef.current) return
-      setStatus(nextStatus)
+      applyStatus(nextStatus)
+      try {
+        await refreshSkills()
+      } catch {
+        // 修复后的目录刷新失败不影响已经完成的修复结果。
+      }
       const healthy = nextStatus.pluginInstalled && nextStatus.pluginCurrent
-      if (nextStatus.restartRequired) {
+      if (!nextStatus.enabled) {
+        notify('全局注入管理当前已关闭，未安装或更新注入插件', 'warning')
+      } else if (nextStatus.restartRequired) {
         notify('注入插件已更新，需要重启 OpenCode 服务后生效', 'warning')
       } else {
         notify(
@@ -420,9 +455,10 @@ export function DefaultSkillsPage(): ReactNode {
     if (!beginAction('restart')) return
     setLoadError(null)
     try {
+      await flushPendingSave()
       const nextStatus = await window.writ.injection.restartOpencode()
       if (!mountedRef.current) return
-      setStatus(nextStatus)
+      applyStatus(nextStatus)
       setRestartOpen(false)
       try {
         await refreshSkills()
@@ -431,7 +467,7 @@ export function DefaultSkillsPage(): ReactNode {
       }
       try {
         const latest = await window.writ.injection.status()
-        if (mountedRef.current) setStatus(latest)
+        if (mountedRef.current) applyStatus(latest)
       } catch {
         // 状态刷新失败不影响已经完成的服务重启结果。
       }
@@ -447,13 +483,19 @@ export function DefaultSkillsPage(): ReactNode {
     if (!beginAction('remove')) return
     setLoadError(null)
     try {
-      const nextStatus = await window.writ.injection.removePlugin()
-      if (mountedRef.current) setStatus(nextStatus)
+      await flushPendingSave()
+      const nextStatus = await window.writ.injection.removePlugin(true)
+      if (mountedRef.current) applyStatus(nextStatus)
       try {
         const nextConfig = await window.writ.settings.get()
         setConfig(nextConfig)
       } catch {
         // 插件与开关已在后端停用；配置回读失败时下次刷新会再次同步。
+      }
+      try {
+        await refreshSkills()
+      } catch {
+        // 移除后的目录刷新失败不影响已经完成的移除结果。
       }
       if (!mountedRef.current) return
       setRemoveOpen(false)
@@ -552,6 +594,12 @@ export function DefaultSkillsPage(): ReactNode {
 
   const runtime = status?.runtimePlugin
   const runtimeInfo = runtimeMeta(runtime)
+  const catalogSources = status?.catalogSources
+  const catalogErrors = [
+    catalogSources?.skill?.ok === false ? `技能目录：${catalogSources.skill.error ?? '读取失败'}` : '',
+    catalogSources?.plugin?.ok === false ? `插件列表：${catalogSources.plugin.error ?? '读取失败'}` : '',
+    catalogSources?.mcp?.ok === false ? `MCP 服务器：${catalogSources.mcp.error ?? '读取失败'}` : ''
+  ].filter(Boolean)
 
   return (
     <div className="page">
@@ -595,6 +643,26 @@ export function DefaultSkillsPage(): ReactNode {
                   <RefreshCw /> 重试
                 </Button>
               </div>
+            </Callout>
+          ) : null}
+          {opencodeError ? (
+            <Callout tone="error">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>OpenCode 技能目录不可用：{opencodeError}。当前列表可能显示离线缓存。</span>
+                <Button size="sm" variant="ghost" onClick={() => void refreshCatalog()}>
+                  <RefreshCw /> 重试刷新
+                </Button>
+              </div>
+            </Callout>
+          ) : null}
+          {catalogErrors.length ? (
+            <Callout tone="warning">
+              <div>部分来源读取失败，已保留上次缓存并标记过期：</div>
+              {catalogErrors.map((item) => (
+                <div key={item} className="break-all">
+                  · {item}
+                </div>
+              ))}
             </Callout>
           ) : null}
 
@@ -659,13 +727,24 @@ export function DefaultSkillsPage(): ReactNode {
                     </span>
                   </div>
                   <div className="mt-1.5 text-[11px] text-[var(--muted)]">
-                    版本：<span className="mono">{status.pluginVersion || '—'}</span>
+                    目标版本：<span className="mono">{status.pluginVersion || '—'}</span>
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--muted)] break-all">
                     路径：
                     <span className="mono" title={status.pluginPath}>
                       {status.pluginPath ? shortPath(status.pluginPath) : '—'}
                     </span>
+                    {status.pluginPath ? (
+                      <button
+                        type="button"
+                        className="ml-1 underline"
+                        onClick={() => {
+                          void window.writ.app.copyText(status.pluginPath).then(() => notify('插件路径已复制', 'success'))
+                        }}
+                      >
+                        复制
+                      </button>
+                    ) : null}
                   </div>
                 </div>
 
@@ -707,6 +786,17 @@ export function DefaultSkillsPage(): ReactNode {
                     <span className="mono" title={status.statePath}>
                       {status.statePath ? shortPath(status.statePath) : '—'}
                     </span>
+                    {status.statePath ? (
+                      <button
+                        type="button"
+                        className="ml-1 underline"
+                        onClick={() => {
+                          void window.writ.app.copyText(status.statePath).then(() => notify('状态文件路径已复制', 'success'))
+                        }}
+                      >
+                        复制
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -746,7 +836,7 @@ export function DefaultSkillsPage(): ReactNode {
               size="sm"
               variant="ghost"
               loading={busy === 'remove'}
-              disabled={loading || busy !== '' || !status}
+              disabled={loading || busy !== '' || !status || (!status.enabled && !status.pluginInstalled)}
               onClick={() => setRemoveOpen(true)}
             >
               <Trash2 /> 停用并移除插件
@@ -857,6 +947,13 @@ export function DefaultSkillsPage(): ReactNode {
                     const selectedCount = ids.filter((id) => selectedSet.has(id)).length
                     const allSelected = ids.length > 0 && selectedCount === ids.length
                     const someSelected = selectedCount > 0 && selectedCount < ids.length
+                    const sourceStale =
+                      group.kind === 'mcp'
+                        ? status?.catalogSources?.mcp?.ok === false
+                        : group.kind === 'plugin'
+                          ? status?.catalogSources?.plugin?.ok === false
+                          : false
+                    const groupStale = sourceStale || group.skills.some((skill) => skill.stale === true)
                     return (
                       <section
                         key={group.key}
@@ -874,6 +971,7 @@ export function DefaultSkillsPage(): ReactNode {
                           <Badge tone="slate">
                             {selectedCount} / {group.skills.length}
                           </Badge>
+                          {groupStale ? <Badge tone="amber">离线缓存</Badge> : null}
                           <span className="spacer" />
                           <span className="text-[10.5px] text-[var(--muted-2)]">
                             {GROUP_KIND_LABEL[group.kind]}
@@ -908,26 +1006,12 @@ export function DefaultSkillsPage(): ReactNode {
                                     <Badge tone={scopeTone(skill.scope)}>{scopeLabel(skill.scope)}</Badge>
                                   ) : null}
                                   {group.kind === 'plugin' ? (
-                                    <>
-                                      <Badge
-                                        tone={confidence.tone}
-                                        title={`provenanceConfidence=${skill.provenanceConfidence ?? 'unknown'}`}
-                                      >
-                                        {confidence.label}
-                                      </Badge>
-                                      {skill.stale ? (
-                                        <Badge tone="amber" title="stale=true">
-                                          缓存过期
-                                        </Badge>
-                                      ) : null}
-                                      <Badge
-                                        tone={available ? 'green' : 'red'}
-                                        title={`available=${String(skill.available ?? 'unknown')}`}
-                                      >
-                                        {available ? '可用' : '不可用'}
-                                      </Badge>
-                                    </>
+                                    <Badge tone={confidence.tone}>{confidence.label}</Badge>
                                   ) : null}
+                                  {skill.stale ? <Badge tone="amber">缓存过期</Badge> : null}
+                                  {available ? null : (
+                                    <Badge tone="red">不可用</Badge>
+                                  )}
                                 </div>
                               </label>
                             )
@@ -989,9 +1073,9 @@ export function DefaultSkillsPage(): ReactNode {
               {thirdPartyPlugins.map((plugin) => {
                 const expanded = expandedPlugins.has(plugin.key)
                 const isWritInjection =
-                  plugin.id === 'winged-writ.injection' ||
+                  plugin.id === INJECTION_PLUGIN_ID ||
                   (plugin.sourceType === 'local' &&
-                    Boolean(plugin.localPath?.toLowerCase().endsWith('winged-writ-injection.js')))
+                    Boolean(plugin.localPath?.toLowerCase().endsWith(INJECTION_PLUGIN_FILENAME.toLowerCase())))
                 return (
                   <div key={plugin.key} className="row-card">
                     <div className="grow flex flex-col gap-1">
@@ -1001,6 +1085,7 @@ export function DefaultSkillsPage(): ReactNode {
                         <Badge tone={plugin.state === 'active' ? 'green' : 'red'}>
                           {plugin.state === 'active' ? '运行中 active' : '失败 failed'}
                         </Badge>
+                        {plugin.stale ? <Badge tone="amber">离线缓存</Badge> : null}
                         <Badge tone="slate">{pluginSourceLabel(plugin.sourceType)}</Badge>
                         {plugin.version ? <Badge tone="slate">v{plugin.version}</Badge> : null}
                       </div>

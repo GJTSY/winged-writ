@@ -54,6 +54,8 @@ export interface ConfigSyncSidecar {
   deepModel?: string
   injectedSkillIds?: string[]
   unexpectedVisibleSkillIds?: string[]
+  stillVisibleInactiveSkillIds?: string[]
+  missingActiveSkillIds?: string[]
 }
 
 const DEFAULT_SCHEMA = 'https://opencode.ai/config.json'
@@ -187,6 +189,12 @@ function removeArrayElementPreservingComments(text: string, key: string, index: 
   const children = arrayNode.children
   const nodeEnd = child.offset + child.length
   if (children.length === 1) {
+    const arrayEnd = arrayNode.offset + arrayNode.length
+    const comma = findCommaInRange(text, nodeEnd, arrayEnd)
+    if (comma >= 0) {
+      // 单元素且带尾逗号：同时移除尾逗号，避免留下 `[,]` 形成无效 JSONC。
+      return text.slice(0, child.offset) + text.slice(nodeEnd, comma) + text.slice(comma + 1)
+    }
     return text.slice(0, child.offset) + text.slice(nodeEnd)
   }
   if (index < children.length - 1) {
@@ -245,11 +253,8 @@ export function mergeConfigText(
     : []
 
   const managedPolicyKeys = new Set(managedPolicies.map(policyKey))
-  const managedInstructionSet = new Set([
-    ...managedInstructions,
-    PROJECT_INSTRUCTION_PATH,
-    LEGACY_PROJECT_INSTRUCTION_PATH
-  ])
+  // 只清理 sidecar 明确记录为羽书托管的 instructions；用户手写的 .writ/PROJECT.md 必须保留。
+  const managedInstructionSet = new Set(managedInstructions)
   const keptPolicies = currentPolicies.filter((policy) => !managedPolicyKeys.has(policyKey(policy)))
   const keptInstructions = currentInstructions.filter((instruction) => !managedInstructionSet.has(instruction))
 
@@ -345,7 +350,11 @@ function statusFromSidecar(project: Project, sidecar: ConfigSyncSidecar): Activa
     modelVisibleSkillIds: sidecar.modelVisibleSkillIds,
     deepVerified: sidecar.deepVerified,
     deepModel: sidecar.deepModel,
-    injectedSkillIds: sidecar.injectedSkillIds
+    injectedSkillIds: sidecar.injectedSkillIds,
+    unexpectedVisibleSkillIds: sidecar.unexpectedVisibleSkillIds,
+    stillVisibleInactiveSkillIds:
+      sidecar.stillVisibleInactiveSkillIds ?? sidecar.unexpectedVisibleSkillIds,
+    missingActiveSkillIds: sidecar.missingActiveSkillIds
   }
 }
 
@@ -693,7 +702,10 @@ export async function verifyProjectConfig(
       modelVisibleSkillIds: visibleIds,
       deepVerified,
       deepModel,
-      injectedSkillIds
+      injectedSkillIds,
+      unexpectedVisibleSkillIds: stillVisible,
+      stillVisibleInactiveSkillIds: stillVisible,
+      missingActiveSkillIds: missingActive
     }
     await writeProjectSidecar(project.path, nextSidecar)
     return {
@@ -712,7 +724,15 @@ export async function verifyProjectConfig(
       ...sidecar,
       lastVerifiedAt: new Date().toISOString(),
       state: 'error',
-      message: error instanceof Error ? error.message : String(error)
+      message: error instanceof Error ? error.message : String(error),
+      staticIssues: [],
+      deepVerified: false,
+      deepModel: undefined,
+      modelVisibleSkillIds: undefined,
+      unexpectedVisibleSkillIds: [],
+      stillVisibleInactiveSkillIds: [],
+      missingActiveSkillIds: [],
+      injectedSkillIds: [...new Set(project.activeSkillIds)]
     }
     await writeProjectSidecar(project.path, nextSidecar)
     return { ...statusFromSidecar(project, nextSidecar), state: 'error' }

@@ -60,7 +60,11 @@ import {
   removePluginAndDisable,
   setDefaultSkillIds
 } from '../core/skill-injection.js'
-import { repairInjectionSetup, restartOpencodeForInjection } from '../core/injection-migration.js'
+import {
+  migrateProjectsForInjection,
+  repairInjectionSetup,
+  restartOpencodeForInjection
+} from '../core/injection-migration.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import { getGlobalSkillSources, APP_DATA_DIR, CONFIG_PATH, PROJECTS_PATH } from '../core/paths.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
@@ -995,11 +999,15 @@ async function syncInjectionAndPrint(options: { json?: boolean }): Promise<void>
   const status = await getInjectionStatus()
   if (options.json) printJson(status)
   else printInjectionStatus(status)
+  if (status.migrationErrors?.length) {
+    for (const item of status.migrationErrors) console.error(`迁移错误：${item}`)
+    process.exitCode = 1
+  }
 }
 
 injection
   .command('sync')
-  .description('同步注入状态并修复 OpenCode 注入插件')
+  .description('同步并修复注入管理（与 repair 同义：幂等迁移、强制重建状态并安装/修复 OpenCode 注入插件）')
   .option('--json', '输出 JSON')
   .action(async (options: { json?: boolean }) => {
     await syncInjectionAndPrint(options)
@@ -1007,7 +1015,7 @@ injection
 
 injection
   .command('repair')
-  .description('强制重写注入状态并安装/修复 OpenCode 注入插件')
+  .description('同步并修复注入管理（与 sync 同义：幂等迁移、强制重建状态并安装/修复 OpenCode 注入插件）')
   .option('--json', '输出 JSON')
   .action(async (options: { json?: boolean }) => {
     await syncInjectionAndPrint(options)
@@ -1419,6 +1427,7 @@ export function isDirectCliInvocation(argv1 = process.argv[1]): boolean {
 export async function runCli(argv = process.argv): Promise<void> {
   assertSupportedNodeVersion()
   await ensureLegacyDataMigrated()
+  await migrateProjectsForInjection()
   await program.parseAsync(argv)
 }
 

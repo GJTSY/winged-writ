@@ -54,6 +54,14 @@ describe('registry catalog probe', () => {
         builtin: true
       },
       {
+        id: 'ns:tool',
+        name: 'Plugin Namespace Tool',
+        description: 'plugin namespace with colon',
+        autoinvoke: true,
+        path: 'skill://plugin/ns-tool',
+        builtin: false
+      },
+      {
         id: 'hidden-file',
         name: 'Hidden File',
         description: 'hidden',
@@ -76,19 +84,94 @@ describe('registry catalog probe', () => {
         state: { status: 'active' }
       }
     ])
-    mocks.listOpencodeMcpServers.mockResolvedValue([])
+    mocks.listOpencodeMcpServers.mockResolvedValue([{ name: 'demo', status: 'connected' }])
 
     const result = await catalog.refreshRegistryCatalog({ viewPath: project })
     expect((await fs.stat(probe)).isDirectory()).toBe(true)
     expect(mocks.listRegisteredSkills).toHaveBeenCalledWith(probe)
     expect(mocks.listRegisteredSkills).toHaveBeenCalledWith(path.resolve(project))
     expect(mocks.listOpencodePlugins).toHaveBeenCalledWith(probe)
-    expect(result.skills.map((skill) => skill.id)).toEqual(expect.arrayContaining(['opencode', 'demo:lookup']))
+    expect(result.skills.map((skill) => skill.id)).toEqual(
+      expect.arrayContaining(['opencode', 'demo:lookup', 'ns:tool'])
+    )
+    expect(result.skills.find((skill) => skill.id === 'demo:lookup')).toMatchObject({
+      scope: 'mcp',
+      provenanceConfidence: 'exact'
+    })
+    expect(result.skills.find((skill) => skill.id === 'ns:tool')).toMatchObject({
+      scope: 'plugin',
+      provenanceConfidence: 'inferred'
+    })
     expect(result.registered.map((skill) => skill.id)).toEqual(['opencode'])
 
     const cached = await catalog.readRegistrySkillCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
-    expect(cached.map((skill) => skill.id)).toEqual(expect.arrayContaining(['opencode', 'demo:lookup']))
+    expect(cached.map((skill) => skill.id)).toEqual(expect.arrayContaining(['opencode', 'demo:lookup', 'ns:tool']))
+    // 离线缓存 key 必须与在线扫描 key 完全一致，详情页按 key 仍可命中。
+    for (const skill of result.skills) {
+      expect(cached.find((item) => item.id === skill.id)?.key).toBe(skill.key)
+    }
     const cachedPlugins = await catalog.readRegistryPluginCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
     expect(cachedPlugins.some((plugin) => plugin.id === 'winged-writ.injection')).toBe(true)
+  })
+
+  it('keeps per-source caches and marks stale on skill, plugin, and MCP failures independently', async () => {
+    const baseWritPlugin = {
+      id: 'winged-writ.injection',
+      source: { type: 'local', path: path.join(root, 'xdg', 'opencode', 'plugins', 'winged-writ-injection.js') },
+      features: { server: true },
+      state: { status: 'active' }
+    }
+    // /api/skill 失败：缓存技能行保留并全部标 stale，其他来源正常。
+    mocks.listRegisteredSkills.mockRejectedValue(new Error('skill api offline'))
+    mocks.listOpencodePlugins.mockResolvedValue([baseWritPlugin])
+    mocks.listOpencodeMcpServers.mockResolvedValue([{ name: 'demo', status: 'connected' }])
+    const skillFailed = await catalog.refreshRegistryCatalog()
+    expect(skillFailed.errors.skill).toContain('skill api offline')
+    expect(skillFailed.skills.length).toBeGreaterThan(0)
+    expect(skillFailed.skills.every((skill) => skill.available === false && skill.stale === true)).toBe(true)
+    const cachedSkills = await catalog.readRegistrySkillCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
+    expect(cachedSkills.every((skill) => skill.stale === true && skill.available === false)).toBe(true)
+    let sourceStatus = await injection.readCatalogSourceStatuses()
+    expect(sourceStatus.skill?.ok).toBe(false)
+    expect(sourceStatus.plugin?.ok).toBe(true)
+    expect(sourceStatus.mcp?.ok).toBe(true)
+
+    // /api/plugin 失败：插件缓存行不删除并标 stale，技能仍按成功结果 fresh。
+    mocks.listRegisteredSkills.mockResolvedValue([
+      { id: 'opencode', name: 'OpenCode', description: 'builtin', autoinvoke: true, path: 'skill://opencode/SKILL.md', builtin: true },
+      { id: 'demo:lookup', name: 'Lookup', description: 'mcp skill', autoinvoke: true, path: 'skill://demo/lookup', builtin: false }
+    ])
+    mocks.listOpencodePlugins.mockRejectedValue(new Error('plugin api offline'))
+    const pluginFailed = await catalog.refreshRegistryCatalog()
+    expect(pluginFailed.errors.plugin).toContain('plugin api offline')
+    expect(pluginFailed.plugins.length).toBeGreaterThan(0)
+    expect(pluginFailed.plugins.every((plugin) => plugin.available === false && plugin.stale === true)).toBe(true)
+    expect(pluginFailed.skills.every((skill) => skill.stale === false)).toBe(true)
+    const cachedPluginsAfterFail = await catalog.readRegistryPluginCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
+    expect(cachedPluginsAfterFail.some((plugin) => plugin.id === 'winged-writ.injection' && plugin.stale === true)).toBe(true)
+
+    // /api/mcp 失败：保留上次 MCP 服务器列表缓存并标 stale，不降级已归类 MCP 技能。
+    mocks.listOpencodePlugins.mockResolvedValue([baseWritPlugin])
+    mocks.listOpencodeMcpServers.mockRejectedValue(new Error('mcp api offline'))
+    const mcpFailed = await catalog.refreshRegistryCatalog()
+    expect(mcpFailed.errors.mcp).toContain('mcp api offline')
+    expect(mcpFailed.mcpServers.map((server) => server.name)).toContain('demo')
+    expect(mcpFailed.mcpServers.every((server) => server.available === false && server.stale === true)).toBe(true)
+    expect(mcpFailed.skills.find((skill) => skill.id === 'demo:lookup')?.scope).toBe('mcp')
+    sourceStatus = await injection.readCatalogSourceStatuses()
+    expect(sourceStatus.mcp?.ok).toBe(false)
+
+    // 恢复后清除 stale 与错误状态。
+    mocks.listOpencodeMcpServers.mockResolvedValue([{ name: 'demo', status: 'connected' }])
+    const recovered = await catalog.refreshRegistryCatalog()
+    expect(recovered.errors).toEqual({})
+    expect(recovered.mcpServers.every((server) => server.stale === false && server.available === true)).toBe(true)
+    expect((await injection.readCatalogSourceStatuses()).mcp?.ok).toBe(true)
+    const freshSkills = await catalog.readRegistrySkillCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
+    expect(
+      freshSkills
+        .filter((skill) => skill.id === 'opencode' || skill.id === 'demo:lookup')
+        .every((skill) => skill.stale === false && skill.available === true)
+    ).toBe(true)
   })
 })

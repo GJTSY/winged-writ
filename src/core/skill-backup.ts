@@ -27,6 +27,11 @@ import {
   toPosix
 } from './paths.js'
 import { findProjectRegistration, getProject } from './projects.js'
+import {
+  isCanonicalDirectory,
+  isPathComponentChainCanonical,
+  isPathWithinCanonicalRoot
+} from './path-identity.js'
 import { scanSkills } from './scanner.js'
 
 export const SKILL_BACKUPS_DIR = path.join(APP_DATA_DIR, 'backups', 'skills')
@@ -158,11 +163,15 @@ function selectSkills(
   projectPath?: string,
   skillKeys?: string[]
 ): SkillSummary[] {
-  const keySet = skillKeys?.length ? new Set(skillKeys) : null
+  const keySet = skillKeys?.length ? new Set(skillKeys.map((key) => key.toLowerCase())) : null
   const selected = skills.filter((skill) => {
-    if (!skill.editable || skill.shadowed || !skill.skillFilePath) return false
+    if (!skill.editable || !skill.skillFilePath) return false
     if (!path.isAbsolute(skill.skillFilePath)) return false
-    if (keySet) return keySet.has(skill.key)
+    if (keySet) {
+      // 显式传入 key 时允许删除被覆盖（shadowed）技能；仍保持可写与绝对路径限制。
+      return keySet.has(skill.key.toLowerCase())
+    }
+    if (skill.shadowed) return false
     if (scope === 'global') {
       return skill.scope === 'global' || (includeCompat && skill.scope === 'compat')
     }
@@ -431,7 +440,17 @@ export async function exportSkillBackup(
     }
     return target
   }
-  await fs.copyFile(backup.archivePath, target)
+  const temporary = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  )
+  try {
+    await fs.copyFile(backup.archivePath, temporary)
+    await fs.rename(temporary, target)
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
   return target
 }
 
@@ -772,6 +791,19 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
     expectedSha256: archiveRow?.archive_sha256
   })
   const { root, projectId } = await resolveRestoreRoot(backup, manifest, input)
+  if (!(await isPathComponentChainCanonical(root))) {
+    throw new Error('恢复目标经过符号链接或 junction，或不在真实项目目录内')
+  }
+  const assertSafeRestoreTarget = async (candidate: string, requireRoot = true): Promise<void> => {
+    if (!isStrictSubPath(root, candidate)) throw new Error(`恢复路径越界：${candidate}`)
+    if (
+      !(await isPathComponentChainCanonical(candidate)) ||
+      (requireRoot &&
+        (!(await isCanonicalDirectory(root)) || !(await isPathWithinCanonicalRoot(root, candidate))))
+    ) {
+      throw new Error(`恢复目标经过符号链接或 junction：${candidate}`)
+    }
+  }
   const conflict = input.conflict ?? 'skip'
   const items: SkillBackupRestoreItem[] = []
   const errors: string[] = []
@@ -797,7 +829,7 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
   const conflictPlan: Array<{ skill: SkillBackupManifestSkill; target: string; exists: boolean }> = []
   for (const skill of manifest.skills) {
     const target = targetForSkill(root, skill)
-    if (!isStrictSubPath(root, target)) throw new Error(`恢复路径越界：${target}`)
+    await assertSafeRestoreTarget(target, false)
     conflictPlan.push({ skill, target, exists: await targetExists(target) })
   }
 
@@ -813,6 +845,9 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
   }
 
   await ensureDir(root)
+  if (!(await isCanonicalDirectory(root)) || !(await isPathComponentChainCanonical(root))) {
+    throw new Error('恢复目标不是真实目录或经过符号链接/junction')
+  }
   for (const planned of conflictPlan) {
     const { skill } = planned
     let target = planned.target
@@ -825,7 +860,8 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
         target = await uniqueTarget(skill)
       }
     }
-    if (!isStrictSubPath(root, target)) throw new Error(`恢复路径越界：${target}`)
+    if (action === 'rename') await assertSafeRestoreTarget(target)
+    else await assertSafeRestoreTarget(planned.target)
     items.push({ skillId: skill.id, name: skill.name, targetPath: target, action })
     if (input.dryRun) continue
     if (action === 'skip') {
@@ -865,9 +901,23 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
         await fs.rename(stagedItem, target)
       } catch (swapError) {
         if (trashed) {
-          await fs.rename(trashed, target).catch(async () => {
-            await fs.cp(trashed, target, { recursive: true, force: true }).catch(() => undefined)
-          })
+          let restored = false
+          try {
+            await fs.rename(trashed, target)
+            restored = true
+          } catch {
+            try {
+              await fs.cp(trashed, target, { recursive: true, force: true })
+              restored = true
+            } catch {
+              restored = false
+            }
+          }
+          if (!restored) {
+            throw new Error(
+              `恢复写入失败且无法回滚原目标，原副本保留在 ${trashed}：${swapError instanceof Error ? swapError.message : String(swapError)}`
+            )
+          }
         }
         throw swapError
       }

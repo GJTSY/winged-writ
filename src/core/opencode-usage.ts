@@ -32,9 +32,13 @@ export interface UsageContext {
 
 export interface RawSession {
   id: string
+  sourceId?: number
   parentId?: string
   directory?: string
+  /** OpenCode 源会话的 project_id（用于查 worktree，不是羽书项目 ID）。 */
   projectId?: string
+  /** 羽书扫描时按路径区间解析并持久化的项目归属。 */
+  storedProjectId?: string
 }
 
 export interface RawActivation {
@@ -42,6 +46,7 @@ export interface RawActivation {
   skillId: string
   skillName?: string
   directory?: string
+  sourceId?: number
   source: UsageSource
   timestamp: number
   sessionId: string
@@ -57,6 +62,7 @@ export interface ResolvedFileTouch {
 
 export interface RawFileTouch {
   key: string
+  sourceId?: number
   timestamp: number
   sessionId: string
   tool: UsageFileTool
@@ -778,6 +784,23 @@ async function getSkillIndex(raw: RawUsageData, context: UsageContext): Promise<
   return index
 }
 
+function rawSessionKey(sourceId: number | undefined, sessionId: string): string {
+  return sourceId === undefined ? sessionId : `${sourceId}\u0000${sessionId}`
+}
+
+function getRawSession(
+  raw: RawUsageData,
+  sourceId: number | undefined,
+  sessionId: string | undefined
+): RawSession | undefined {
+  if (!sessionId) return undefined
+  if (sourceId !== undefined) {
+    const keyed = raw.sessions.get(rawSessionKey(sourceId, sessionId))
+    if (keyed) return keyed
+  }
+  return raw.sessions.get(sessionId)
+}
+
 function sessionProjectId(
   session: RawSession | undefined,
   raw: RawUsageData,
@@ -785,8 +808,10 @@ function sessionProjectId(
   seen = new Set<string>()
 ): string | undefined {
   if (!session) return undefined
-  if (seen.has(session.id)) return undefined
-  seen.add(session.id)
+  const seenKey = rawSessionKey(session.sourceId, session.id)
+  if (seen.has(seenKey)) return undefined
+  seen.add(seenKey)
+  if (session.storedProjectId) return session.storedProjectId
 
   const match = (directory?: string): string | undefined => {
     if (!directory) return undefined
@@ -807,7 +832,7 @@ function sessionProjectId(
   const fromOpencode = match(opencodeWorktree)
   if (fromOpencode) return fromOpencode
   if (session.parentId) {
-    return sessionProjectId(raw.sessions.get(session.parentId), raw, projects, seen)
+    return sessionProjectId(getRawSession(raw, session.sourceId, session.parentId), raw, projects, seen)
   }
   return undefined
 }
@@ -858,7 +883,7 @@ function tokenize(command: string): string[] {
 function shellFiles(touch: RawFileTouch, raw: RawUsageData, index: SkillIndex): ResolvedFileTouch[] {
   const command = touch.command?.trim()
   if (!command) return []
-  const session = raw.sessions.get(touch.sessionId)
+  const session = getRawSession(raw, touch.sourceId, touch.sessionId)
   const workdir = touch.workdir && path.isAbsolute(touch.workdir) ? touch.workdir : session?.directory
   if (!workdir) return []
 
@@ -895,7 +920,7 @@ function resolveFileTouch(
 ): ResolvedFileTouch[] {
   if (touch.tool === 'shell') return shellFiles(touch, raw, index)
 
-  const session = raw.sessions.get(touch.sessionId)
+  const session = getRawSession(raw, touch.sourceId, touch.sessionId)
   const workdir = touch.workdir && path.isAbsolute(touch.workdir) ? touch.workdir : session?.directory
   let target = touch.filePath
   if (!target && (touch.tool === 'grep' || touch.tool === 'glob')) target = workdir
@@ -976,16 +1001,30 @@ function aggregate(
   }
 
   const projectCounts = new Map<string, Map<string, number>>()
-  const projectFor = (sessionId: string, fallbackProjectId?: string): string | undefined => {
-    if (projectCache.has(sessionId)) return projectCache.get(sessionId)
-    const value = sessionProjectId(raw.sessions.get(sessionId), raw, projects) ?? fallbackProjectId
-    projectCache.set(sessionId, value)
+  const projectFor = (
+    sessionId: string,
+    sourceId: number | undefined,
+    storedProjectId?: string
+  ): string | undefined => {
+    const cacheKey = rawSessionKey(sourceId, sessionId)
+    if (projectCache.has(cacheKey)) return projectCache.get(cacheKey)
+    // 扫描阶段写入的 project_id 是历史事实，优先保留；绝不用当前项目路径重算覆盖。
+    let value = storedProjectId
+    if (!value) {
+      const session = getRawSession(raw, sourceId, sessionId)
+      value = session?.storedProjectId
+    }
+    if (!value) {
+      const session = getRawSession(raw, sourceId, sessionId)
+      value = session ? sessionProjectId(session, raw, projects) : undefined
+    }
+    projectCache.set(cacheKey, value)
     return value
   }
 
   for (const activation of raw.activations) {
     if (activation.timestamp < cutoff) continue
-    const projectId = projectFor(activation.sessionId, activation.projectId)
+    const projectId = projectFor(activation.sessionId, activation.sourceId, activation.projectId)
     if (query.projectId && projectId !== query.projectId) continue
     if (query.skillId && activation.skillId !== query.skillId) continue
     const item = ensure(activation.skillId)
@@ -1002,7 +1041,7 @@ function aggregate(
 
   for (const touch of raw.fileTouches) {
     if (touch.timestamp < cutoff) continue
-    const projectId = projectFor(touch.sessionId, touch.projectId)
+    const projectId = projectFor(touch.sessionId, touch.sourceId, touch.projectId)
     if (query.projectId && projectId !== query.projectId) continue
     const resolvedTouches = touch.resolved?.length ? touch.resolved : resolveFileTouch(touch, raw, index)
     for (const resolved of resolvedTouches) {

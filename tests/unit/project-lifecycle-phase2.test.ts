@@ -20,6 +20,7 @@ const db = await import('../../src/core/db')
 const history = await import('../../src/core/project-path-history')
 const journal = await import('../../src/core/project-journal')
 const activation = await import('../../src/core/activation')
+const usage = await import('../../src/core/usage-db')
 const { copyAndVerifyTree, digestTree, statTree } = await import('../../src/core/project-fs')
 const { pathKey } = await import('../../src/core/path-identity')
 const { withProjectLock } = await import('../../src/core/project-lock')
@@ -112,6 +113,61 @@ describe('phase 2 project lifecycle', () => {
     expect(result.project.id).toBe(project.id)
     const summary = await projects.getProjectSummary(project.id)
     expect(summary?.pathState).toBe('ok')
+  })
+
+  it('recovers a case-only rename after crashing between the two renames without deleting staging', async () => {
+    for (const phase of ['case-renaming', 'source-moved'] as const) {
+      const project = await createSample(`case-crash-${phase}`)
+      const oldPath = project.path
+      const parent = path.dirname(oldPath)
+      const targetName = process.platform === 'win32' ? `CASE-CRASH-${phase.toUpperCase()}` : `case-crash-${phase}`
+      const newPath = path.join(parent, targetName)
+      const opId = journal.newOperationId()
+      const stagingPath = path.join(parent, `.writ-case-rename-${opId}`)
+      await fs.rename(oldPath, stagingPath)
+      const now = new Date().toISOString()
+      await journal.writeOperationJournal({
+        schemaVersion: 1,
+        opId,
+        type: 'move',
+        projectId: project.id,
+        projectName: project.name,
+        oldPath,
+        newPath,
+        volumeMode: 'same',
+        phase,
+        createdAt: now,
+        updatedAt: now,
+        data: { targetParent: parent, folderName: targetName, stagingPath, sync: false }
+      })
+
+      const results = await lifecycle.recoverPendingProjectOperations({ projectId: project.id })
+      expect(results.every((item) => item.ok)).toBe(true)
+      expect((await fs.stat(newPath)).isDirectory()).toBe(true)
+      expect((await fs.stat(stagingPath).catch(() => null))).toBeNull()
+      expect((await readManifest(newPath)).path).toBe(newPath)
+      expect((await projects.findProjectRegistration(project.id))?.path).toBe(newPath)
+      expect(await journal.listOperationJournals()).toEqual([])
+    }
+  })
+
+  it('blocks project writes while a damaged operation log exists', async () => {
+    const project = await createSample('damaged-log-block')
+    const incompleteOpId = journal.newOperationId()
+    await fs.mkdir(journal.PROJECT_OPS_DIR, { recursive: true })
+    await fs.writeFile(
+      journal.operationJournalPath(incompleteOpId),
+      `${JSON.stringify({ opId: incompleteOpId, projectId: project.id }, null, 2)}\n`,
+      'utf8'
+    )
+    await expect(
+      projects.updateProject(project.id, { name: 'should-block' })
+    ).rejects.toMatchObject({ code: 'PROJECT_RECOVERY_REQUIRED', status: 409 })
+    await expect(
+      projects.removeProject(project.id, false)
+    ).rejects.toMatchObject({ code: 'PROJECT_RECOVERY_REQUIRED', status: 409 })
+    expect((await readManifest(project.path)).name).not.toBe('should-block')
+    await fs.rm(journal.operationJournalPath(incompleteOpId), { force: true })
   })
 
   it('blocks moving a parent of nested projects but allows moving a child out first', async () => {
@@ -246,6 +302,52 @@ describe('phase 2 project lifecycle', () => {
       .get('reuse-after') as { project_id: string | null }
     expect(reuseEvent.project_id).toBe(second.id)
     expect(reuseEvent.project_id).not.toBe(first.id)
+  })
+
+  it('keeps stored project attribution across sources that reuse the same session id', async () => {
+    const first = await createSample('usage-source-a')
+    const second = await createSample('usage-source-b')
+    const database = await db.getAppDb()
+    const sourceA = Number(
+      (
+        database
+          .prepare(`INSERT INTO usage_sources (path, path_key, last_scan_status) VALUES (?, ?, 'done')`)
+          .run(path.join(root, 'opencode-a.db'), 'source-a').lastInsertRowid as number
+      ).toString()
+    )
+    const sourceB = Number(
+      (
+        database
+          .prepare(`INSERT INTO usage_sources (path, path_key, last_scan_status) VALUES (?, ?, 'done')`)
+          .run(path.join(root, 'opencode-b.db'), 'source-b').lastInsertRowid as number
+      ).toString()
+    )
+    database
+      .prepare(
+        `INSERT INTO usage_sessions (source_id, session_id, directory, directory_key, project_id) VALUES (?, 'shared-session', ?, ?, ?)`
+      )
+      .run(sourceA, first.path, pathKey(first.path), first.id)
+    database
+      .prepare(
+        `INSERT INTO usage_sessions (source_id, session_id, directory, directory_key, project_id) VALUES (?, 'shared-session', ?, ?, ?)`
+      )
+      .run(sourceB, second.path, pathKey(second.path), second.id)
+    const insertEvent = database.prepare(
+      `INSERT INTO usage_events (source_id, event_key, session_id, project_id, skill_id, source, timestamp)
+       VALUES (?, ?, 'shared-session', ?, 'demo', 'model', ?)`
+    )
+    insertEvent.run(sourceA, 'event-a', first.id, Date.now() + 10)
+    insertEvent.run(sourceB, 'event-b', second.id, Date.now() + 20)
+    const overviewA = await usage.getUsageOverviewFromDb(
+      { projectId: first.id, days: 0 },
+      { enabled: true, skills: [], projects: [] }
+    )
+    const overviewB = await usage.getUsageOverviewFromDb(
+      { projectId: second.id, days: 0 },
+      { enabled: true, skills: [], projects: [] }
+    )
+    expect(overviewA.totals.calls).toBe(1)
+    expect(overviewB.totals.calls).toBe(1)
   })
 
   it('cleans managed OpenCode config entries, trashes metadata, keeps source and user config', async () => {

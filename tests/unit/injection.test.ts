@@ -78,6 +78,7 @@ function createPluginContext(locationDir: string) {
   let reloads = 0
   let disposes = 0
   let registrations = 0
+  let hookDisposes = 0
   let appliedSkills: FakeSkill[] = []
   let lastSnapshot = JSON.stringify([])
 
@@ -157,19 +158,36 @@ function createPluginContext(locationDir: string) {
         reloads += 1
         recompute()
       },
-      list: async () => appliedSkills.map((item) => ({ ...item }))
+      list: async () => ({
+        location: { directory: locationDir, project: { directory: locationDir, canonical: locationDir } },
+        data: appliedSkills.map((item) => ({ ...item }))
+      })
     },
     session: {
       hook: async (name: string, callback: (event: any) => Promise<void> | void) => {
         if (name === 'prompt') promptHooks.push(callback)
         else requestHooks[name] = callback
-        return { dispose: async () => undefined }
+        let active = true
+        return {
+          dispose: async () => {
+            if (!active) return
+            active = false
+            hookDisposes += 1
+          }
+        }
       }
     },
     permission: {
       hook: async (_name: string, callback: (event: any) => Promise<void> | void) => {
         permissionHooks.push(callback)
-        return { dispose: async () => undefined }
+        let active = true
+        return {
+          dispose: async () => {
+            if (!active) return
+            active = false
+            hookDisposes += 1
+          }
+        }
       }
     },
     event: {
@@ -215,6 +233,7 @@ function createPluginContext(locationDir: string) {
     getReloads: () => reloads,
     getDisposes: () => disposes,
     getRegistrations: () => registrations,
+    getHookDisposes: () => hookDisposes,
     getAppliedSkills: () => appliedSkills.map((item) => ({ ...item })),
     addConfigSkillTransform: (skills: FakeSkill[]) => {
       const callback = (editor: any) => {
@@ -298,29 +317,61 @@ describe('injection state and plugin lifecycle', () => {
     const pluginPath = injection.injectionPluginPath()
     expect(await fs.readFile(pluginPath, 'utf8')).toBe(pluginSource.INJECTION_PLUGIN_SOURCE)
     expect((await injection.installInjectionPlugin()).changed).toBe(false)
-    expect((await injection.getInjectionStatus()).restartRequired).toBe(true)
     const pluginMtimeMs = (await fs.stat(pluginPath)).mtimeMs
-    await fs.writeFile(
-      injection.injectionRuntimePath(),
-      `${JSON.stringify({
+    const servicePid = 43210
+    const serviceStartedAt = pluginMtimeMs + 5000
+    let serviceState: Awaited<ReturnType<typeof opencode.getOpencodeServiceProcessInfo>> = {
+      kind: 'running',
+      pid: servicePid,
+      startedAt: serviceStartedAt
+    }
+    injection.setInjectionServiceProcessResolverForTests(async () => serviceState)
+    const writeMarker = async (marker: Record<string, unknown>) => {
+      await fs.writeFile(injection.injectionRuntimePath(), `${JSON.stringify(marker)}\n`, 'utf8')
+    }
+    try {
+      expect((await injection.getInjectionStatus()).restartRequired).toBe(true)
+      await writeMarker({
         pluginVersion: pluginSource.INJECTION_PLUGIN_VERSION,
-        processStartedAt: pluginMtimeMs + 5000
-      })}\n`,
-      'utf8'
-    )
-    expect((await injection.getInjectionStatus()).restartRequired).toBe(false)
-    await fs.writeFile(
-      injection.injectionRuntimePath(),
-      `${JSON.stringify({
+        processStartedAt: serviceStartedAt,
+        pid: servicePid
+      })
+      expect((await injection.getInjectionStatus()).restartRequired).toBe(false)
+
+      await writeMarker({
         pluginVersion: pluginSource.INJECTION_PLUGIN_VERSION,
-        processStartedAt: pluginMtimeMs - 10000
-      })}\n`,
-      'utf8'
-    )
-    expect((await injection.getInjectionStatus()).restartRequired).toBe(true)
-    await fs.rm(injection.injectionRuntimePath(), { force: true })
-    await injection.clearInjectionRestartRequired()
-    expect((await injection.getInjectionStatus()).restartRequired).toBe(false)
+        processStartedAt: pluginMtimeMs - 10000,
+        pid: servicePid
+      })
+      const staleMarker = await injection.getInjectionStatus()
+      expect(staleMarker.restartRequired).toBe(true)
+      expect(staleMarker.restartReason).toBeTruthy()
+
+      await writeMarker({
+        pluginVersion: pluginSource.INJECTION_PLUGIN_VERSION,
+        processStartedAt: serviceStartedAt,
+        pid: servicePid + 1
+      })
+      expect((await injection.getInjectionStatus()).restartRequired).toBe(true)
+
+      serviceState = { kind: 'unknown' }
+      await writeMarker({
+        pluginVersion: pluginSource.INJECTION_PLUGIN_VERSION,
+        processStartedAt: serviceStartedAt,
+        pid: servicePid
+      })
+      expect((await injection.getInjectionStatus()).restartRequired).toBe(true)
+
+      serviceState = { kind: 'not-running' }
+      expect((await injection.getInjectionStatus()).restartRequired).toBe(false)
+
+      serviceState = { kind: 'running', pid: servicePid, startedAt: serviceStartedAt }
+      await fs.rm(injection.injectionRuntimePath(), { force: true })
+      await injection.clearInjectionRestartRequired()
+      expect((await injection.getInjectionStatus()).restartRequired).toBe(true)
+    } finally {
+      injection.setInjectionServiceProcessResolverForTests(null)
+    }
 
     const removed = await injection.removeInjectionPlugin()
     expect(removed.removed).toBe(true)
@@ -405,20 +456,24 @@ describe('injection state and plugin lifecycle', () => {
     expect(removed).toEqual(['global-a', 'opencode', 'mcp:skill'])
     expect(skills.map((item) => [item.id, item.autoinvoke])).toEqual([['proj-a', true]])
 
+    const realDigest = 'a'.repeat(64)
     const hidden = { action: 'skill', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](hidden)
     expect(hidden.effect).toBe('deny')
-    const hiddenVersion = { action: 'skill', resources: ['global-a@sha256:abc'], effect: 'allow' as 'allow' | 'deny' }
+    const hiddenVersion = { action: 'skill', resources: [`global-a@sha256:${realDigest}`], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](hiddenVersion)
     expect(hiddenVersion.effect).toBe('deny')
-    const allowed = { action: 'skill', resources: ['proj-a', 'proj-a@sha256:abc'], effect: 'allow' as 'allow' | 'deny' }
+    const fakeDigest = { action: 'skill', resources: ['proj-a@sha256:abc'], effect: 'allow' as 'allow' | 'deny' }
+    await fake.permissionHooks[0](fakeDigest)
+    expect(fakeDigest.effect).toBe('deny')
+    const allowed = { action: 'skill', resources: ['proj-a', `proj-a@sha256:${realDigest}`], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](allowed)
     expect(allowed.effect).toBe('allow')
     const otherAction = { action: 'read', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](otherAction)
     expect(otherAction.effect).toBe('allow')
 
-    cleanup()
+    await cleanup()
   })
 
   it('falls back to autoinvoke=false when the editor cannot remove skills', async () => {
@@ -469,7 +524,7 @@ describe('injection state and plugin lifecycle', () => {
       ['proj-a', true],
       ['global-a', false]
     ])
-    cleanup()
+    await cleanup()
   })
 
   it('keeps the complete registry untouched on the catalog probe location', async () => {
@@ -522,7 +577,7 @@ describe('injection state and plugin lifecycle', () => {
     const permission = { action: 'skill', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](permission)
     expect(permission.effect).toBe('allow')
-    cleanup()
+    await cleanup()
   })
 
   it('encodes the OpenCode location as a query parameter instead of using --param', () => {
@@ -552,7 +607,35 @@ describe('injection state and plugin lifecycle', () => {
     const permission = { action: 'skill', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
     await fake.permissionHooks[0](permission)
     expect(permission.effect).toBe('allow')
-    cleanup()
+    await cleanup()
+  })
+
+  it('preserves previous injected project state when a manifest is temporarily corrupt or missing', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-state-preserve')
+    await writeProjectFixture(projectDir, 'prj_preserve', {
+      activeSkillIds: ['preserve-a'],
+      includeBuiltins: false
+    })
+    await configModule.updateAppConfig({ injection: { enabled: true, defaultSkillIds: ['opencode'] } })
+    await injection.syncInjectionState({ force: true })
+    expect(
+      (await injection.readInjectionStateFile())?.projects.find((item) => item.id === 'prj_preserve')
+        ?.activeSkillIds
+    ).toEqual(['preserve-a'])
+
+    await fs.writeFile(path.join(projectDir, '.writ', 'project.json'), '{broken', 'utf8')
+    await injection.syncInjectionState()
+    expect(
+      (await injection.readInjectionStateFile())?.projects.find((item) => item.id === 'prj_preserve')
+        ?.activeSkillIds
+    ).toEqual(['preserve-a'])
+
+    await fs.rm(path.join(projectDir, '.writ', 'project.json'), { force: true })
+    await injection.syncInjectionState()
+    expect(
+      (await injection.readInjectionStateFile())?.projects.find((item) => item.id === 'prj_preserve')
+        ?.activeSkillIds
+    ).toEqual(['preserve-a'])
   })
 
   it('keeps our transform last when built-in skill transforms register after plugin setup', async () => {
@@ -577,6 +660,14 @@ describe('injection state and plugin lifecycle', () => {
     // config.skill registering after us and re-adding every discovered skill.
     await fake.addConfigSkillTransform(allSkills)
     expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['opencode', 'global-a', 'proj-a', 'proj-b'])
+    // 启动/重载瞬态窗口：permission 闸门不依赖 transform 顺序，仍必须拒绝未注入技能。
+    const transientPermission = {
+      action: 'skill',
+      resources: ['proj-b'],
+      effect: 'allow' as 'allow' | 'deny'
+    }
+    await fake.permissionHooks[0](transientPermission)
+    expect(transientPermission.effect).toBe('deny')
     await settlePlugin()
 
     expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
@@ -595,7 +686,7 @@ describe('injection state and plugin lifecycle', () => {
     await fake.promptHooks[0](promptEvent)
     expect(promptEvent.prompt.skills.map((item: { id: string }) => item.id)).toEqual(['proj-a'])
     expect(fake.getRegistrations()).toBe(2)
-    cleanup()
+    await cleanup()
   })
 
   it('registers after built-in transforms that already exist without redundant moves', async () => {
@@ -618,7 +709,7 @@ describe('injection state and plugin lifecycle', () => {
     expect(fake.getRegistrations()).toBe(1)
     expect(fake.getDisposes()).toBe(0)
     expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
-    cleanup()
+    await cleanup()
   })
 
   it('moves the transform again when another built-in registers after it', async () => {
@@ -647,7 +738,7 @@ describe('injection state and plugin lifecycle', () => {
     expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
     expect(fake.getRegistrations()).toBe(3)
     expect(fake.getDisposes()).toBe(2)
-    cleanup()
+    await cleanup()
   })
 
   it('applies state file changes and keeps the transform last after the boot race', async () => {
@@ -681,7 +772,156 @@ describe('injection state and plugin lifecycle', () => {
     expect(fake.transforms).toHaveLength(2)
     expect(fake.getRegistrations()).toBe(3)
     expect(fake.getDisposes()).toBe(2)
-    cleanup()
+    await cleanup()
+  })
+
+  it('fails-open back to the full registry when a valid state becomes corrupt or disabled', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-failopen-transition')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-failopen-transition.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-failopen-transition`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    const allSkills: FakeSkill[] = [
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'global-a', description: 'global' },
+      { id: 'proj-a', description: 'project' }
+    ]
+    await fake.addConfigSkillTransform(allSkills)
+    await settlePlugin()
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+
+    await fs.writeFile(injection.injectionStatePath(), '{broken', 'utf8')
+    const deadline = Date.now() + 5000
+    let applied = fake.getAppliedSkills()
+    while (Date.now() < deadline) {
+      applied = fake.getAppliedSkills()
+      if (applied.length === 3) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect(applied.map((item) => item.id)).toEqual(['opencode', 'global-a', 'proj-a'])
+    expect(fake.getDisposes()).toBe(2)
+
+    const validDisabled = {
+      schemaVersion: 1,
+      revision: 'disabled',
+      updatedAt: new Date().toISOString(),
+      enabled: false,
+      defaultSkillIds: ['opencode'],
+      projects: []
+    }
+    await fs.writeFile(injection.injectionStatePath(), `${JSON.stringify(validDisabled)}\n`, 'utf8')
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['opencode', 'global-a', 'proj-a'])
+    await cleanup()
+  })
+
+  it('treats a structurally malformed state file as fail-open instead of an empty allowlist', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-malformed-state')
+    await fs.mkdir(projectDir, { recursive: true })
+    await fs.writeFile(
+      injection.injectionStatePath(),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        revision: 'malformed',
+        updatedAt: new Date().toISOString(),
+        enabled: true,
+        defaultSkillIds: ['opencode'],
+        projects: [
+          {
+            id: 'prj_malformed',
+            path: projectDir,
+            canonicalPath: projectDir,
+            injectionEnabled: 'yes',
+            activeSkillIds: 'proj-a'
+          }
+        ]
+      })}\n`,
+      'utf8'
+    )
+    const pluginFile = path.join(root, 'runtime-plugin-malformed.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-malformed`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await fake.addConfigSkillTransform([
+      { id: 'proj-a', autoinvoke: false, description: 'project' },
+      { id: 'global-a', description: 'global' }
+    ])
+    await settlePlugin()
+    expect(fake.transforms).toHaveLength(1)
+    expect(fake.getRegistrations()).toBe(0)
+    expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['proj-a', 'global-a'])
+    await cleanup()
+  })
+
+  it('only exempts the catalog probe directory itself, not projects nested under it', async () => {
+    const probeRoot = injection.injectionCatalogProbePath()
+    const projectDir = path.join(probeRoot, 'nested-project')
+    await fs.mkdir(projectDir, { recursive: true })
+    await fs.writeFile(
+      injection.injectionStatePath(),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        revision: 'probe-child',
+        updatedAt: new Date().toISOString(),
+        enabled: true,
+        defaultSkillIds: ['opencode'],
+        projects: [
+          {
+            id: 'prj_probe_child',
+            path: projectDir,
+            canonicalPath: projectDir,
+            injectionEnabled: true,
+            activeSkillIds: ['proj-a']
+          }
+        ]
+      })}\n`,
+      'utf8'
+    )
+    const pluginFile = path.join(root, 'runtime-plugin-probe-child.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-probe-child`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await fake.addConfigSkillTransform([
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'proj-a', description: 'project' },
+      { id: 'proj-b', description: 'other' }
+    ])
+    await settlePlugin()
+    expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+    await cleanup()
+  })
+
+  it('cleanup idempotently disposes transform and hook handles and stops late hook effects', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-cleanup-dispose')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-cleanup.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-cleanup`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    expect(fake.getHookDisposes()).toBe(0)
+    expect(fake.getDisposes()).toBe(0)
+    await cleanup()
+    expect(fake.getHookDisposes()).toBe(5)
+    expect(fake.getDisposes()).toBe(1)
+    expect(fake.transforms).toHaveLength(0)
+    await cleanup()
+    expect(fake.getHookDisposes()).toBe(5)
+    expect(fake.getDisposes()).toBe(1)
+    const permission = { action: 'skill', resources: ['global-a'], effect: 'allow' as 'allow' | 'deny' }
+    await fake.permissionHooks[0](permission)
+    expect(permission.effect).toBe('allow')
+    const promptEvent = { prompt: { skills: [{ id: 'global-a' }] } }
+    await fake.promptHooks[0](promptEvent)
+    expect(promptEvent.prompt.skills).toEqual([{ id: 'global-a' }])
   })
 })
 

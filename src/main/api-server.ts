@@ -67,6 +67,7 @@ import {
   getInjectionStatus,
   reconcileInjectionSetup,
   removePluginAndDisable,
+  ensureInjectionMigrated,
   setDefaultSkillIds
 } from '../core/skill-injection.js'
 import { repairInjectionSetup, restartOpencodeForInjection } from '../core/injection-migration.js'
@@ -542,7 +543,12 @@ export async function createApp(): Promise<Hono> {
     const projectPath = url.searchParams.get('projectPath') || undefined
     if (projectPath) {
       const result = await scanProjectSkills(projectPath)
-      return c.json({ skills: result.skills, sources: result.sources, opencodeError: result.opencodeError })
+      return c.json({
+        skills: result.skills,
+        sources: result.sources,
+        registryPlugins: result.registryPlugins ?? [],
+        opencodeError: result.opencodeError
+      })
     }
     return c.json(await scanAllSkills())
   })
@@ -890,6 +896,7 @@ export async function createApp(): Promise<Hono> {
     if (!parsed.success) {
       throw new AppError('VALIDATION_ERROR', formatZodError(parsed.error), 400, parsed.error.issues)
     }
+    if (parsed.data.injection !== undefined) await ensureInjectionMigrated()
     const before = await loadAppConfig()
     const next = await updateAppConfig(parsed.data)
     if (JSON.stringify(before.scanner.extraSources) !== JSON.stringify(next.scanner.extraSources)) {
@@ -1155,11 +1162,24 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
         summary: '扫描技能',
         description: '传入 projectPath 时扫描该项目技能，否则扫描全局/内置技能。',
         parameters: [param('ProjectPathQuery')],
-        responses: { '200': ok('技能扫描结果', obj({ skills: arr(ref('SkillSummary')), sources: arr(obj({})), opencodeError: str }, ['skills', 'sources'])) }
+        responses: {
+          '200': ok(
+            '技能扫描结果',
+            obj(
+              {
+                skills: arr(ref('SkillSummary')),
+                sources: arr(obj({})),
+                registryPlugins: arr(ref('RegistryPluginSummary')),
+                opencodeError: str
+              },
+              ['skills', 'sources']
+            )
+          )
+        }
       }),
       post: protectedOperation({
         summary: '创建技能',
-        description: '创建 SKILL.md 与附属文本文件；项目技能默认加入激活列表并同步策略。',
+        description: '创建 SKILL.md 与附属文本文件；项目技能默认加入激活列表并同步注入配置。',
         requestBody: jsonBody(ref('CreateSkillRequest')),
         responses: { '200': ok('创建结果', ref('CreateSkillResult')) }
       })
@@ -1400,6 +1420,7 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
                 project: ref('Project'),
                 skills: arr(ref('SkillSummary')),
                 sources: arr(obj({})),
+                registryPlugins: arr(ref('RegistryPluginSummary')),
                 opencodeError: str
               },
               ['project', 'skills', 'sources']
@@ -1589,14 +1610,14 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
     },
     '/api/v1/injection/repair': {
       post: protectedOperation({
-        summary: '修复注入插件并同步状态文件',
+        summary: '完整修复注入管理：幂等迁移项目、强制重建状态文件并安装/更新插件',
         responses: { '200': ok('注入状态', ref('InjectionStatus')) }
       })
     },
     '/api/v1/injection/sync': {
       post: protectedOperation({
-        summary: '重新同步注入状态文件',
-        responses: { '200': ok('注入状态', ref('InjectionStatus')) }
+        summary: '同步并修复注入管理（与 repair 同义：幂等迁移、强制重建状态并安装/更新插件，可能置 restartRequired）',
+        responses: { '200': ok('注入状态（含 migrationErrors/restartRequired）', ref('InjectionStatus')) }
       })
     },
     '/api/v1/injection/restart-opencode': {
@@ -1891,6 +1912,7 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
             path: str,
             projectType: { type: 'string', enum: ['real', 'coursework', 'experiment', 'other'] },
             activeSkillIds: arr(str),
+            presetSkillIds: arr(str),
             includeBuiltins: bool,
             strictSkills: bool,
             syncEnabled: bool,
@@ -1952,7 +1974,9 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
             features: arr(str),
             state: { type: 'string', enum: ['active', 'failed'] },
             error: str,
-            skillIds: arr(str)
+            skillIds: arr(str),
+            available: bool,
+            stale: bool
           },
           ['key', 'sourceType', 'state'],
           { additionalProperties: true }
@@ -1980,6 +2004,9 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
               { additionalProperties: false }
             ),
             restartRequired: bool,
+            restartReason: str,
+            migrationErrors: arr(str),
+            catalogSources: { type: 'object', additionalProperties: true },
             error: str
           },
           ['enabled', 'pluginInstalled', 'pluginCurrent', 'pluginPath', 'pluginVersion', 'statePath', 'stateValid', 'defaultSkillIds', 'restartRequired'],

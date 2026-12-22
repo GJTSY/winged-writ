@@ -44,6 +44,7 @@ import {
 import { LEGACY_BUILTIN_SKILL_IDS } from './builtin-skills.js'
 import { loadAppConfig, updateAppConfig } from './config.js'
 import { withProjectLock, withRegistryLock } from './project-lock.js'
+import { assertProjectPathWritable, assertProjectWritable } from './project-recovery-guard.js'
 import {
   isCanonicalDirectory,
   isSamePath,
@@ -66,6 +67,7 @@ export const ProjectManifestSchema = z.object({
   path: z.string().min(1),
   projectType: ProjectTypeSchema.default('real'),
   activeSkillIds: z.array(z.string()).default([]),
+  presetSkillIds: z.array(z.string()).optional(),
   includeBuiltins: z.boolean().default(true),
   strictSkills: z.boolean().default(false),
   syncEnabled: z.boolean().default(true),
@@ -148,6 +150,7 @@ export async function readProjectSidecar(projectPath: string): Promise<ConfigSyn
 }
 
 export async function writeProjectSidecar(projectPath: string, sidecar: ConfigSyncSidecar): Promise<void> {
+  await assertProjectPathWritable(projectPath)
   await writeJsonFile(configSyncSidecarPath(projectPath), sidecar)
 }
 
@@ -382,6 +385,7 @@ export async function readProjectManifest(projectPath: string): Promise<Project 
 }
 
 export async function writeProjectManifest(project: Project): Promise<Project> {
+  await assertProjectWritable(project.id)
   const next = {
     ...project,
     activeSkillIds: project.activeSkillIds.map(migrateSkillId)
@@ -577,12 +581,8 @@ export async function importProject(input: ImportProjectInput): Promise<Project>
     }
 
     await upsertRegistry(project)
-    try {
-      const { syncInjectionState } = await import('./skill-injection.js')
-      await syncInjectionState()
-    } catch {
-      // State file sync is reconciled on startup and after activation operations.
-    }
+    const { syncInjectionState } = await import('./skill-injection.js')
+    await syncInjectionState()
     return project
   })
 }
@@ -699,12 +699,8 @@ export async function createProject(input: CreateProjectInput): Promise<Project>
     const next = { ...project, introUpdatedAt: saved.updatedAt, updatedAt: now() }
     await writeProjectManifest(next)
     await upsertRegistry(next)
-    try {
-      const { syncInjectionState } = await import('./skill-injection.js')
-      await syncInjectionState()
-    } catch {
-      // State file sync is reconciled on startup and activation operations.
-    }
+    const { syncInjectionState } = await import('./skill-injection.js')
+    await syncInjectionState()
     return next
   } catch (error) {
     // 仅清理本次新建且尚未完成登记的目录，失败不留下半创建项目。
@@ -856,6 +852,7 @@ export interface ProjectUpdate {
   name?: string
   projectType?: ProjectType
   activeSkillIds?: string[]
+  presetSkillIds?: string[]
   includeBuiltins?: boolean
   strictSkills?: boolean
   syncEnabled?: boolean
@@ -909,13 +906,19 @@ export async function updateProject(idOrPath: string, patch: ProjectUpdate): Pro
   return withProjectLock(registration?.id ?? project.id, async () => {
     const latest = await getProject(registration ? project.id : idOrPath)
     if (!latest) throw new AppError('PROJECT_NOT_FOUND', '项目不存在', 404)
+    await assertProjectWritable(latest.id)
     const next: Project = {
       ...latest,
       name: patch.name !== undefined ? validateProjectDisplayName(patch.name) : latest.name,
       projectType: patch.projectType !== undefined ? patch.projectType : latest.projectType,
       activeSkillIds: patch.activeSkillIds
-        ? [...new Set(patch.activeSkillIds.filter(Boolean))]
+        ? [...new Set(patch.activeSkillIds.map((id) => id.trim()).filter(Boolean))]
         : latest.activeSkillIds,
+      ...(patch.presetSkillIds !== undefined
+        ? { presetSkillIds: [...new Set(patch.presetSkillIds.map((id) => id.trim()).filter(Boolean))] }
+        : latest.presetSkillIds !== undefined
+          ? { presetSkillIds: latest.presetSkillIds }
+          : {}),
       includeBuiltins: patch.includeBuiltins !== undefined ? patch.includeBuiltins : latest.includeBuiltins,
       strictSkills: patch.strictSkills !== undefined ? patch.strictSkills : latest.strictSkills,
       syncEnabled: patch.syncEnabled !== undefined ? patch.syncEnabled : latest.syncEnabled,
@@ -929,12 +932,8 @@ export async function updateProject(idOrPath: string, patch: ProjectUpdate): Pro
     }
     await writeProjectManifest(next)
     await upsertRegistry(next)
-    try {
-      const { syncInjectionState } = await import('./skill-injection.js')
-      await syncInjectionState()
-    } catch {
-      // State file sync failure is surfaced by injection status/doctor.
-    }
+    const { syncInjectionState } = await import('./skill-injection.js')
+    await syncInjectionState()
     return next
   })
 }
@@ -986,6 +985,8 @@ export async function removeProject(idOrPath: string, deleteMetadata = false): P
 }
 
 export async function removeProjectRegistration(projectId: string): Promise<ProjectRemoveResult> {
+  return withProjectLock(projectId, async () => {
+  await assertProjectWritable(projectId)
   return withRegistryLock(async () => {
   const registry = await loadRegistry()
   const index = registry.projects.findIndex((item) => item.id === projectId)
@@ -1029,18 +1030,15 @@ export async function removeProjectRegistration(projectId: string): Promise<Proj
     )
   }
 
-  try {
-    const { syncInjectionState } = await import('./skill-injection.js')
-    await syncInjectionState()
-  } catch {
-    // State file sync is reconciled on the next startup or sync operation.
-  }
+  const { syncInjectionState } = await import('./skill-injection.js')
+  await syncInjectionState()
   return {
     removed: true,
     id: entry.id,
     name: entry.name,
     path: entry.path
   }
+  })
   })
 }
 

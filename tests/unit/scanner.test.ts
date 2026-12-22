@@ -115,6 +115,28 @@ describe('skill scanner', () => {
     expect(scanner.builtinSkillTitle('unknown', 'Unknown')).toBe('Unknown')
   })
 
+  it('uses the effective registry definition for the same id and marks file definitions shadowed', async () => {
+    const db = await import('../../src/core/db')
+    const database = await db.getAppDb()
+    database
+      .prepare(
+        `INSERT OR REPLACE INTO registry_skill_cache
+           (location_key, skill_id, name, description, path, source_kind, scope, owner_id, owner_label,
+            provenance_confidence, autoinvoke, registered, fingerprint, available, first_seen_at, last_seen_at)
+         VALUES ('global', 'alpha', 'Registry Alpha', 'effective builtin', 'skill://opencode/alpha', 'builtin', 'builtin',
+                 'opencode.skill', 'OpenCode 内置技能', 'exact', 0, 1, 'fp', 1, ?, ?)`
+      )
+      .run(Date.now(), Date.now())
+    try {
+      const result = await scanner.scanSkills({ projectPath: project, includeBuiltins: true, queryOpencode: false })
+      const effective = result.skills.find((skill) => skill.id === 'alpha' && skill.scope === 'builtin')
+      expect(effective?.sourceKind).toBe('builtin')
+      expect(result.skills.filter((skill) => skill.id === 'alpha' && skill.scope === 'project').every((skill) => skill.shadowed)).toBe(true)
+    } finally {
+      database.prepare("DELETE FROM registry_skill_cache WHERE location_key = 'global' AND skill_id = 'alpha'").run()
+    }
+  })
+
   it('rejects file reads outside the skill directory', async () => {
     const result = await scanner.scanSkills({
       projectPath: project,

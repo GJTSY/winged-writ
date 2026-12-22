@@ -347,6 +347,8 @@ export interface Project {
   path: string
   projectType: ProjectType
   activeSkillIds: string[]
+  /** 项目类型预设自动纳入/管理的技能 ID（用于显式“应用预设”时只替换预设部分）。 */
+  presetSkillIds?: string[]
   includeBuiltins: boolean
   strictSkills: boolean
   syncEnabled: boolean
@@ -657,7 +659,22 @@ export interface InjectionStatus {
   catalogUpdatedAt?: string
   runtimePlugin?: { status: 'active' | 'failed' | 'missing' | 'unknown'; error?: string; checkedAt?: string }
   restartRequired: boolean
+  restartReason?: string
+  migrationErrors?: string[]
+  catalogSources?: CatalogSourceStatuses
   error?: string
+}
+
+export interface CatalogSourceStatus {
+  ok: boolean
+  error?: string
+  checkedAt: string
+}
+
+export interface CatalogSourceStatuses {
+  skill?: CatalogSourceStatus
+  plugin?: CatalogSourceStatus
+  mcp?: CatalogSourceStatus
 }
 
 export interface RegistryPluginSummary {
@@ -671,6 +688,8 @@ export interface RegistryPluginSummary {
   state: 'active' | 'failed'
   error?: string
   skillIds: string[]
+  available?: boolean
+  stale?: boolean
   firstSeenAt?: string
   lastSeenAt?: string
 }
@@ -706,6 +725,7 @@ export interface AppBootstrap {
   registryPlugins?: RegistryPluginSummary[]
   injection?: InjectionStatus
   opencode: OpencodeStatus
+  opencodeError?: string
   dataDir: string
 }
 

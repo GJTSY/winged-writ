@@ -70,7 +70,10 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   const refreshProjects = useAppStore((state) => state.refreshProjects)
   const backTo = useAppStore((state) => state.backTo)
   const usageBySkillId = useAppStore((state) => state.usageBySkillId)
+  const opencodeError = useAppStore((state) => state.opencodeError)
   const [overview, setOverview] = useState<ProjectOverview | null>(null)
+  const overviewRef = useRef<ProjectOverview | null>(null)
+  overviewRef.current = overview
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<ProjectTab>('overview')
@@ -208,6 +211,8 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   }
 
   const load = async (targetProjectId = projectId) => {
+    // 切到别的项目后，旧闭包不能再递增全局请求序号污染新项目的加载。
+    if (!mountedRef.current || projectIdRef.current !== targetProjectId) return
     const seq = ++loadSeqRef.current
     setLoading(true)
     setError(null)
@@ -349,6 +354,10 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   sortedSkillsRef.current = sortedSkills
 
   const toggleSkill = useCallback((skill: SkillSummary) => {
+    if (overviewRef.current && !overviewRef.current.project.syncEnabled) {
+      notify('项目注入管理已关闭：模型回退到全局默认技能集合，请先在项目设置中启用后再切换技能', 'warning')
+      return
+    }
     const current = activeIdsRef.current
     const next = current.includes(skill.id)
       ? current.filter((id) => id !== skill.id)
@@ -422,6 +431,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   }
 
   const applyPreset = async () => {
+    const pid = projectId
     if (syncTimerRef.current != null) {
       window.clearTimeout(syncTimerRef.current)
       syncTimerRef.current = null
@@ -430,14 +440,20 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
     setSyncing(true)
     try {
       await syncQueueRef.current.catch(() => undefined)
-      await window.writ.projects.preset(projectId)
-      await load()
+      await window.writ.projects.preset(pid)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
+      await load(pid)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       notify('已应用项目类型预设', 'success')
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (mountedRef.current && projectIdRef.current === pid) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      syncingRef.current = false
-      setSyncing(false)
+      if (mountedRef.current && projectIdRef.current === pid) {
+        syncingRef.current = false
+        setSyncing(false)
+      }
     }
   }
 
@@ -528,7 +544,9 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
       const pending = flushPendingFor(pid)
       if (pending) await pending
       await window.writ.projects.update(pid, settingsForm)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       await load(pid)
+      if (!mountedRef.current || projectIdRef.current !== pid) return
       await refreshProjects()
       if (mountedRef.current && projectIdRef.current === pid) {
         notify('项目设置已保存', 'success')
@@ -814,6 +832,17 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                 </span>
               </div>
 
+              {opencodeError ? (
+                <Callout tone="error">
+                  OpenCode 技能目录读取失败：{opencodeError}。当前列表可能来自上次缓存。
+                </Callout>
+              ) : null}
+              {!overview.project.syncEnabled ? (
+                <Callout tone="warning">
+                  项目注入管理已关闭：模型将回退看到全局默认技能集合；当前激活列表仍保留但不再生效。
+                </Callout>
+              ) : null}
+
               <Callout tone={activation.state === 'synced' ? 'success' : activation.state === 'error' ? 'error' : 'info'}>
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div>
@@ -917,11 +946,15 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                 <div>最近验证：{activation.lastVerifiedAt ? formatDate(activation.lastVerifiedAt) : '—'}</div>
                 <div>
                   注入检查：
-                  {activation.staticIssues?.length
-                    ? `${activation.staticIssues.length} 个问题`
-                    : activation.lastVerifiedAt
-                      ? '通过'
-                      : '未检查'}
+                  {activation.state === 'error'
+                    ? '失败'
+                    : activation.staticIssues?.length
+                      ? `${activation.staticIssues.length} 个问题`
+                      : activation.lastVerifiedAt
+                        ? activation.state === 'synced'
+                          ? '通过'
+                          : '未通过'
+                        : '未检查'}
                 </div>
                 <div>
                   深度验证：
@@ -1013,7 +1046,7 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                   <span>
                     <span className="block text-[12px] font-semibold">启用注入管理与项目介绍同步</span>
                     <span className="block text-[11px] text-[var(--muted-2)]">
-                      把注入集合与 PROJECT.md 同步到 OpenCode；旧 deny 策略会被清理
+                      把注入集合与 PROJECT.md 同步到 OpenCode；关闭后该项目回退到全局默认技能集合，激活列表保留但不再生效
                     </span>
                   </span>
                   <input

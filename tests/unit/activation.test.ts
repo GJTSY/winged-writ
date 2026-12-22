@@ -121,6 +121,45 @@ describe('config merge', () => {
     expect(() => JSON.parse(result.text)).not.toThrow()
   })
 
+  it('removes trailing comma when deleting the only managed array element so JSONC stays valid', () => {
+    const before = `{
+  "policies": [
+    { "action": "skill.use", "resource": "old", "effect": "deny" },
+  ],
+  "instructions": [".writ/PROJECT.md",]
+}
+`
+    const result = mergeConfigText(before, [oldPolicy], ['.writ/PROJECT.md'], [], [], true)
+    expect(result.text).not.toContain('[,]')
+    expect(() => JSON.parse(result.text.replace(/,\s*\]/g, ']'))).not.toThrow()
+    const parsed = JSON.parse(result.text.replace(/,\s*\]/g, ']')) as { policies?: unknown[]; instructions?: unknown[] }
+    expect(parsed.policies ?? []).toEqual([])
+    expect(parsed.instructions ?? []).toEqual([])
+  })
+
+  it('preserves user-authored PROJECT.md instructions not recorded in sidecar', () => {
+    const before = `{
+  "instructions": ["AGENTS.md", ".writ/PROJECT.md"]
+}
+`
+    const result = mergeConfigText(before, [], [], [], [], true)
+    expect(result.text).toContain('AGENTS.md')
+    expect(result.text).toContain('.writ/PROJECT.md')
+    const removed = mergeConfigText(
+      `{
+  "instructions": ["AGENTS.md", ".writ/PROJECT.md"]
+}
+`,
+      [],
+      ['.writ/PROJECT.md'],
+      [],
+      [],
+      true
+    )
+    expect(removed.text).toContain('AGENTS.md')
+    expect(removed.text).not.toContain('.writ/PROJECT.md')
+  })
+
   it('preserves comments inside policy and instruction arrays', () => {
     const before = `{
   "policies": [

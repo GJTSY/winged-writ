@@ -433,62 +433,72 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
   let registered: RegisteredSkill[] = []
   let registryPlugins: RegistryPluginSummary[] = []
   let opencodeError: string | undefined
-  if (options.includeBuiltins !== false) {
-    const locationKey = GLOBAL_CATALOG_LOCATION_KEY
-    if (options.queryOpencode !== false) {
-      try {
-        const registry = await refreshRegistryCatalog({
-          viewPath: options.projectPath,
-          fileSkills: all
-        })
-        registered = registry.registered
-        registryPlugins = registry.plugins
-        const registeredByPath = new Map(
-          registered
-            .filter((item) => item.path && !item.builtin)
-            .map((item) => [toPosix(item.path).toLowerCase(), item])
-        )
-        for (const skill of all) {
-          const match = registeredByPath.get(toPosix(skill.skillFilePath).toLowerCase())
-          if (match) skill.registered = true
-        }
-        const existingIds = new Set(all.map((skill) => skill.id))
-        for (const skill of registry.skills) {
-          if (!existingIds.has(skill.id)) {
-            all.push(skill)
-            existingIds.add(skill.id)
-          }
-        }
-        if (options.projectPath) {
-          for (const skill of summarizeRegisteredSkills(
-            registered,
-            registry.plugins,
-            registry.mcpServers,
-            all
-          )) {
-            if (!existingIds.has(skill.id)) {
-              all.push(skill)
-              existingIds.add(skill.id)
-            }
-          }
-        }
-      } catch (error) {
-        opencodeError = error instanceof Error ? error.message : String(error)
-        registryPlugins = await readRegistryPluginCatalog(locationKey).catch(() => [])
+  const mergeRegistrySkill = (skill: SkillSummary): void => {
+    if (options.includeBuiltins === false && skill.scope === 'builtin') return
+    if (!all.some((item) => item.id === skill.id)) {
+      all.push(skill)
+      return
+    }
+    if (skill.sourceKind === 'file') return
+    const fileDefinitions = all.filter((item) => item.id === skill.id && item.sourceKind === 'file')
+    if (fileDefinitions.length > 0) {
+      // OpenCode 注册表生效定义不是文件技能：所有同 ID 文件定义仅保留 shadowing 信息，展示生效定义。
+      for (const fileSkill of fileDefinitions) {
+        fileSkill.shadowed = true
+        fileSkill.registered = false
       }
-    } else {
-      try {
-        registryPlugins = await readRegistryPluginCatalog(locationKey)
-        const existingIds = new Set(all.map((skill) => skill.id))
-        for (const skill of await readRegistrySkillCatalog(locationKey)) {
-          if (!existingIds.has(skill.id)) {
-            all.push(skill)
-            existingIds.add(skill.id)
-          }
-        }
-      } catch {
-        // Registry cache is optional.
+      if (!all.some((item) => item.id === skill.id && item.sourceKind === skill.sourceKind && item.scope === skill.scope)) {
+        all.push(skill)
       }
+    }
+  }
+
+  const locationKey = GLOBAL_CATALOG_LOCATION_KEY
+  if (options.queryOpencode !== false) {
+    try {
+      const registry = await refreshRegistryCatalog({
+        viewPath: options.projectPath,
+        fileSkills: all
+      })
+      registered = registry.registered
+      registryPlugins = registry.plugins
+      const sourceErrors = Object.values(registry.errors).filter((item): item is string => Boolean(item))
+      if (sourceErrors.length) opencodeError = sourceErrors.join('；')
+      const registeredByPath = new Map(
+        registered
+          .filter((item) => item.path && !item.builtin)
+          .map((item) => [toPosix(item.path).toLowerCase(), item])
+      )
+      for (const skill of all) {
+        const match = registeredByPath.get(toPosix(skill.skillFilePath).toLowerCase())
+        if (match) skill.registered = true
+      }
+      for (const skill of registry.skills) mergeRegistrySkill(skill)
+      if (options.projectPath) {
+        for (const skill of summarizeRegisteredSkills(
+          registered,
+          registry.plugins,
+          registry.mcpServers,
+          all
+        )) {
+          mergeRegistrySkill(skill)
+        }
+      }
+    } catch (error) {
+      opencodeError = error instanceof Error ? error.message : String(error)
+      registryPlugins = await readRegistryPluginCatalog(locationKey, { forceStale: true }).catch(() => [])
+      for (const skill of await readRegistrySkillCatalog(locationKey, { forceStale: true })) {
+        mergeRegistrySkill({ ...skill, available: false, stale: true })
+      }
+    }
+  } else {
+    try {
+      registryPlugins = await readRegistryPluginCatalog(locationKey)
+      for (const skill of await readRegistrySkillCatalog(locationKey)) {
+        mergeRegistrySkill(skill)
+      }
+    } catch {
+      // Registry cache is optional.
     }
   }
 

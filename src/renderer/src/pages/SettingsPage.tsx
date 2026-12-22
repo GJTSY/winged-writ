@@ -36,7 +36,7 @@ import { DEFAULT_APPEARANCE, paletteAfterBackgroundImage } from '../../../shared
 import type { SettingsUpdateOptions } from '../../../shared/ipc'
 import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
-import { Badge, Button, Callout, Field, IconButton, SectionTitle, Stat } from '../components/ui'
+import { Badge, Button, Callout, Field, IconButton, Modal, SectionTitle, Stat } from '../components/ui'
 import { formatDate, shortPath } from '../lib/format'
 import {
   applyAppearance,
@@ -132,15 +132,28 @@ export function SettingsPage(): ReactNode {
   const [injectionRepairing, setInjectionRepairing] = useState(false)
   const [injectionRestarting, setInjectionRestarting] = useState(false)
   const [injectionRemoving, setInjectionRemoving] = useState(false)
+  const [removeInjectionOpen, setRemoveInjectionOpen] = useState(false)
   const pendingImageRef = useRef<NormalizedBackground | null>(null)
   const formRef = useRef<AppConfig | null>(form)
+  const baseConfigRef = useRef<AppConfig | null>(config)
   const injectionSeqRef = useRef(0)
   const injectionMountedRef = useRef(true)
   formRef.current = form
   const rootValue = form?.projects?.defaultRoot ?? ''
 
   useEffect(() => {
-    setForm((current) => current ?? config)
+    if (!config) return
+    const base = baseConfigRef.current
+    if (!base) {
+      baseConfigRef.current = config
+      setForm((current) => current ?? config)
+      return
+    }
+    if (sameJson(base, config)) return
+    baseConfigRef.current = config
+    setForm((current) =>
+      current ? mergeConfigAfterSave(base, current, config, pendingImageRef.current !== null) : config
+    )
   }, [config])
 
   useEffect(() => {
@@ -275,7 +288,7 @@ export function SettingsPage(): ReactNode {
           return
         }
       }
-      const payload: AppConfig = {
+      const normalizedForm: AppConfig = {
         ...formAtSave,
         projects: { ...formAtSave.projects, defaultRoot: root }
       }
@@ -292,7 +305,28 @@ export function SettingsPage(): ReactNode {
       ) {
         options.clearImage = true
       }
-      const next = await window.writ.settings.update(payload, options)
+      // 只 PATCH 相对基线发生变化的 section，避免旧表单覆盖其它进程刚改过的默认技能/开关等设置。
+      const baseline = baseConfigRef.current ?? formAtSave
+      const patch: Partial<AppConfig> = {}
+      const sectionKeys: Array<keyof AppConfig> = [
+        'activation',
+        'api',
+        'injection',
+        'backups',
+        'ui',
+        'opencode',
+        'scanner',
+        'projects',
+        'usage'
+      ]
+      for (const key of sectionKeys) {
+        if (!sameJson(normalizedForm[key], baseline[key])) {
+          ;(patch as Record<string, unknown>)[key] = normalizedForm[key]
+        }
+      }
+      if (options.image || options.clearImage) patch.ui = normalizedForm.ui
+      const next = await window.writ.settings.update(patch, options)
+      baseConfigRef.current = next
       const usageChanged = config ? config.usage.enabled !== next.usage.enabled : false
       setConfig(next)
       const currentForm = formRef.current ?? formAtSave
@@ -563,10 +597,18 @@ export function SettingsPage(): ReactNode {
       const status = await window.writ.injection.repair()
       applyInjectionStatus(status)
       await refreshInjection()
-      if (status.restartRequired) {
+      const healthy = status.pluginInstalled && status.pluginCurrent
+      if (!status.enabled) {
+        notify('全局注入管理当前已关闭，未安装或更新注入插件', 'warning')
+      } else if (status.restartRequired) {
         notify('注入插件已更新，需要重启 OpenCode 服务后生效', 'warning')
       } else {
-        notify('注入插件已修复/重装', 'success')
+        notify(
+          healthy
+            ? '注入插件已修复/重装'
+            : `已执行修复，但插件状态仍异常：${status.error ?? '请检查插件路径'}`,
+          healthy ? 'success' : 'warning'
+        )
       }
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -600,12 +642,13 @@ export function SettingsPage(): ReactNode {
   const removeInjectionPlugin = async () => {
     setInjectionRemoving(true)
     try {
-      const status = await window.writ.injection.removePlugin()
+      const status = await window.writ.injection.removePlugin(true)
       applyInjectionStatus(status)
       const nextConfig = await window.writ.settings.get()
       setConfig(nextConfig)
       setForm((current) => (current ? { ...current, injection: nextConfig.injection } : current))
       await refreshInjection()
+      setRemoveInjectionOpen(false)
       notify('已停用注入式技能管理并移除插件', 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
@@ -1318,7 +1361,7 @@ export function SettingsPage(): ReactNode {
                   injectionRestarting ||
                   (!injectionStatus.enabled && !injectionStatus.pluginInstalled)
                 }
-                onClick={() => void removeInjectionPlugin()}
+                onClick={() => setRemoveInjectionOpen(true)}
               >
                 <Trash2 /> 停用并移除插件
               </Button>
@@ -1519,6 +1562,32 @@ export function SettingsPage(): ReactNode {
           </div>
         </div>
       </div>
+
+      <Modal
+        open={removeInjectionOpen}
+        title="停用并移除注入插件"
+        subtitle="会关闭全局注入开关，并把羽书注入插件文件移入回收站"
+        onClose={() => {
+          if (!injectionRemoving) setRemoveInjectionOpen(false)
+        }}
+        footer={
+          <>
+            <Button variant="ghost" disabled={injectionRemoving} onClick={() => setRemoveInjectionOpen(false)}>
+              取消
+            </Button>
+            <Button variant="danger" loading={injectionRemoving} onClick={() => void removeInjectionPlugin()}>
+              <Trash2 /> 停用并移除
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-2 text-[12px] text-[var(--muted)]">
+          <div>将关闭全局注入开关（injection.enabled = false），移除 OpenCode 全局 plugins 目录中的羽书注入插件文件，并同步状态文件回退为原生技能可见行为。</div>
+          <Callout tone="warning">
+            移除后未托管项目不再按默认集合过滤技能；已托管项目的同步配置不受影响。需要时可重新启用并点击「修复/重装插件」。
+          </Callout>
+        </div>
+      </Modal>
 
       <div className="mt-6 flex items-center justify-between gap-4 text-[11px] text-[var(--muted-2)]">
         <span>羽书 {APP_VERSION} · 本地优先 · 无遥测</span>

@@ -58,6 +58,7 @@ import {
   switchProjectPathRange
 } from './project-path-history.js'
 import { withProjectLock, withRegistryLock } from './project-lock.js'
+import { withRecoveryGuardBypass } from './project-recovery-guard.js'
 import {
   deleteOperationJournal,
   listDamagedOperationJournals,
@@ -780,13 +781,11 @@ async function applyMetadataSwitch(
   return next
 }
 
-async function syncInjectionStateSafe(): Promise<void> {
-  try {
+function syncInjectionStateSafe(): Promise<void> {
+  return (async () => {
     const { syncInjectionState } = await import('./skill-injection.js')
     await syncInjectionState()
-  } catch {
-    // Injection state is reconciled on startup and by later sync operations.
-  }
+  })()
 }
 
 async function markSidecarError(projectPath: string, message: string): Promise<void> {
@@ -1058,23 +1057,35 @@ function previewWarnings(preview: { issues: ProjectOperationIssue[] }): ProjectO
 async function ensureRecoveredOrThrow(projectId: string): Promise<void> {
   const results = await recoverPendingProjectOperations({ projectId })
   const failed = results.filter((item) => !item.ok)
-  if (!failed.length) return
-  const detail = failed
-    .map((item) => `${item.opId}${item.error ? `：${item.error}` : ''}`)
-    .join('；')
-  throw new AppError(
-    'PROJECT_RECOVERY_REQUIRED',
-    `存在未完成的旧项目操作，请先恢复后再继续：${detail}`,
-    500,
-    { projectId, results: failed }
-  )
+  if (failed.length) {
+    const detail = failed
+      .map((item) => `${item.opId}${item.error ? `：${item.error}` : ''}`)
+      .join('；')
+    throw new AppError(
+      'PROJECT_RECOVERY_REQUIRED',
+      `存在未完成的旧项目操作，请先恢复后再继续：${detail}`,
+      409,
+      { projectId, results: failed }
+    )
+  }
+  const remaining = (await listOperationJournals()).filter((item) => item.projectId === projectId)
+  if (remaining.length) {
+    // 例如跨盘旧源仍处于 sourceRetained=pending：恢复结果为 ok 但旧日志需保留重试，
+    // 此时不能让同项目再次移动而叠加新日志。
+    throw new AppError(
+      'PROJECT_RECOVERY_REQUIRED',
+      '存在尚未完成收尾的旧项目操作（例如旧源隔离待重试），请先等待恢复完成后再继续',
+      409,
+      { projectId, opIds: remaining.map((item) => item.opId) }
+    )
+  }
 }
 
 export async function moveProject(
   input: ProjectMoveInput,
   options: { sync?: boolean; forceVolumeMode?: ProjectMoveVolumeMode } = {}
 ): Promise<ProjectMoveResult> {
-  return withOperationHooks(() => moveProjectInternal(input, options))
+  return withRecoveryGuardBypass(() => withOperationHooks(() => moveProjectInternal(input, options)))
 }
 
 async function moveProjectInternal(
@@ -1289,7 +1300,7 @@ export async function relocateProject(
   input: ProjectRelocateInput,
   options: { sync?: boolean } = {}
 ): Promise<ProjectRelocateResult> {
-  return withOperationHooks(() => relocateProjectInternal(input, options))
+  return withRecoveryGuardBypass(() => withOperationHooks(() => relocateProjectInternal(input, options)))
 }
 
 async function relocateProjectInternal(
@@ -1578,7 +1589,7 @@ async function executeCleanupLocked(
 }
 
 export async function cleanProjectTraces(idOrPath: string): Promise<ProjectCleanupResult> {
-  return withOperationHooks(() => cleanProjectTracesInternal(idOrPath))
+  return withRecoveryGuardBypass(() => withOperationHooks(() => cleanProjectTracesInternal(idOrPath)))
 }
 
 async function cleanProjectTracesInternal(idOrPath: string): Promise<ProjectCleanupResult> {
@@ -1615,10 +1626,13 @@ async function recoverMoveJournal(journal: ProjectOperationJournal): Promise<str
 
   if (current.type === 'relocate') {
     if (!targetManifest) throw new Error('新路径缺少匹配的项目元数据，无法完成重新定位')
-    const alreadyCommitted = path.resolve(registered.path) === path.resolve(newPath)
+    const alreadyCommitted = isSamePath(registered.path, newPath)
     let switched: Project
     if (alreadyCommitted) {
       switched = { ...targetManifest, path: newPath }
+      // 崩溃点在注册表已更新而 DB 尚未切换之后：按 journal old/new 幂等修正 DB 路径/区间/缓存。
+      await switchDatabasePathAsync(switched, oldPath, newPath, 'relocate')
+      await syncInjectionStateSafe()
       current = await updateOperationJournal(current, { phase: 'metadata-committed', error: undefined })
     } else {
       const oldStillExists = await fs
@@ -1657,11 +1671,14 @@ async function recoverMoveJournal(journal: ProjectOperationJournal): Promise<str
     if (staging && (await lstatExists(staging)) && !isSamePath(staging, newPath)) {
       await removeDirectorySafe(staging).catch(() => undefined)
     }
-    const alreadyCommitted = path.resolve(registered.path) === path.resolve(newPath)
+    const alreadyCommitted = isSamePath(registered.path, newPath)
     let switched: Project
     if (alreadyCommitted) {
-      // 元数据已切到新路径（例如旧源 pending 重试）：保留 sidecar 已同步/验证状态，不重新标记 pending。
+      // 元数据已切到新路径（例如旧源 pending 重试）：保留 sidecar 已同步/验证状态，不重新标记 pending；
+      // 但仍需幂等补齐 DB 路径/区间/技能缓存，避免注册表与新路径已更新而 DB 永久停在旧路径。
       switched = { ...targetManifest, path: newPath }
+      await switchDatabasePathAsync(switched, oldPath, newPath, 'move')
+      await syncInjectionStateSafe()
       current = await updateOperationJournal(current, { phase: 'metadata-committed', error: undefined })
     } else {
       const sidecar = (await readProjectSidecar(newPath)) as ConfigSyncSidecar
@@ -1709,11 +1726,35 @@ async function recoverMoveJournal(journal: ProjectOperationJournal): Promise<str
   const stagingExists = Boolean(stagingPath && (await lstatExists(stagingPath!)))
   if (stagingExists && stagingPath) {
     const stagingManifest = await dirHasProjectManifest(stagingPath, current.projectId)
+    // 大小写改名在 rename(oldPath -> stagingPath) 成功后、rename(stagingPath -> newPath)
+    // 完成前后都可能崩溃：此时 oldPath/newPath 均不存在，stagingPath 是唯一副本，
+    // 必须转发回 newPath（失败则回滚 oldPath），绝不能按普通清理删除 staging。
+    const caseRenameStagingRecovery =
+      current.volumeMode === 'same' &&
+      caseSame &&
+      (current.phase === 'case-renaming' || current.phase === 'source-moved')
     const canForwardStage =
       Boolean(stagingManifest) &&
-      ((current.volumeMode === 'same' && !caseSame) || current.phase === 'verified')
+      ((current.volumeMode === 'same' && !caseSame) ||
+        current.phase === 'verified' ||
+        caseRenameStagingRecovery)
     if (!sourceValid && canForwardStage) {
-      await fs.rename(stagingPath, newPath)
+      try {
+        await fs.rename(stagingPath, newPath)
+      } catch (error) {
+        if (caseRenameStagingRecovery) {
+          try {
+            await fs.rename(stagingPath, oldPath)
+            await deleteOperationJournal(current.opId)
+            return '大小写改名恢复失败，已回滚原路径'
+          } catch {
+            throw new Error(
+              `大小写改名恢复失败，无法转发到目标路径或回滚原路径：${errorMessage(error)}；唯一副本保留在 ${stagingPath}`
+            )
+          }
+        }
+        throw error
+      }
       const manifest = await dirHasProjectManifest(newPath, current.projectId)
       if (!manifest) throw new Error('临时目录缺少匹配的项目元数据，无法完成恢复')
       const sidecar = (await readProjectSidecar(newPath)) as ConfigSyncSidecar
@@ -1735,8 +1776,13 @@ async function recoverMoveJournal(journal: ProjectOperationJournal): Promise<str
       await deleteOperationJournal(current.opId)
       return '迁移已恢复完成'
     }
-    if (sourceValid || current.phase !== 'verified') {
+    // 只有在源目录仍有完整副本时才清理 staging；没有任何其他有效副本时必须保留现场。
+    if (sourceValid) {
       await removeDirectorySafe(stagingPath).catch(() => undefined)
+    } else {
+      throw new Error(
+        `临时目录 ${stagingPath} 缺少匹配的项目元数据，且新旧路径均不存在可用项目目录，已保留现场等待人工处理`
+      )
     }
   }
   if (sourceValid) {
@@ -1812,7 +1858,9 @@ export interface RecoveryResult {
 export async function recoverPendingProjectOperations(
   options: { projectId?: string; lockTimeoutMs?: number } = {}
 ): Promise<RecoveryResult[]> {
-  return withOperationHooks(() => recoverPendingProjectOperationsInternal(options))
+  return withRecoveryGuardBypass(() =>
+    withOperationHooks(() => recoverPendingProjectOperationsInternal(options))
+  )
 }
 
 async function recoverPendingProjectOperationsInternal(

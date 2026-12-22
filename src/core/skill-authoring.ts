@@ -10,6 +10,7 @@ import { syncProjectConfig } from './activation.js'
 import { getProject, readProjectSidecar, updateProject, writeProjectSidecar } from './projects.js'
 import { isPathWithinCanonicalRoot } from './path-identity.js'
 import { withProjectLock } from './project-lock.js'
+import { assertProjectWritable } from './project-recovery-guard.js'
 import { getSkillDetail } from './scanner.js'
 import { lintSkillContent, lintSkillDraftFile } from './skill-lint.js'
 import { createSkill } from './skills.js'
@@ -28,6 +29,12 @@ function warningForProject(error: unknown): SkillWarning {
  * created but denied by policies is usually not what the caller intended.
  */
 export async function createSkillWithActivation(input: CreateSkillInput): Promise<CreateSkillResult> {
+  if (input.scope === 'project' && input.projectPath) {
+    const registered = await getProject(input.projectPath)
+    if (registered) {
+      await withProjectLock(registered.id, () => assertProjectWritable(registered.id))
+    }
+  }
   const created = await createSkill(input)
   if (input.scope !== 'project') {
     return { ...created, active: false, activation: 'not-applicable' }

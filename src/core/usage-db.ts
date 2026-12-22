@@ -1213,7 +1213,7 @@ export async function getUsageOverviewFromDb(
 
   const eventRows = db
     .prepare(
-      `SELECT event_key, session_id, project_id, skill_id, skill_name, source, call_id, timestamp
+      `SELECT source_id, event_key, session_id, project_id, skill_id, skill_name, source, call_id, timestamp
        FROM usage_events WHERE ${where.join(' AND ')}
        GROUP BY event_key
        ORDER BY timestamp ASC`
@@ -1221,24 +1221,29 @@ export async function getUsageOverviewFromDb(
     .all(...params) as Row[]
   const touchRows = db
     .prepare(
-      `SELECT event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp
+      `SELECT source_id, event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp
        FROM usage_file_touches WHERE ${touchWhere.join(' AND ')}
        GROUP BY event_key
        ORDER BY timestamp ASC`
     )
     .all(...touchParams) as Row[]
   const sessionRows = db
-    .prepare('SELECT session_id, parent_id, directory FROM usage_sessions ORDER BY source_id ASC')
+    .prepare(
+      'SELECT source_id, session_id, parent_id, directory, project_id FROM usage_sessions ORDER BY source_id ASC'
+    )
     .all() as Row[]
 
   const sessions = new Map<string, RawSession>()
   for (const row of sessionRows) {
     const id = str(row.session_id)
-    if (!id) continue
-    sessions.set(id, {
+    const sourceId = num(row.source_id)
+    if (!id || sourceId === undefined) continue
+    sessions.set(`${sourceId}\u0000${id}`, {
       id,
+      sourceId,
       parentId: str(row.parent_id),
-      directory: str(row.directory)
+      directory: str(row.directory),
+      storedProjectId: str(row.project_id)
     })
   }
 
@@ -1248,6 +1253,7 @@ export async function getUsageOverviewFromDb(
       key: str(row.event_key) ?? '',
       skillId: str(row.skill_id) ?? '',
       skillName: str(row.skill_name),
+      sourceId: num(row.source_id),
       source: (str(row.source) as UsageSource) ?? 'model',
       timestamp: num(row.timestamp) ?? 0,
       sessionId: str(row.session_id) ?? '',
@@ -1266,6 +1272,7 @@ export async function getUsageOverviewFromDb(
     const approximate = num(row.approximate) === 1
     fileTouches.push({
       key: str(row.event_key) ?? '',
+      sourceId: num(row.source_id),
       timestamp: num(row.timestamp) ?? 0,
       sessionId: str(row.session_id) ?? '',
       tool,

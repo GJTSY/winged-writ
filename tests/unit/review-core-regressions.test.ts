@@ -54,6 +54,38 @@ describe('backup and trash safety', () => {
     ).rejects.toThrow()
   })
 
+  it('maps residual validation and backup skill errors to stable API codes', async () => {
+    const { resolveApiError } = await import('../../src/core/errors')
+    expect(resolveApiError(new Error('项目介绍格式不正确：summary')).error.code).toBe('VALIDATION_ERROR')
+    expect(resolveApiError(new Error('不能删除技能根目录，请使用删除技能')).error.code).toBe('VALIDATION_ERROR')
+    expect(resolveApiError(new Error('文件路径不合法')).error.code).toBe('VALIDATION_ERROR')
+    expect(resolveApiError(new Error('备份技能清单路径重复：a')).error.code).toBe('BACKUP_INVALID')
+    expect(resolveApiError(new Error('项目恢复日志损坏')).error.code).toBe('INTERNAL_ERROR')
+  })
+
+  it('creates unique database backup file names even when called repeatedly in the same second', async () => {
+    const databaseInfo = await import('../../src/core/database-info')
+    await db.getAppDb()
+    const first = await databaseInfo.backupDatabase()
+    const second = await databaseInfo.backupDatabase()
+    expect(first.path).not.toBe(second.path)
+    expect(await fs.stat(first.path)).toBeTruthy()
+    expect(await fs.stat(second.path)).toBeTruthy()
+    await fs.rm(first.path, { force: true })
+    await fs.rm(second.path, { force: true })
+  })
+
+  it('keeps a category directory even when the category mtime is old but its versions are new', async () => {
+    const category = path.join(process.env.WRIT_HOME!, 'backups', 'config', 'old-category')
+    const versionDir = path.join(category, '2026-01-01T00-00-00-000Z-new')
+    await fs.mkdir(versionDir, { recursive: true })
+    await fs.writeFile(path.join(versionDir, 'new.json'), '{"new":true}\n', 'utf8')
+    const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    await fs.utimes(category, old, old)
+    await fsUtils.cleanupBackups(1, 30)
+    expect(await fs.stat(versionDir)).toBeTruthy()
+  })
+
   it('keeps all concurrent same-name trash items without overwriting', async () => {
     const trashPaths: string[] = []
     const contents = ['A', 'B', 'C', 'D', 'E', 'F']
@@ -197,6 +229,11 @@ describe('backup and trash safety', () => {
         project_id TEXT, tool TEXT NOT NULL, file_path TEXT, workdir TEXT, command TEXT, timestamp INTEGER NOT NULL,
         UNIQUE (source_id, event_key)
       );
+      CREATE TABLE usage_pending_rows (
+        source_id INTEGER NOT NULL, table_name TEXT NOT NULL, row_id INTEGER NOT NULL,
+        session_id TEXT, call_id TEXT, first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, table_name, row_id)
+      );
     `)
     old.prepare('INSERT INTO usage_sources (path, path_key, last_scan_status, fingerprint) VALUES (?, ?, ?, ?)').run(
       'C:\\secret\\opencode.db',
@@ -209,6 +246,11 @@ describe('backup and trash safety', () => {
         'INSERT INTO usage_file_touches (source_id, event_key, session_id, tool, file_path, workdir, command, timestamp) VALUES (1, ?, ?, ?, ?, ?, ?, 1)'
       )
       .run('hash', 'ses', 'shell', 'x', 'C:\\secret', 'echo TOP-SECRET-OLD-COMMAND')
+    old
+      .prepare(
+        'INSERT INTO usage_pending_rows (source_id, table_name, row_id, session_id, call_id, first_seen_at, last_seen_at) VALUES (1, ?, ?, ?, ?, ?, ?)'
+      )
+      .run('part', 1, 'ses', 'TOP-SECRET-PENDING', 1, 1)
     old.exec('PRAGMA user_version = 2')
     old.close()
     const migrated = await db.openDatabase(oldDbPath)
@@ -222,7 +264,14 @@ describe('backup and trash safety', () => {
     expect(columns).not.toContain('workdir')
     expect((migrated.prepare('SELECT COUNT(*) AS count FROM usage_file_touches').get() as { count: number }).count).toBe(0)
     expect((migrated.prepare('SELECT COUNT(*) AS count FROM usage_cursors').get() as { count: number }).count).toBe(0)
+    expect((migrated.prepare('SELECT COUNT(*) AS count FROM usage_pending_rows').get() as { count: number }).count).toBe(0)
+    migrated.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     migrated.close()
+    for (const suffix of ['', '-wal', '-shm']) {
+      const bytes = await fs.readFile(`${oldDbPath}${suffix}`).catch(() => Buffer.alloc(0))
+      expect(bytes.includes(Buffer.from('TOP-SECRET-OLD-COMMAND', 'utf8'))).toBe(false)
+      expect(bytes.includes(Buffer.from('TOP-SECRET-PENDING', 'utf8'))).toBe(false)
+    }
   })
 
   it('removes disappeared skills from the global skill cache', async () => {

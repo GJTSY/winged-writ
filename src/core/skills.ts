@@ -22,7 +22,12 @@ import {
   readTextFile
 } from './fs-utils.js'
 import { getOpencodeConfigDir, isSubPath, safeRelativePath, toPosix } from './paths.js'
-import { isPathWithinCanonicalRoot, pathKey } from './path-identity.js'
+import {
+  isCanonicalDirectory,
+  isPathComponentChainCanonical,
+  isPathWithinCanonicalRoot,
+  pathKey
+} from './path-identity.js'
 import { scanSkills, type ScanOptions } from './scanner.js'
 import { createSkillBackup } from './skill-backup.js'
 import { findProjectRegistration, listProjects } from './projects.js'
@@ -344,12 +349,22 @@ export async function createSkill(input: CreateSkillInput): Promise<CreateSkillR
       throw new Error('项目技能目录经过符号链接或 junction，无法安全创建技能')
     }
   }
+  // 全局/兼容根同样必须逐段 canonical：~/.config/opencode/skills 为 junction 时不能写到外部。
+  if (!(await isPathComponentChainCanonical(skillDir))) {
+    throw new Error('技能目录经过符号链接或 junction，无法安全创建技能')
+  }
+  if (await pathExists(root)) {
+    const rootStat = await fs.lstat(root).catch(() => null)
+    if (!rootStat || !rootStat.isDirectory() || rootStat.isSymbolicLink() || !(await isCanonicalDirectory(root))) {
+      throw new Error('技能目录不是真实目录或经过符号链接/junction，无法安全创建技能')
+    }
+  }
   if (await pathExists(skillDir)) throw new Error(`技能已存在：${skillDir}`)
 
   const existing = await scanSkills({
     projectPath: input.projectPath,
     queryOpencode: false,
-    includeBuiltins: false
+    includeBuiltins: true
   })
   const duplicate = existing.skills.find((skill) => skill.id === id)
   if (duplicate) {

@@ -5,11 +5,23 @@ import {
   APP_DATA_DIR,
   PROJECTS_PATH,
   getGlobalSkillSources,
+  getOpencodeConfigDir,
   resolveUserPath
 } from '../core/paths.js'
+import {
+  INJECTION_PLUGIN_FILENAME,
+  INJECTION_RUNTIME_FILENAME,
+  INJECTION_STATE_FILENAME
+} from '../core/skill-injection-plugin-source.js'
 import { listProjects } from '../core/projects.js'
 import { loadAppConfig } from '../core/config.js'
 import { logError } from './logger.js'
+
+const REGISTRY_WATCH_FILES = new Set(
+  ['projects.json', 'config.json', INJECTION_STATE_FILENAME, INJECTION_RUNTIME_FILENAME].map((name) =>
+    name.toLowerCase()
+  )
+)
 
 const PROJECT_WATCH_RELATIVE = ['.writ', '.skilldeck', '.opencode', '.claude', '.agents'] as const
 const IGNORED_WATCH_SEGMENTS = new Set([
@@ -27,6 +39,7 @@ let debounceTimer: NodeJS.Timeout | undefined
 let currentOnChange: (() => void) | undefined
 let registryCallback: (() => void) | undefined
 let registryWatcher: fs.FSWatcher | undefined
+let pluginWatcher: fs.FSWatcher | undefined
 let registryDebounce: NodeJS.Timeout | undefined
 let suspended = false
 let watchedTargetCount = 0
@@ -213,22 +226,26 @@ export async function refreshWatcher(): Promise<void> {
   return activeRefresh
 }
 
+function scheduleRegistryChange(onChange: () => void): void {
+  if (registryDebounce) clearTimeout(registryDebounce)
+  registryDebounce = setTimeout(() => {
+    registryDebounce = undefined
+    onChange()
+  }, 300)
+}
+
 /**
- * 监听应用数据目录中的注册表写入（GUI/CLI/MCP/API 都会写 projects.json），
- * 让其它进程修改项目路径/列表后，运行中的 GUI 也能刷新。
+ * 监听应用数据目录中的配置/注入状态/运行时标记写入（GUI/CLI/MCP/API 都会写这些文件），
+ * 让其它进程修改项目路径、默认技能、开关、修复或重启状态后，运行中的 GUI 也能刷新。
  */
 function buildRegistryWatch(): void {
   if (!registryCallback || registryWatcher) return
   const onChange = registryCallback
   try {
     registryWatcher = fs.watch(APP_DATA_DIR, (_event, filename) => {
-      const name = filename ? String(filename) : ''
-      if (name && name.toLowerCase() !== path.basename(PROJECTS_PATH).toLowerCase()) return
-      if (registryDebounce) clearTimeout(registryDebounce)
-      registryDebounce = setTimeout(() => {
-        registryDebounce = undefined
-        onChange()
-      }, 300)
+      const name = filename ? String(filename).toLowerCase() : ''
+      if (name && !REGISTRY_WATCH_FILES.has(name)) return
+      scheduleRegistryChange(onChange)
     })
     registryWatcher.on('error', (error) => logError('项目注册表监听失败', error))
   } catch (error) {
@@ -236,10 +253,60 @@ function buildRegistryWatch(): void {
   }
 }
 
+/** 监听 OpenCode 全局注入插件文件的变化（安装/修复/外部编辑/移除）。 */
+function buildPluginWatch(): void {
+  if (!registryCallback || pluginWatcher) return
+  const onChange = registryCallback
+  const target = path.join(getOpencodeConfigDir(), 'plugins', INJECTION_PLUGIN_FILENAME)
+  const pluginDir = path.dirname(target)
+  const targetName = INJECTION_PLUGIN_FILENAME.toLowerCase()
+  try {
+    const next = fs.watch(pluginDir, (_event, filename) => {
+      const name = filename ? String(filename).toLowerCase() : ''
+      if (name && name !== targetName) return
+      scheduleRegistryChange(onChange)
+    })
+    next.on('error', (error) => logError('注入插件监听失败', error))
+    pluginWatcher = next
+  } catch {
+    // 插件目录可能尚未创建；监视其父目录，后续创建/安装时仍可触发刷新。
+    const parent = path.dirname(pluginDir)
+    try {
+      const next = fs.watch(parent, (_event, filename) => {
+        const name = filename ? String(filename).toLowerCase() : ''
+        if (name && name !== path.basename(pluginDir).toLowerCase()) return
+        if (name === path.basename(pluginDir).toLowerCase()) {
+          closePluginWatch()
+          buildPluginWatch()
+        }
+        scheduleRegistryChange(onChange)
+      })
+      next.on('error', (error) => logError('注入插件目录监听失败', error))
+      pluginWatcher = next
+    } catch (error) {
+      logError('启动注入插件监听失败', error)
+    }
+  }
+}
+
+function closePluginWatch(): void {
+  if (pluginWatcher) {
+    try {
+      pluginWatcher.close()
+    } catch {
+      // Ignore close failures.
+    }
+    pluginWatcher = undefined
+  }
+}
+
 export function startRegistryWatch(onChange: () => void): void {
   registryCallback = onChange
   stopRegistryWatch()
-  if (!suspended) buildRegistryWatch()
+  if (!suspended) {
+    buildRegistryWatch()
+    buildPluginWatch()
+  }
 }
 
 export function stopRegistryWatch(): void {
@@ -255,6 +322,7 @@ export function stopRegistryWatch(): void {
     }
     registryWatcher = undefined
   }
+  closePluginWatch()
 }
 
 /**
@@ -287,7 +355,10 @@ export async function resumeWatcher(): Promise<void> {
         await buildWatcher(onChange)
       }
     }
-    if (registryCallback && !suspended) buildRegistryWatch()
+    if (registryCallback && !suspended) {
+      buildRegistryWatch()
+      buildPluginWatch()
+    }
   })
 }
 

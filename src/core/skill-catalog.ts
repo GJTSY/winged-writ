@@ -9,12 +9,16 @@ import type {
 import { getAppDb, transaction } from './db.js'
 import { builtinSkillTitle, isKnownBuiltinSkillId } from './builtin-skills.js'
 import {
+  INJECTION_CATALOG_MCP_META_KEY,
   INJECTION_CATALOG_META_KEY,
   INJECTION_PLUGIN_ID,
   INJECTION_RUNTIME_META_KEY,
   ensureInjectionCatalogProbe,
   getPluginCacheRows,
   injectionCatalogProbePath,
+  readCatalogSourceStatuses,
+  readInjectionMetaAsync,
+  writeCatalogSourceStatuses,
   writeInjectionMeta
 } from './skill-injection.js'
 import {
@@ -72,6 +76,8 @@ function normalizePlugin(raw: OpencodePluginRaw, existing: Map<string, RegistryP
     state: raw.state?.status === 'failed' ? 'failed' : 'active',
     error: raw.state?.error,
     skillIds: previous?.skillIds ?? [],
+    available: true,
+    stale: false,
     firstSeenAt: previous?.firstSeenAt ?? timestamp,
     lastSeenAt: timestamp
   }
@@ -111,7 +117,7 @@ function classifyRegisteredSkill(
           kind: 'plugin',
           ownerId: plugin.id || plugin.key,
           ownerLabel: plugin.id || plugin.target || plugin.key,
-          confidence: 'inferred'
+          confidence: 'exact'
         }
       }
     }
@@ -134,12 +140,20 @@ function classifyRegisteredSkill(
       const knownServer = mcpServers.some(
         (candidate) => candidate.name === server || candidate.name === rawServer
       )
+      if (knownServer) {
+        return {
+          kind: 'mcp',
+          ownerId: `mcp:${server}`,
+          ownerLabel: `MCP 服务器 ${server}`,
+          confidence: 'exact',
+          server
+        }
+      }
+      // 未出现在 MCP 服务器列表中的带冒号 ID 不再一律归为 MCP（可能是插件命名空间）。
       return {
-        kind: 'mcp',
-        ownerId: `mcp:${server}`,
-        ownerLabel: `MCP 服务器 ${server}`,
-        confidence: knownServer ? 'inferred' : 'inferred',
-        server
+        kind: 'plugin',
+        ownerLabel: 'OpenCode 插件/运行时',
+        confidence: 'inferred'
       }
     }
     if (isKnownBuiltinSkillId(item.id)) {
@@ -163,6 +177,10 @@ function classifyRegisteredSkill(
   }
 }
 
+function registrySkillKey(kind: SkillSourceKind, ownerId: string | undefined, id: string, pathValue: string): string {
+  return `${kind}::${ownerId || 'runtime'}::${id}::${slug(pathValue || id)}`
+}
+
 function registeredToSkillSummary(
   item: RegisteredSkill,
   classification: ClassifiedSkill
@@ -184,7 +202,7 @@ function registeredToSkillSummary(
         : classification.ownerLabel
   const timestamp = new Date().toISOString()
   return {
-    key: `${kind}::${ownerKey}::${item.id}::${slug(item.path || item.id)}`,
+    key: registrySkillKey(kind, classification.ownerId, item.id, item.path || ''),
     id: item.id,
     name: kind === 'builtin' ? builtinSkillTitle(item.id, item.name) : item.name || item.id,
     description: item.description || '',
@@ -212,11 +230,63 @@ function registeredToSkillSummary(
   }
 }
 
+export interface RegistryCatalogRefreshErrors {
+  skill?: string
+  plugin?: string
+  mcp?: string
+}
+
 export interface RegistryCatalogRefresh {
   skills: SkillSummary[]
   plugins: RegistryPluginSummary[]
   registered: RegisteredSkill[]
   mcpServers: OpencodeMcpServerRaw[]
+  errors: RegistryCatalogRefreshErrors
+}
+
+function errorMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function readCachedMcpServers(): Promise<OpencodeMcpServerRaw[]> {
+  const raw = await readInjectionMetaAsync(INJECTION_CATALOG_MCP_META_KEY)
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { servers?: unknown }).servers)
+        ? (parsed as { servers: unknown[] }).servers
+        : []
+    return list
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .filter((item) => typeof item.name === 'string')
+      .map((item) => ({
+        name: String(item.name),
+        status: typeof item.status === 'string' ? item.status : 'unknown',
+        title: typeof item.title === 'string' ? item.title : undefined,
+        error: typeof item.error === 'string' ? item.error : undefined,
+        available: false,
+        stale: true
+      }))
+  } catch {
+    return []
+  }
+}
+
+async function writeCachedMcpServers(servers: OpencodeMcpServerRaw[]): Promise<void> {
+  await writeInjectionMeta(
+    INJECTION_CATALOG_MCP_META_KEY,
+    JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      servers: servers.map((server) => ({
+        name: server.name,
+        status: server.status,
+        ...(server.title ? { title: server.title } : {}),
+        ...(server.error ? { error: server.error } : {})
+      }))
+    })
+  )
 }
 
 export function summarizeRegisteredSkills(
@@ -256,143 +326,201 @@ export async function refreshRegistryCatalog(options: {
   // filtering and provides the complete registry for 羽书's unified catalog.
   const location = await ensureInjectionCatalogProbe()
   const locationKey = GLOBAL_CATALOG_LOCATION_KEY
+  const checkedAtMs = Date.now()
+  const checkedAt = new Date(checkedAtMs).toISOString()
   const existingPlugins = new Map((await getPluginCacheRows(locationKey)).map((plugin) => [plugin.key, plugin]))
-  const catalogRegistered = await listRegisteredSkills(location)
-  const pluginsResult = await listOpencodePlugins(location)
-    .then((items) => ({ ok: true as const, items }))
-    .catch(() => ({ ok: false as const, items: [] as OpencodePluginRaw[] }))
-  const mcpResult = await listOpencodeMcpServers(location)
-    .then((items) => ({ ok: true as const, items }))
-    .catch(() => ({ ok: false as const, items: [] as OpencodeMcpServerRaw[] }))
-  const plugins = pluginsResult.items.map((item) => normalizePlugin(item, existingPlugins))
+  const [skillOutcome, pluginOutcome, mcpOutcome] = await Promise.allSettled([
+    listRegisteredSkills(location),
+    listOpencodePlugins(location),
+    listOpencodeMcpServers(location)
+  ])
+  const errors: RegistryCatalogRefreshErrors = {}
+  const skillOk = skillOutcome.status === 'fulfilled'
+  const pluginOk = pluginOutcome.status === 'fulfilled'
+  const mcpOk = mcpOutcome.status === 'fulfilled'
+  if (!skillOk) errors.skill = `技能目录读取失败：${errorMessageOf(skillOutcome.reason)}`
+  if (!pluginOk) errors.plugin = `插件列表读取失败：${errorMessageOf(pluginOutcome.reason)}`
+  if (!mcpOk) errors.mcp = `MCP 服务器列表读取失败：${errorMessageOf(mcpOutcome.reason)}`
 
-  const skills = summarizeRegisteredSkills(
-    catalogRegistered,
-    plugins,
-    mcpResult.items,
-    options.fileSkills
-  )
-
+  let catalogRegistered: RegisteredSkill[] = skillOk ? (skillOutcome.value as RegisteredSkill[]) : []
+  let plugins: RegistryPluginSummary[] = pluginOk
+    ? (pluginOutcome.value as OpencodePluginRaw[]).map((item) => normalizePlugin(item, existingPlugins))
+    : await readRegistryPluginCatalog(locationKey, { forceStale: true })
   for (const plugin of plugins) {
-    plugin.skillIds = [
-      ...new Set(
-        skills
-          .filter((skill) => skill.sourceKind === 'plugin' && skill.ownerId === (plugin.id || plugin.key))
-          .map((skill) => skill.id)
-      )
-    ]
+    if (typeof plugin.available !== 'boolean') plugin.available = pluginOk
+    if (typeof plugin.stale !== 'boolean') plugin.stale = !pluginOk
+  }
+  const mcpServers: OpencodeMcpServerRaw[] = mcpOk
+    ? (mcpOutcome.value as OpencodeMcpServerRaw[]).map((item) => ({ ...item, available: true, stale: false }))
+    : await readCachedMcpServers()
+
+  let skills: SkillSummary[]
+  if (skillOk) {
+    skills = summarizeRegisteredSkills(catalogRegistered, plugins, mcpServers, options.fileSkills)
+    if (pluginOk) {
+      for (const plugin of plugins) {
+        plugin.skillIds = [
+          ...new Set(
+            skills
+              .filter((skill) => skill.sourceKind === 'plugin' && skill.ownerId === (plugin.id || plugin.key))
+              .map((skill) => skill.id)
+          )
+        ]
+      }
+    }
+  } else {
+    skills = (await readRegistrySkillCatalog(locationKey, { forceStale: true })).map((skill) => ({
+      ...skill,
+      available: false,
+      stale: true
+    }))
+  }
+
+  const viewPath = options.viewPath ?? options.projectPath
+  let registered: RegisteredSkill[] = catalogRegistered
+  let viewFailed = false
+  if (viewPath) {
+    if (skillOk) {
+      try {
+        registered = await listRegisteredSkills(path.resolve(viewPath))
+      } catch (error) {
+        viewFailed = true
+        registered = []
+        errors.skill = errors.skill ?? `项目技能目录读取失败：${errorMessageOf(error)}`
+      }
+    } else {
+      registered = []
+    }
   }
 
   try {
     const db = await getAppDb()
-    const now = Date.now()
     transaction(db, () => {
-      const upsert = db.prepare(
-        `INSERT INTO registry_skill_cache
-           (location_key, skill_id, name, description, path, source_kind, scope, owner_id, owner_label,
-            provenance_confidence, autoinvoke, registered, fingerprint, available, first_seen_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)
-         ON CONFLICT(location_key, skill_id) DO UPDATE SET
-           name = excluded.name,
-           description = excluded.description,
-           path = excluded.path,
-           source_kind = excluded.source_kind,
-           scope = excluded.scope,
-           owner_id = excluded.owner_id,
-           owner_label = excluded.owner_label,
-           provenance_confidence = excluded.provenance_confidence,
-           autoinvoke = excluded.autoinvoke,
-           fingerprint = excluded.fingerprint,
-           available = 1,
-           last_seen_at = excluded.last_seen_at`
-      )
-      const ids: string[] = []
-      for (const skill of skills) {
-        ids.push(skill.id)
-        const fingerprint = createHash('sha1')
-          .update(JSON.stringify([skill.id, skill.name, skill.description, skill.skillFilePath, skill.ownerId]))
-          .digest('hex')
-        upsert.run(
-          locationKey,
-          skill.id,
-          skill.name,
-          skill.description,
-          skill.skillFilePath,
-          skill.sourceKind ?? 'plugin',
-          skill.scope,
-          skill.ownerId ?? null,
-          skill.ownerLabel ?? null,
-          skill.provenanceConfidence ?? 'inferred',
-          skill.autoinvoke ? 1 : 0,
-          fingerprint,
-          now,
-          now
+      if (skillOk) {
+        const upsert = db.prepare(
+          `INSERT INTO registry_skill_cache
+             (location_key, skill_id, name, description, path, source_kind, scope, owner_id, owner_label,
+              provenance_confidence, autoinvoke, registered, fingerprint, available, first_seen_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)
+           ON CONFLICT(location_key, skill_id) DO UPDATE SET
+             name = excluded.name,
+             description = excluded.description,
+             path = excluded.path,
+             source_kind = excluded.source_kind,
+             scope = excluded.scope,
+             owner_id = excluded.owner_id,
+             owner_label = excluded.owner_label,
+             provenance_confidence = excluded.provenance_confidence,
+             autoinvoke = excluded.autoinvoke,
+             fingerprint = excluded.fingerprint,
+             available = 1,
+             last_seen_at = excluded.last_seen_at`
         )
-      }
-      if (ids.length) {
-        const placeholders = ids.map(() => '?').join(', ')
-        db.prepare(
-          `UPDATE registry_skill_cache SET available = 0, autoinvoke = 0
-           WHERE location_key = ? AND skill_id NOT IN (${placeholders})`
-        ).run(locationKey, ...ids)
-      } else {
-        db.prepare('UPDATE registry_skill_cache SET available = 0, autoinvoke = 0 WHERE location_key = ?').run(locationKey)
+        const ids: string[] = []
+        for (const skill of skills) {
+          ids.push(skill.id)
+          const fingerprint = createHash('sha1')
+            .update(JSON.stringify([skill.id, skill.name, skill.description, skill.skillFilePath, skill.ownerId]))
+            .digest('hex')
+          upsert.run(
+            locationKey,
+            skill.id,
+            skill.name,
+            skill.description,
+            skill.skillFilePath,
+            skill.sourceKind ?? 'plugin',
+            skill.scope,
+            skill.ownerId ?? null,
+            skill.ownerLabel ?? null,
+            skill.provenanceConfidence ?? 'inferred',
+            skill.autoinvoke ? 1 : 0,
+            fingerprint,
+            checkedAtMs,
+            checkedAtMs
+          )
+        }
+        if (ids.length) {
+          const placeholders = ids.map(() => '?').join(', ')
+          db.prepare(
+            `UPDATE registry_skill_cache SET available = 0, autoinvoke = 0
+             WHERE location_key = ? AND skill_id NOT IN (${placeholders})`
+          ).run(locationKey, ...ids)
+        } else {
+          db.prepare('UPDATE registry_skill_cache SET available = 0, autoinvoke = 0 WHERE location_key = ?').run(
+            locationKey
+          )
+        }
       }
 
-      const pluginUpsert = db.prepare(
-        `INSERT INTO registry_plugin_cache
-           (location_key, plugin_key, plugin_id, source_type, target, version, local_path, features_json,
-            state, error, fingerprint, first_seen_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(location_key, plugin_key) DO UPDATE SET
-           plugin_id = excluded.plugin_id,
-           source_type = excluded.source_type,
-           target = excluded.target,
-           version = excluded.version,
-           local_path = excluded.local_path,
-           features_json = excluded.features_json,
-           state = excluded.state,
-           error = excluded.error,
-           fingerprint = excluded.fingerprint,
-           last_seen_at = excluded.last_seen_at`
-      )
-      const pluginKeys: string[] = []
-      for (const plugin of plugins) {
-        pluginKeys.push(plugin.key)
-        const firstSeen = plugin.firstSeenAt ? Date.parse(plugin.firstSeenAt) : now
-        const fingerprint = createHash('sha1')
-          .update(JSON.stringify([plugin.key, plugin.version, plugin.state, plugin.error, plugin.localPath]))
-          .digest('hex')
-        pluginUpsert.run(
-          locationKey,
-          plugin.key,
-          plugin.id ?? null,
-          plugin.sourceType,
-          plugin.target ?? null,
-          plugin.version ?? null,
-          plugin.localPath ?? null,
-          JSON.stringify(
-            Object.fromEntries(plugin.features.map((feature) => [feature, true]))
-          ),
-          plugin.state,
-          plugin.error ?? null,
-          fingerprint,
-          Number.isFinite(firstSeen) ? firstSeen : now,
-          now
+      if (pluginOk) {
+        const pluginUpsert = db.prepare(
+          `INSERT INTO registry_plugin_cache
+             (location_key, plugin_key, plugin_id, source_type, target, version, local_path, features_json,
+              state, error, fingerprint, first_seen_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(location_key, plugin_key) DO UPDATE SET
+             plugin_id = excluded.plugin_id,
+             source_type = excluded.source_type,
+             target = excluded.target,
+             version = excluded.version,
+             local_path = excluded.local_path,
+             features_json = excluded.features_json,
+             state = excluded.state,
+             error = excluded.error,
+             fingerprint = excluded.fingerprint,
+             last_seen_at = excluded.last_seen_at`
         )
-      }
-      if (pluginKeys.length) {
-        const placeholders = pluginKeys.map(() => '?').join(', ')
-        db.prepare(
-          `DELETE FROM registry_plugin_cache WHERE location_key = ? AND plugin_key NOT IN (${placeholders})`
-        ).run(locationKey, ...pluginKeys)
-      } else {
-        db.prepare('DELETE FROM registry_plugin_cache WHERE location_key = ?').run(locationKey)
+        const pluginKeys: string[] = []
+        for (const plugin of plugins) {
+          pluginKeys.push(plugin.key)
+          const firstSeen = plugin.firstSeenAt ? Date.parse(plugin.firstSeenAt) : checkedAtMs
+          const fingerprint = createHash('sha1')
+            .update(JSON.stringify([plugin.key, plugin.version, plugin.state, plugin.error, plugin.localPath]))
+            .digest('hex')
+          pluginUpsert.run(
+            locationKey,
+            plugin.key,
+            plugin.id ?? null,
+            plugin.sourceType,
+            plugin.target ?? null,
+            plugin.version ?? null,
+            plugin.localPath ?? null,
+            JSON.stringify(Object.fromEntries(plugin.features.map((feature) => [feature, true]))),
+            plugin.state,
+            plugin.error ?? null,
+            fingerprint,
+            Number.isFinite(firstSeen) ? firstSeen : checkedAtMs,
+            checkedAtMs
+          )
+        }
+        if (pluginKeys.length) {
+          const placeholders = pluginKeys.map(() => '?').join(', ')
+          db.prepare(
+            `DELETE FROM registry_plugin_cache WHERE location_key = ? AND plugin_key NOT IN (${placeholders})`
+          ).run(locationKey, ...pluginKeys)
+        } else {
+          db.prepare('DELETE FROM registry_plugin_cache WHERE location_key = ?').run(locationKey)
+        }
       }
     })
-    await writeInjectionMeta(INJECTION_CATALOG_META_KEY, new Date().toISOString())
-    if (pluginsResult.ok) {
-      const ours = pluginsResult.items.find(
+  } catch {
+    // Catalog cache is best effort; the live snapshot still returns.
+  }
+
+  try {
+    if (mcpOk) await writeCachedMcpServers(mcpServers)
+    await writeInjectionMeta(INJECTION_CATALOG_META_KEY, checkedAt)
+    const sourceStatuses = await readCatalogSourceStatuses()
+    const nextStatuses = { ...sourceStatuses }
+    const makeStatus = (ok: boolean, error?: string) =>
+      ok ? { ok: true, checkedAt } : { ok: false, ...(error ? { error } : {}), checkedAt }
+    nextStatuses.skill = makeStatus(skillOk && !viewFailed, errors.skill)
+    nextStatuses.plugin = makeStatus(pluginOk, errors.plugin)
+    nextStatuses.mcp = makeStatus(mcpOk, errors.mcp)
+    await writeCatalogSourceStatuses(nextStatuses)
+    if (pluginOk) {
+      const rawPlugins = pluginOutcome.value as OpencodePluginRaw[]
+      const ours = rawPlugins.find(
         (item) =>
           item.id === INJECTION_PLUGIN_ID ||
           (item.source?.type === 'local' &&
@@ -400,32 +528,26 @@ export async function refreshRegistryCatalog(options: {
             toPosix(item.source.path).toLowerCase().endsWith('/winged-writ-injection.js'))
       )
       const runtime = !ours
-        ? { status: 'missing' as const, checkedAt: new Date().toISOString() }
+        ? { status: 'missing' as const, checkedAt }
         : ours.state?.status === 'failed'
-          ? {
-              status: 'failed' as const,
-              error: ours.state?.error,
-              checkedAt: new Date().toISOString()
-            }
-          : { status: 'active' as const, checkedAt: new Date().toISOString() }
+          ? { status: 'failed' as const, error: ours.state?.error, checkedAt }
+          : { status: 'active' as const, checkedAt }
       await writeInjectionMeta(INJECTION_RUNTIME_META_KEY, JSON.stringify(runtime))
     }
   } catch {
-    // Catalog cache is best effort; the live snapshot still returns.
+    // Source status metadata is best effort; live results still return.
   }
 
-  const viewPath = options.viewPath ?? options.projectPath
-  const registered = viewPath
-    ? await listRegisteredSkills(path.resolve(viewPath))
-    : catalogRegistered
-  return { skills, plugins, registered, mcpServers: mcpResult.items }
+  return { skills, plugins, registered, mcpServers, errors }
 }
 
 export async function readRegistrySkillCatalog(
   locationKey: string,
-  options: { includeUnavailable?: boolean } = {}
+  options: { includeUnavailable?: boolean; forceStale?: boolean } = {}
 ): Promise<SkillSummary[]> {
   try {
+    const sourceStatus = options.forceStale ? undefined : await readCatalogSourceStatuses()
+    const forceStale = options.forceStale === true || sourceStatus?.skill?.ok === false
     const db = await getAppDb()
     const rows = db
       .prepare(
@@ -440,7 +562,7 @@ export async function readRegistrySkillCatalog(
       const id = String(row.skill_id)
       const ownerId = typeof row.owner_id === 'string' ? row.owner_id : undefined
       const ownerLabel = typeof row.owner_label === 'string' ? row.owner_label : undefined
-      const available = Number(row.available) === 1
+      const available = !forceStale && Number(row.available) === 1
       const scope = kind === 'builtin' ? 'builtin' : kind === 'mcp' ? 'mcp' : 'plugin'
       const sourceId =
         kind === 'builtin'
@@ -449,7 +571,7 @@ export async function readRegistrySkillCatalog(
             ? ownerId ?? 'mcp:unknown'
             : `plugin:${ownerId ?? 'runtime'}`
       result.push({
-        key: `${kind}::${ownerId ?? 'runtime'}::${id}::${String(row.fingerprint ?? '').slice(0, 10)}`,
+        key: registrySkillKey(kind, ownerId, id, String(row.path ?? '')),
         id,
         name: String(row.name),
         description: String(row.description ?? ''),
@@ -487,8 +609,11 @@ export async function readRegistrySkillCatalog(
   }
 }
 
-export async function readRegistryPluginCatalog(locationKey: string): Promise<RegistryPluginSummary[]> {
-  const plugins = await getPluginCacheRows(locationKey)
+export async function readRegistryPluginCatalog(
+  locationKey: string,
+  options: { forceStale?: boolean } = {}
+): Promise<RegistryPluginSummary[]> {
+  const plugins = await getPluginCacheRows(locationKey, options)
   try {
     const db = await getAppDb()
     for (const plugin of plugins) {

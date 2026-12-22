@@ -185,7 +185,7 @@ const api: WritApi = {
     status: () => invoke<InjectionStatus>(IPC.injectionStatus),
     repair: () => invoke<InjectionStatus>(IPC.injectionRepair),
     restartOpencode: () => invoke<InjectionStatus>(IPC.injectionRestartOpencode, true),
-    removePlugin: () => invoke<InjectionStatus>(IPC.injectionRemovePlugin),
+    removePlugin: (confirm: boolean) => invoke<InjectionStatus>(IPC.injectionRemovePlugin, confirm),
     setDefaults: (ids: string[]) => invoke<AppConfig>(IPC.injectionSetDefaults, ids),
     setEnabled: (enabled: boolean) => invoke<AppConfig>(IPC.injectionSetEnabled, enabled)
   },

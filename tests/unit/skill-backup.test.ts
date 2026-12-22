@@ -116,4 +116,31 @@ describe('skill backup', () => {
       })
     ).rejects.toThrow(/confirm/i)
   })
+
+  it('rejects restore when the skills root is a junction', async () => {
+    const created = await backupModule.createSkillBackup({ scope: 'global', includeCompat: false })
+    const skillsRoot = path.join(configDir, 'opencode', 'skills')
+    const realSkills = path.join(root, 'skills-real-before-junction')
+    const external = path.join(root, 'external-junction-target')
+    fs.mkdirSync(external, { recursive: true })
+    fs.renameSync(skillsRoot, realSkills)
+    fs.symlinkSync(external, skillsRoot, 'junction')
+    try {
+      await expect(
+        backupModule.restoreSkillBackup({
+          backupId: created.id,
+          target: 'global',
+          conflict: 'overwrite',
+          confirm: true
+        })
+      ).rejects.toThrow(/符号链接|junction|真实/)
+    } finally {
+      try {
+        fs.unlinkSync(skillsRoot)
+      } catch {
+        fs.rmSync(skillsRoot, { recursive: true, force: true })
+      }
+      fs.renameSync(realSkills, skillsRoot)
+    }
+  })
 })

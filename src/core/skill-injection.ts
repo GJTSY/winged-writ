@@ -14,6 +14,8 @@ import {
   pathExists
 } from './fs-utils.js'
 import { getAppDb } from './db.js'
+import { getOpencodeServiceProcessInfo, type OpencodeServiceProcessInfo } from './opencode.js'
+import { withInjectionStateLock } from './project-lock.js'
 import {
   INJECTION_CATALOG_PROBE_DIRNAME,
   INJECTION_PLUGIN_FILENAME,
@@ -39,6 +41,9 @@ export const INJECTION_PLUGIN_BACKUP_CATEGORY = 'opencode-plugin'
 export const INJECTION_CATALOG_META_KEY = 'injection.catalogUpdatedAt'
 export const INJECTION_RUNTIME_META_KEY = 'injection.runtimePlugin'
 export const INJECTION_RESTART_META_KEY = 'injection.restartRequired'
+export const INJECTION_MIGRATION_ERRORS_META_KEY = 'injection.migrationErrors'
+export const INJECTION_CATALOG_SOURCES_META_KEY = 'injection.catalogSources'
+export const INJECTION_CATALOG_MCP_META_KEY = 'injection.catalogMcpServers'
 
 export interface InjectionProjectState {
   id: string
@@ -124,13 +129,26 @@ function normalizeSkillIds(ids: unknown): string[] {
   return [...new Set(ids.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean))]
 }
 
-export async function buildInjectionState(): Promise<Omit<InjectionStateFile, 'updatedAt'>> {
+export async function buildInjectionState(
+  previousProjects: InjectionProjectState[] = []
+): Promise<Omit<InjectionStateFile, 'updatedAt'>> {
   const [config, projects] = await Promise.all([loadAppConfig(), listProjects()])
+  const previousById = new Map(previousProjects.map((project) => [project.id, project]))
   const stateProjects: InjectionProjectState[] = []
   for (const project of projects) {
+    const resolvedPath = path.resolve(project.path)
+    if (project.pathState && project.pathState !== 'ok') {
+      // manifest 临时损坏/缺失或路径离线时不能回退成空 activeSkillIds 并写入状态，
+      // 否则插件会隐藏该项目全部技能；沿用上次状态，没有记录则跳过（回退默认集合）。
+      const previous = previousById.get(project.id)
+      if (previous && path.resolve(previous.path).toLowerCase() === resolvedPath.toLowerCase()) {
+        stateProjects.push(previous)
+      }
+      continue
+    }
     stateProjects.push({
       id: project.id,
-      path: path.resolve(project.path),
+      path: resolvedPath,
       canonicalPath: await canonicalProjectPath(project.path),
       injectionEnabled: project.syncEnabled !== false,
       activeSkillIds: normalizeSkillIds(project.activeSkillIds)
@@ -155,28 +173,29 @@ export function syncInjectionState(options: { force?: boolean } = {}): Promise<{
   changed: boolean
   state: InjectionStateFile
 }> {
-  const run = async () => {
-    const next = await buildInjectionState()
-    const target = injectionStatePath()
-    let existing: InjectionStateFile | null = null
-    try {
-      const text = await fs.readFile(target, 'utf8')
-      existing = parseInjectionStateFile(JSON.parse(text))
-    } catch {
-      existing = null
-    }
-    if (existing && existing.revision === next.revision && !options.force) {
-      return { path: target, revision: existing.revision, changed: false, state: existing }
-    }
-    const file: InjectionStateFile = {
-      ...next,
-      updatedAt: new Date().toISOString()
-    }
-    await ensureDir(path.dirname(target))
-    await ensureDir(injectionCatalogProbePath())
-    await atomicWriteText(target, `${JSON.stringify(file, null, 2)}\n`)
-    return { path: target, revision: file.revision, changed: true, state: file }
-  }
+  const run = () =>
+    withInjectionStateLock(async () => {
+      const target = injectionStatePath()
+      let existing: InjectionStateFile | null = null
+      try {
+        const text = await fs.readFile(target, 'utf8')
+        existing = parseInjectionStateFile(JSON.parse(text))
+      } catch {
+        existing = null
+      }
+      const next = await buildInjectionState(existing?.projects ?? [])
+      if (existing && existing.revision === next.revision && !options.force) {
+        return { path: target, revision: existing.revision, changed: false, state: existing }
+      }
+      const file: InjectionStateFile = {
+        ...next,
+        updatedAt: new Date().toISOString()
+      }
+      await ensureDir(path.dirname(target))
+      await ensureDir(injectionCatalogProbePath())
+      await atomicWriteText(target, `${JSON.stringify(file, null, 2)}\n`)
+      return { path: target, revision: file.revision, changed: true, state: file }
+    })
   const next = stateSyncQueue.then(run, run)
   stateSyncQueue = next.catch(() => undefined)
   return next
@@ -227,6 +246,59 @@ export async function removeInjectionPlugin(): Promise<{ path: string; removed: 
   return { path: target, removed: true, trashPath }
 }
 
+export interface CatalogSourceStatus {
+  ok: boolean
+  error?: string
+  checkedAt: string
+}
+
+export interface CatalogSourceStatuses {
+  skill?: CatalogSourceStatus
+  plugin?: CatalogSourceStatus
+  mcp?: CatalogSourceStatus
+}
+
+export interface CatalogSourceStatusResult {
+  value: CatalogSourceStatuses
+  error?: string
+}
+
+function parseCatalogSourceStatuses(raw: string | undefined): CatalogSourceStatusResult {
+  if (!raw) return { value: {} }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { value: {}, error: '目录来源状态格式无效' }
+    const value: CatalogSourceStatuses = {}
+    for (const key of ['skill', 'plugin', 'mcp'] as const) {
+      const item = (parsed as Record<string, unknown>)[key]
+      if (!item || typeof item !== 'object') continue
+      const entry = item as Record<string, unknown>
+      if (typeof entry.ok !== 'boolean' || typeof entry.checkedAt !== 'string') continue
+      value[key] = {
+        ok: entry.ok,
+        ...(typeof entry.error === 'string' && entry.error ? { error: entry.error } : {}),
+        checkedAt: entry.checkedAt
+      }
+    }
+    return { value }
+  } catch {
+    return { value: {}, error: '目录来源状态无法解析' }
+  }
+}
+
+export async function readCatalogSourceStatuses(): Promise<CatalogSourceStatuses> {
+  const raw = await readInjectionMetaAsync(INJECTION_CATALOG_SOURCES_META_KEY)
+  return parseCatalogSourceStatuses(raw).value
+}
+
+export async function writeCatalogSourceStatuses(statuses: CatalogSourceStatuses): Promise<void> {
+  await writeInjectionMeta(INJECTION_CATALOG_SOURCES_META_KEY, JSON.stringify(statuses))
+}
+
+export async function writeInjectionMigrationErrors(errors: string[]): Promise<void> {
+  await writeInjectionMeta(INJECTION_MIGRATION_ERRORS_META_KEY, errors.length ? JSON.stringify(errors) : null)
+}
+
 export async function writeInjectionMeta(key: string, value: string | null): Promise<void> {
   try {
     const db = await getAppDb()
@@ -254,7 +326,16 @@ export async function readInjectionMetaAsync(key: string): Promise<string | unde
 }
 
 export async function getInjectionStatus(): Promise<InjectionStatus> {
-  const [config, pluginText, stateRaw, catalogUpdatedAt, runtimeRaw, restartRaw, runtimeMarkerRaw] = await Promise.all([
+  const [
+    config,
+    pluginText,
+    stateRaw,
+    catalogUpdatedAt,
+    runtimeRaw,
+    migrationErrorsRaw,
+    catalogSourcesRaw,
+    runtimeMarkerRaw
+  ] = await Promise.all([
     loadAppConfig().catch(() => null),
     readPluginFile(),
     fs
@@ -270,9 +351,31 @@ export async function getInjectionStatus(): Promise<InjectionStatus> {
       .catch(() => null),
     readInjectionMetaAsync(INJECTION_CATALOG_META_KEY),
     readInjectionMetaAsync(INJECTION_RUNTIME_META_KEY),
-    readInjectionMetaAsync(INJECTION_RESTART_META_KEY),
+    readInjectionMetaAsync(INJECTION_MIGRATION_ERRORS_META_KEY),
+    readInjectionMetaAsync(INJECTION_CATALOG_SOURCES_META_KEY),
     fs.readFile(injectionRuntimePath(), 'utf8').catch(() => null)
   ])
+  let migrationErrors: string[] | undefined
+  if (migrationErrorsRaw) {
+    try {
+      const parsed = JSON.parse(migrationErrorsRaw) as unknown
+      if (Array.isArray(parsed)) {
+        const values = parsed.filter((item): item is string => typeof item === 'string')
+        if (values.length) migrationErrors = values
+      }
+    } catch {
+      migrationErrors = undefined
+    }
+  }
+  const parsedCatalogSources = parseCatalogSourceStatuses(catalogSourcesRaw)
+  const catalogSources = { ...parsedCatalogSources.value }
+  if (parsedCatalogSources.error) {
+    catalogSources.skill = {
+      ok: false,
+      error: parsedCatalogSources.error,
+      checkedAt: new Date().toISOString()
+    }
+  }
   let runtimePlugin: InjectionStatus['runtimePlugin']
   if (runtimeRaw) {
     try {
@@ -283,12 +386,20 @@ export async function getInjectionStatus(): Promise<InjectionStatus> {
   }
   let loadedPluginVersion: string | undefined
   let loadedProcessStartedAt: number | undefined
+  let loadedPid: number | undefined
   if (runtimeMarkerRaw) {
     try {
-      const marker = JSON.parse(runtimeMarkerRaw) as { pluginVersion?: unknown; processStartedAt?: unknown }
+      const marker = JSON.parse(runtimeMarkerRaw) as {
+        pluginVersion?: unknown
+        processStartedAt?: unknown
+        pid?: unknown
+      }
       if (typeof marker.pluginVersion === 'string') loadedPluginVersion = marker.pluginVersion
       if (typeof marker.processStartedAt === 'number' && Number.isFinite(marker.processStartedAt)) {
         loadedProcessStartedAt = marker.processStartedAt
+      }
+      if (typeof marker.pid === 'number' && Number.isInteger(marker.pid) && marker.pid > 0) {
+        loadedPid = marker.pid
       }
     } catch {
       loadedPluginVersion = undefined
@@ -299,20 +410,56 @@ export async function getInjectionStatus(): Promise<InjectionStatus> {
   const pluginMtimeMs = pluginInstalled
     ? (await fs.stat(injectionPluginPath()).catch(() => null))?.mtimeMs ?? 0
     : 0
-  // A plugin loaded by OpenCode's file watcher into an already-running service
-  // has processStartedAt earlier than the updated plugin file; it still needs
-  // a service restart to get a clean transform registration order.
-  const loadedFresh =
-    loadedPluginVersion === INJECTION_PLUGIN_VERSION &&
-    typeof loadedProcessStartedAt === 'number' &&
-    pluginMtimeMs > 0 &&
-    loadedProcessStartedAt >= pluginMtimeMs - 2000
   const stateValid = stateRaw !== null
   const errors: string[] = []
   if (!pluginInstalled) errors.push('注入插件尚未安装')
   else if (!pluginCurrent) errors.push('注入插件版本与当前羽书不一致，请修复')
   if (!stateValid) errors.push('注入状态文件缺失或无效，OpenCode 将回退为不过滤')
   const enabled = config?.injection.enabled === true
+
+  let restartRequired = false
+  let restartReason: string | undefined
+  if (enabled && pluginInstalled && pluginCurrent) {
+    let service: OpencodeServiceProcessInfo
+    try {
+      service = await injectionServiceProcessResolver()
+    } catch {
+      service = { kind: 'unknown' }
+    }
+    if (service.kind === 'running') {
+      const reasons: string[] = []
+      if (loadedPluginVersion === undefined || loadedProcessStartedAt === undefined || loadedPid === undefined) {
+        reasons.push('运行时标记缺失或损坏，无法确认共享服务已加载当前注入插件')
+      } else {
+        if (loadedPluginVersion !== INJECTION_PLUGIN_VERSION) {
+          reasons.push(`共享服务加载的插件版本为 ${loadedPluginVersion}，当前版本为 ${INJECTION_PLUGIN_VERSION}`)
+        }
+        if (loadedPid !== service.pid) {
+          reasons.push(`仅检测到其他 OpenCode 进程（PID ${loadedPid}）加载新插件，活跃共享服务 PID 为 ${service.pid}`)
+        }
+        if (
+          typeof service.startedAt === 'number' &&
+          Number.isFinite(service.startedAt) &&
+          Math.abs(loadedProcessStartedAt - service.startedAt) > 5000
+        ) {
+          reasons.push('运行时标记的进程启动时间与活跃共享服务不一致')
+        }
+        // A plugin loaded by OpenCode's file watcher into an already-running service
+        // has processStartedAt earlier than the updated plugin file; it still needs
+        // a service restart to get a clean transform registration order.
+        if (pluginMtimeMs > 0 && loadedProcessStartedAt < pluginMtimeMs - 2000) {
+          reasons.push('注入插件文件已更新，共享服务尚未重启加载新版本')
+        }
+      }
+      if (reasons.length > 0) {
+        restartRequired = true
+        restartReason = reasons.join('；')
+      }
+    } else if (service.kind === 'unknown') {
+      restartRequired = true
+      restartReason = '无法确认当前活跃的 OpenCode 共享服务进程（PID/启动时间），保守要求重启后再确认插件生效'
+    }
+  }
   return {
     enabled,
     pluginInstalled,
@@ -326,10 +473,22 @@ export async function getInjectionStatus(): Promise<InjectionStatus> {
     defaultSkillIds: config?.injection.defaultSkillIds ?? [],
     catalogUpdatedAt,
     runtimePlugin,
-    restartRequired:
-      enabled && pluginInstalled && pluginCurrent && restartRaw !== undefined && !loadedFresh,
+    restartRequired,
+    restartReason,
+    migrationErrors,
+    catalogSources: Object.keys(catalogSources).length ? catalogSources : undefined,
     error: errors.length ? errors.join('；') : undefined
   }
+}
+
+type InjectionServiceProcessResolver = () => Promise<OpencodeServiceProcessInfo>
+let injectionServiceProcessResolver: InjectionServiceProcessResolver = () =>
+  getOpencodeServiceProcessInfo()
+
+export function setInjectionServiceProcessResolverForTests(
+  resolver: InjectionServiceProcessResolver | null
+): void {
+  injectionServiceProcessResolver = resolver ?? (() => getOpencodeServiceProcessInfo())
 }
 
 export function resolveInjectionProjectForPaths(
@@ -374,7 +533,10 @@ export async function getEffectiveInjectionAllowedIds(project: Project | null): 
   return project?.syncEnabled ? project.activeSkillIds : state?.defaultSkillIds ?? config.injection.defaultSkillIds
 }
 
-export async function getPluginCacheRows(locationKey: string): Promise<RegistryPluginSummary[]> {
+export async function getPluginCacheRows(
+  locationKey: string,
+  options: { forceStale?: boolean } = {}
+): Promise<RegistryPluginSummary[]> {
   try {
     const db = await getAppDb()
     const rows = db
@@ -384,6 +546,8 @@ export async function getPluginCacheRows(locationKey: string): Promise<RegistryP
          FROM registry_plugin_cache WHERE location_key = ? ORDER BY plugin_key`
       )
       .all(locationKey) as Array<Record<string, unknown>>
+    const sources = options.forceStale ? null : await readCatalogSourceStatuses()
+    const stale = Boolean(options.forceStale || sources?.plugin?.ok === false)
     return rows.map((row) => ({
       key: String(row.plugin_key),
       id: typeof row.plugin_id === 'string' ? row.plugin_id : undefined,
@@ -403,6 +567,8 @@ export async function getPluginCacheRows(locationKey: string): Promise<RegistryP
       state: String(row.state) === 'failed' ? 'failed' : 'active',
       error: typeof row.error === 'string' ? row.error : undefined,
       skillIds: [],
+      available: !stale,
+      stale,
       firstSeenAt: new Date(Number(row.first_seen_at)).toISOString(),
       lastSeenAt: new Date(Number(row.last_seen_at)).toISOString()
     }))
@@ -419,6 +585,11 @@ export async function ensureInjectionInstalled(): Promise<void> {
   }
 }
 
+export async function ensureInjectionMigrated() {
+  const { migrateProjectsForInjection } = await import('./injection-migration.js')
+  return migrateProjectsForInjection()
+}
+
 export async function reconcileInjectionSetup(): Promise<{ installed: boolean; stateChanged: boolean }> {
   const config = await loadAppConfig()
   const state = await syncInjectionState()
@@ -431,22 +602,30 @@ export async function reconcileInjectionSetup(): Promise<{ installed: boolean; s
 }
 
 export async function setDefaultSkillIds(ids: string[]): Promise<Awaited<ReturnType<typeof loadAppConfig>>> {
+  await ensureInjectionMigrated()
   const normalized = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
-  const config = await updateAppConfig({ injection: { defaultSkillIds: normalized } })
-  await reconcileInjectionSetup()
-  return config
+  return withInjectionStateLock(async () => {
+    const config = await updateAppConfig({ injection: { defaultSkillIds: normalized } })
+    await reconcileInjectionSetup()
+    return config
+  })
 }
 
 export async function setInjectionEnabled(enabled: boolean): Promise<Awaited<ReturnType<typeof loadAppConfig>>> {
-  const config = await updateAppConfig({ injection: { enabled } })
-  await reconcileInjectionSetup()
-  return config
+  await ensureInjectionMigrated()
+  return withInjectionStateLock(async () => {
+    const config = await updateAppConfig({ injection: { enabled } })
+    await reconcileInjectionSetup()
+    return config
+  })
 }
 
 export async function removePluginAndDisable(): Promise<InjectionStatus> {
+  await ensureInjectionMigrated()
   await updateAppConfig({ injection: { enabled: false } })
+  await syncInjectionState({ force: true })
   await removeInjectionPlugin()
   await clearInjectionRestartRequired()
-  await syncInjectionState()
+  await syncInjectionState({ force: true })
   return getInjectionStatus()
 }

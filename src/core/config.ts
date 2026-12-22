@@ -16,6 +16,7 @@ import { ensureDir, readJsonFile, setDefaultMaxBackupVersions, writeJsonFile } f
 import { normalizeDefaultProjectRoot } from './directories.js'
 import { DEFAULT_DEFAULT_SKILL_IDS } from './builtin-skills.js'
 import { AppError } from './errors.js'
+import { withConfigLock, withInjectionStateLock } from './project-lock.js'
 
 const AppConfigSchema = z.object({
   schemaVersion: z.literal(1).default(1),
@@ -270,13 +271,15 @@ export async function loadAppConfig(): Promise<AppConfig> {
 }
 
 export async function saveAppConfig(next: AppConfig): Promise<AppConfig> {
-  const parsed = AppConfigSchema.parse(next)
-  if (!parsed.api.token) parsed.api.token = newToken()
-  await ensureAppDirs()
-  await writeConfigToDb(parsed)
-  await writeJsonFile(CONFIG_PATH, parsed)
-  setDefaultMaxBackupVersions(parsed.backups.maxVersionsPerFile)
-  return parsed
+  return withConfigLock(async () => {
+    const parsed = AppConfigSchema.parse(next)
+    if (!parsed.api.token) parsed.api.token = newToken()
+    await ensureAppDirs()
+    await writeConfigToDb(parsed)
+    await writeJsonFile(CONFIG_PATH, parsed)
+    setDefaultMaxBackupVersions(parsed.backups.maxVersionsPerFile)
+    return parsed
+  })
 }
 
 export async function updateAppConfig(rawPatch: unknown): Promise<AppConfig> {
@@ -290,50 +293,66 @@ export async function updateAppConfig(rawPatch: unknown): Promise<AppConfig> {
     )
   }
   const patch = parsed.data
-  const current = await loadAppConfig()
-  let defaultRoot = current.projects.defaultRoot
-  if (patch.projects?.defaultRoot !== undefined) {
-    defaultRoot = await normalizeDefaultProjectRoot(patch.projects.defaultRoot)
-  }
-  const next: AppConfig = {
-    ...current,
-    api: { ...current.api, ...(patch.api ?? {}) },
-    activation: { ...current.activation, ...(patch.activation ?? {}) },
-    injection: {
-      ...current.injection,
-      ...(patch.injection ?? {}),
-      defaultSkillIds: patch.injection?.defaultSkillIds
-        ? [...new Set(patch.injection.defaultSkillIds.map((id) => id.trim()).filter(Boolean))]
-        : current.injection.defaultSkillIds
-    },
-    backups: { ...current.backups, ...(patch.backups ?? {}) },
-    ui: {
-      ...current.ui,
-      ...(patch.ui ?? {}),
-      appearance: {
-        ...current.ui.appearance,
-        ...(patch.ui?.appearance ?? {}),
-        background: {
-          ...current.ui.appearance.background,
-          ...(patch.ui?.appearance?.background ?? {})
-        },
-        palette: {
-          ...current.ui.appearance.palette,
-          ...(patch.ui?.appearance?.palette ?? {})
-        }
+  const applyPatch = () =>
+    withConfigLock(async () => {
+      const current = await loadAppConfig()
+      let defaultRoot = current.projects.defaultRoot
+      if (patch.projects?.defaultRoot !== undefined) {
+        defaultRoot = await normalizeDefaultProjectRoot(patch.projects.defaultRoot)
       }
-    },
-    opencode: { ...current.opencode, ...(patch.opencode ?? {}) },
-    scanner: { ...current.scanner, ...(patch.scanner ?? {}) },
-    projects: { defaultRoot },
-    usage: { ...current.usage, ...(patch.usage ?? {}) }
+      const next: AppConfig = {
+        ...current,
+        api: { ...current.api, ...(patch.api ?? {}) },
+        activation: { ...current.activation, ...(patch.activation ?? {}) },
+        injection: {
+          ...current.injection,
+          ...(patch.injection ?? {}),
+          defaultSkillIds: patch.injection?.defaultSkillIds
+            ? [...new Set(patch.injection.defaultSkillIds.map((id) => id.trim()).filter(Boolean))]
+            : current.injection.defaultSkillIds
+        },
+        backups: { ...current.backups, ...(patch.backups ?? {}) },
+        ui: {
+          ...current.ui,
+          ...(patch.ui ?? {}),
+          appearance: {
+            ...current.ui.appearance,
+            ...(patch.ui?.appearance ?? {}),
+            background: {
+              ...current.ui.appearance.background,
+              ...(patch.ui?.appearance?.background ?? {})
+            },
+            palette: {
+              ...current.ui.appearance.palette,
+              ...(patch.ui?.appearance?.palette ?? {})
+            }
+          }
+        },
+        opencode: { ...current.opencode, ...(patch.opencode ?? {}) },
+        scanner: { ...current.scanner, ...(patch.scanner ?? {}) },
+        projects: { defaultRoot },
+        usage: { ...current.usage, ...(patch.usage ?? {}) }
+      }
+      return saveAppConfig(next)
+    })
+
+  if (patch.injection !== undefined) {
+    return withInjectionStateLock(async () => {
+      const saved = await applyPatch()
+      // 配置修改与状态重建同处 injection-state 临界区；动态导入避免 config -> skill-injection 循环依赖。
+      const { syncInjectionState } = await import('./skill-injection.js')
+      await syncInjectionState()
+      return saved
+    })
   }
-  return saveAppConfig(next)
+  return applyPatch()
 }
 
 export async function rotateApiToken(): Promise<AppConfig> {
-  const current = await loadAppConfig()
-  return saveAppConfig({ ...current, api: { ...current.api, token: newToken() } })
+  return withConfigLock(async () => {
+    const current = await loadAppConfig()
+    return saveAppConfig({ ...current, api: { ...current.api, token: newToken() } })
+  })
 }
 
 export function getDataDir(): string {

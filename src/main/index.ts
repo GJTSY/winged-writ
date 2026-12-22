@@ -172,17 +172,14 @@ if (!gotLock) {
         logError('清理旧背景文件失败', error)
       })
     }
-    mainWindow = createWindow()
 
+    // 先完成项目操作恢复与 0.6→0.7 注入迁移，再创建窗口，避免 renderer bootstrap
+    // 与迁移并行拿到迁移前状态或漏掉首启待重启提示。
     try {
       const recovered = await recoverPendingProjectOperations()
       for (const item of recovered) {
         if (item.ok) logInfo('项目操作恢复', `${item.opId}: ${item.message ?? '完成'}`)
         else logError(`项目操作恢复失败 ${item.opId}`, item.error ?? '未知错误')
-      }
-      if (recovered.some((item) => item.ok)) {
-        broadcast(IPC.eventSkillsChanged)
-        broadcast(IPC.eventProjectsChanged)
       }
     } catch (error) {
       logError('恢复未完成项目操作失败', error)
@@ -203,6 +200,8 @@ if (!gotLock) {
       logError('注入式技能管理初始化失败', error)
     }
 
+    mainWindow = createWindow()
+
     try {
       const api = await startApiServer()
       logInfo('本地 API 状态', api ?? '未启用')
@@ -222,9 +221,6 @@ if (!gotLock) {
       startRegistryWatch(() => {
         handleProjectFilesChange()
         invalidateResourceProjects()
-        void syncInjectionState().catch((error) => {
-          logError('同步注入状态失败', error)
-        })
         void refreshWatcher().catch((error) => {
           logError('刷新文件监听失败', error)
         })

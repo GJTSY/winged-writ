@@ -1,10 +1,10 @@
 # 羽书使用指南
 
-羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.7.2。
+羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.7.3。
 
 > 安全边界：**扫描技能和用量统计不会调用模型**，只读本地技能目录、本机 OpenCode API 和 OpenCode 会话库；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。技能可见性由羽书安装的 OpenCode 全局注入插件按默认/项目注入集合控制；该机制不是安全沙箱，隐藏技能不等于阻止模型通过 shell/read 访问磁盘文件。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
 
-> 从旧版本升级：新版使用独立安装标识，请先卸载旧版；首次启动会把旧数据目录复制到 `%APPDATA%\羽书`，旧目录保留。旧项目里的 `.skilldeck` 仍可读取，首次保存或同步后生成 `.writ`。旧 `skilldeck` 命令不再提供，统一使用 `writ`。从 0.6 升级到 0.7 时，启动会自动把旧项目托管的 `skill.use` deny/allow 策略清理（备份后只移除羽书托管项，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 并入 `activeSkillIds`，并安装 `winged-writ-injection` 全局注入插件；旧“严格模式”开关被忽略。0.7.1 起插件会从普通 location 注册表移除未注入技能，使 TUI `@` 补全也只显示当前注入集合；0.7.2 修复插件 transform 与 OpenCode 内置 `config.skill` transform 的注册顺序竞争，所有项目 location 启动后都稳定只显示注入集合；升级后首次启动会自动更新已安装插件，并提示重启 OpenCode 共享服务后加载新版本；统一目录通过 `injection-catalog-probe` 保留完整技能清单。
+> 从旧版本升级：新版使用独立安装标识，请先卸载旧版；首次启动会把旧数据目录复制到 `%APPDATA%\羽书`，旧目录保留。旧项目里的 `.skilldeck` 仍可读取，首次保存或同步后生成 `.writ`。旧 `skilldeck` 命令不再提供，统一使用 `writ`。从 0.6 升级到 0.7 时，启动会自动把旧项目托管的 `skill.use` deny/allow 策略清理（备份后只移除羽书托管项，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 并入 `activeSkillIds`，并安装 `winged-writ-injection` 全局注入插件；旧“严格模式”开关被忽略。0.7.1 起插件会从普通 location 注册表移除未注入技能，使 TUI `@` 补全也只显示当前注入集合；0.7.2 修复插件 transform 与 OpenCode 内置 `config.skill` transform 的注册顺序竞争，所有项目 location 启动后都稳定只显示注入集合；升级后首次启动会自动更新已安装插件，并提示重启 OpenCode 共享服务后加载新版本（只绑定正在运行的共享服务 PID/启动时间，无法确认时保守提示）；统一目录通过 `injection-catalog-probe` 保留完整技能清单。0.7.3 修复复核问题：状态文件严格 fail-open 与转换 reload；重启检测绑定活跃共享服务 PID/启动时间，无法确认时保守提示；注入状态/配置写操作跨进程串行；CLI/MCP 首次写入前自动迁移；离线/部分失败按来源保留缓存并标记过期；验证负向结果持久化；移除插件需确认；日志轮转并脱敏路径；GUI/MCP 诊断读取历史错误；项目恢复失败时阻塞同项目写操作。
 
 ## 1. 首次启动
 
@@ -212,7 +212,7 @@
 在“设置”页：
 
 - **CLI**：点“安装 CLI”把 `writ` 命令安装到本地目录，并显示/复制 CLI 路径；安装前检查 Node.js 版本（22.13+），使用原子替换并在失败时回滚/保留旧版。
-- **MCP**：点“安装 MCP 到 OpenCode”写入 OpenCode 全局 MCP 配置；页面同时给出可手动粘贴的配置片段。MCP 以 stdio 方式运行（`writ mcp`）。CLI/MCP 与桌面应用是否打开无关，共用同一套 core；二者也有恢复未完成项目操作的能力（CLI `writ projects operations recover`、MCP `recover_project_operations`）。
+- **MCP**：点“安装 MCP 到 OpenCode”写入 OpenCode 全局 MCP 配置；页面同时给出可手动粘贴的配置片段。MCP 以 stdio 方式运行（`writ mcp`）。CLI/MCP 与桌面应用是否打开无关，共用同一套 core（首次写入前自动执行幂等迁移）；二者也有恢复未完成项目操作的能力（CLI `writ projects operations recover`、MCP `recover_project_operations`）。
 - **API**：勾选“启用 API”，设置端口，输入框可切换明文/掩码查看 token 并复制；可轮换 token（旧 token 立即失效）。只允许本机 `127.0.0.1` 访问，带 `Origin` 头的浏览器跨域请求会被拒绝；`PATCH /api/v1/settings` 允许修改非 `api` 设置（含 `projects.defaultRoot` 与 `injection.*`）但拒绝修改 `api.*`，请在设置页管理 API；`POST /api/v1/projects/:id/skills/verify` 默认只做静态检查，仅显式 `deep=true` 才调用模型。
 - **注入与默认技能 API**：`GET /api/v1/injection/status`、`POST /api/v1/injection/repair`、`POST /api/v1/injection/sync`、`POST /api/v1/injection/restart-opencode?confirm=true`、`POST /api/v1/injection/remove-plugin?confirm=true`、`GET/PUT /api/v1/default-skills`；项目 skills 响应包含 `registryPlugins`。
 - **资源**：资源页的只读采样仅通过桌面界面 IPC 提供，不通过 REST、CLI 或 MCP 暴露。
@@ -227,8 +227,8 @@ writ skills validate <key> [--project <project>]  # 静态检查，不执行脚�
 writ skills update <key> --body-file <file> [--name ...] [--description ...]
 writ skills trash <key> --confirm       # 移入回收站
 writ injection status [--json]
-writ injection sync [--json]
-writ injection repair [--json]
+writ injection sync [--json]      # 与 repair 同义：幂等迁移、强制重建状态并安装/修复注入插件
+writ injection repair [--json]    # 同 sync
 writ injection restart-opencode --yes [--json]  # 重启 OpenCode 共享服务以加载更新后的注入插件
 writ injection remove-plugin --yes [--json]  # 关闭注入并移除羽书注入插件
 writ default-skills list [--json]
@@ -236,6 +236,7 @@ writ default-skills set <id...> [--json]    # 设置默认技能集合
 writ default-skills set --clear [--json]    # 清空默认技能集合
 writ default-skills add <id> [--json]
 writ default-skills remove <id> [--json]
+writ projects show <idOrPath> [--json]
 writ projects list
 writ projects import <path> [--type real|coursework|experiment|other]
 writ projects create <parentDir> <name> [--type ...]     # 显式父目录
@@ -261,7 +262,7 @@ writ usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebu
 writ usage-status [--json]
 writ backup create [--scope global|project] [--project <idOrPath>] [--include-compat]
 writ backup list [--json]
-writ backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
+writ backup restore <id> [--target global|project|original] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
 writ backup export <id> <path> [--overwrite]
 writ backup import <path>
 writ backup delete <id> --yes
@@ -288,14 +289,14 @@ MCP 提供的主要工具（共 44 个）：技能类 `list_skills` / `get_skill
 - **找不到 OpenCode**：确认 `opencode` 在 PATH 中，设置页能看到版本/服务状态；必要时设置 `WRIT_OPENCODE_BIN`。深度验证还会检查后台服务与模型是否可用。
 - **技能仍可见**：先确认该技能在“默认技能”（未托管项目）或项目“技能”页中已被注入；再用“注入检查”查看注入插件/版本、状态文件、旧托管策略残留或未注入但 `autoinvoke` 仍可见的技能；最后用“深度验证”看模型真实列表。若刚改过集合，确认状态文件已同步或等待 OpenCode 重新加载。
 - **技能没有被模型列出**：检查它是否在当前默认/项目注入集合中（新技能未加入集合默认隐藏）、description 是否为空或过于宽泛、是否处于“未注册 / 被覆盖”状态，以及注入插件是否处于 active；MCP 技能离线或插件加载失败时也会不可用/缺失。
-- **注入插件异常 / 状态文件缺失或损坏**：此时插件会 fail-open（不按集合过滤），默认技能页、设置页与 `writ doctor` 会显示错误。点击“修复/重装插件”或运行 `writ injection repair` 重新写入状态文件并安装插件；若插件文件更新或提示 `restartRequired`，需要重启 OpenCode 共享服务（界面按钮、`writ injection restart-opencode --yes` 或 `opencode service restart`；会中断共享会话与运行中任务）；需要彻底停用时用“停用并移除插件”（CLI `writ injection remove-plugin --yes`、REST `confirm=true`），该操作会把插件文件移入回收站并关闭注入开关。不要手工编辑 `opencode-injection.json`。
+- **注入插件异常 / 状态文件缺失或损坏**：此时插件会 fail-open（不按集合过滤）；状态文件被严格校验，字段类型异常也按无效状态 fail-open，默认技能页、设置页与 `writ doctor` 会显示错误。点击“修复/重装插件”或运行 `writ injection repair` 重新写入状态文件并安装插件；若插件文件更新或提示 `restartRequired`，需要重启 OpenCode 共享服务（界面按钮、`writ injection restart-opencode --yes` 或 `opencode service restart`；会中断共享会话与运行中任务）；需要彻底停用时用“停用并移除插件”（CLI `writ injection remove-plugin --yes`、REST `confirm=true`），该操作会把插件文件移入回收站并关闭注入开关。不要手工编辑 `opencode-injection.json`。
 - **介绍显示不完整 / 有校验提示**：项目页会提示 `intro.json` 的校验问题；按 `docs/INTRO_FORMAT.md` 修正字段（尤其 `name` 非空、枚举取值、数组元素必填字段）。
 - **用量统计显示“不可用”**：确认 OpenCode 至少运行过一次并生成了会话库；设置页“用量统计 → 检查数据源”会显示识别到的路径。若提示“不支持”，通常是 OpenCode 升级改了内部表结构，可先用 `writ usage --json` 确认；也可以到“数据管理 → 用量索引”点“重建索引”。
 - **技能备份恢复失败**：先点“预览”确认目标目录和冲突策略；覆盖已有技能会自动创建恢复前备份。恢复只写 OpenCode 技能目录，不会修改项目配置或 `intro.json`。
 - **数据库异常**：在“数据管理 → 数据库维护”先备份数据库，再点“检查”。需要压缩空间时用 VACUUM；不要直接删除 `data/writ.db`，否则会丢失本地用量索引和备份索引（技能文件仍在原目录）。
 - **API 连不上**：确认 API 已启用，查看“实际监听”地址；请求 `/api/v1/*` 必须带 `Authorization: Bearer <token>`，且不能带 `Origin` 头。轮换 token 后旧 token 立即失效。
 - **配置写入失败 / 解析错误**：目标 `opencode.json(c)` 若格式有误会报解析失败并给出偏移；先修正 JSON/JSONC 再重试同步。清理旧托管策略时若备份失败会中止并保留原配置；路径经过 junction/符号链接或配置目标越界会被拒绝。可用“预览同步 diff”确认改动内容。
-- **日志与诊断**：日志对 token、Authorization、密码、secret、cookie 等字段与 Bearer 串脱敏；Error 保留名称/消息/栈/错误码并截断。`writ doctor` 与设置页诊断可查看注入状态、最近错误（CLI 同时读取历史日志中的 ERROR 行）。
+- **日志与诊断**：`logs/app.log` 按大小轮转（最多保留 5 份历史）并保留错误；日志对 token、Authorization、密码、secret、cookie 等字段与 Bearer 串脱敏，同时将项目绝对路径、用户目录/用户名与 UNC 路径替换为 `<path>`；Error 保留名称/消息/栈/错误码并截断。`writ doctor`、GUI 设置页诊断与 MCP `get_injection_status.lastErrors` 均可查看注入状态与跨重启最近错误。
 - **路径丢失**：项目源码目录被移动或删除。若目录只是被移动/改名，在项目详情页点“重新定位…”选择新目录（需包含同一项目 ID 的 `.writ/project.json`）；也可从详情页或列表“更多”菜单“从列表移除”（不删除源码，也不会改动任何文件）。项目目录存在但 `.writ` 缺失/损坏时显示“元数据异常”，请先修复元数据或移除后重新导入。
 - **移动失败 / 目录被占用**：关闭占用该目录的终端、OpenCode、编辑器后重试；若提示“需要恢复”，在项目页点击“重试恢复”或重启应用。不要手工删除 `data/` 下的 `project-ops` 日志目录；其中记录了跨盘临时目录与旧源隔离位置。
 - **跨盘迁移后磁盘占用变大**：旧盘保留了同盘隔离副本；确认新位置项目正常后，到“数据管理 → 迁移保留副本”永久删除即可。

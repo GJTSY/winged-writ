@@ -77,6 +77,8 @@ describe('logger redaction and serialization', () => {
     expect(logger.redactLogText(`Authorization: Basic ${secret}`)).not.toContain(secret)
     expect(logger.redactLogText(`{"token":"${secret}"}`)).not.toContain(secret)
     expect(logger.redactLogText(`token=${secret}&x=1`)).toBe('token=***&x=1')
+    expect(logger.redactLogText('路径 D:\\Users\\alice\\secret\\x.txt 与 /home/alice/project')).not.toContain('alice')
+    expect(logger.redactLogText('\\\\nas\\share\\private\\file.txt')).not.toContain('private')
   })
 
   it('limits serialized length and handles unserializable values', () => {
@@ -115,6 +117,24 @@ describe('logger files and recent errors', () => {
     expect(fromDisk.length).toBe(1)
     expect(fromDisk[0]).toContain('测试错误')
     expect(fromDisk[0]).not.toContain(secret)
+  })
+
+  it('rotates oversized app.log files and still reads historical error lines', async () => {
+    await fs.rm(LOGS_DIR, { recursive: true, force: true })
+    const logFile = path.join(LOGS_DIR, 'app.log')
+    await fs.mkdir(LOGS_DIR, { recursive: true })
+    await fs.writeFile(logFile, 'x'.repeat(2 * 1024 * 1024 + 10), 'utf8')
+    logger.logError('轮转后的错误-ROTATE-SENTINEL')
+    await logger.flushLogs()
+    expect(await fs.stat(`${logFile}.1`).then((s) => s.isFile())).toBe(true)
+    const current = await fs.readFile(logFile, 'utf8')
+    expect(current).toContain('轮转后的错误-ROTATE-SENTINEL')
+    expect(current.length).toBeLessThan(1024 * 1024)
+    const historical = await logger.readRecentErrorsFromLog({ maxLines: 10 })
+    expect(historical.some((line) => line.includes('轮转后的错误-ROTATE-SENTINEL'))).toBe(true)
+    for (const suffix of ['', '.1', '.2', '.3', '.4', '.5', '.6']) {
+      await fs.rm(`${logFile}${suffix}`, { force: true })
+    }
   })
 
   it('does not throw when the log directory cannot be written', async () => {

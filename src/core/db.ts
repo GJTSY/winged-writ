@@ -348,6 +348,7 @@ export async function openDatabase(
       db.exec('PRAGMA synchronous = NORMAL')
       db.exec('PRAGMA foreign_keys = ON')
       db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+      db.exec('PRAGMA secure_delete = ON')
     }
     if (options.migrate !== false && !options.readOnly) migrateDatabase(db)
   } catch (error) {
@@ -385,6 +386,16 @@ export function migrateDatabase(db: DatabaseSync): void {
       // Ignore rollback failure.
     }
     throw error
+  }
+  if (current < 3) {
+    // v3 隐私承诺：清空旧 command/workdir 后重写数据库并截断 WAL，避免旧敏感字节留在空闲页/WAL。
+    try {
+      db.exec('PRAGMA secure_delete = ON')
+      db.exec('VACUUM')
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } catch {
+      // VACUUM 在受限环境可能失败；逻辑删除与 pending 清理已生效。
+    }
   }
 }
 
@@ -477,6 +488,7 @@ function migrateUsageFileTouchesV3(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS usage_file_session ON usage_file_touches(session_id);
     CREATE INDEX IF NOT EXISTS usage_file_time ON usage_file_touches(timestamp);
     DELETE FROM usage_cursors;
+    DELETE FROM usage_pending_rows;
     UPDATE usage_sources
        SET last_scan_status = 'idle', last_scan_finished_at = NULL, last_error = NULL,
            db_size = NULL, db_mtime = NULL, wal_size = NULL, wal_mtime = NULL;

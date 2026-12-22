@@ -219,6 +219,25 @@ export async function withRegistryLock<T>(
   return withNamedLock('registry', 'registry', fn, options.timeoutMs ?? 10_000)
 }
 
+/**
+ * 跨进程注入状态锁（固定顺序：project lock → injection-state lock → config lock）。
+ * 修改 config.injection / 项目 activeSkillIds 与重建状态文件必须在锁内读最新源并写。
+ */
+export async function withInjectionStateLock<T>(
+  fn: () => Promise<T>,
+  options: WithLockOptions = {}
+): Promise<T> {
+  return withNamedLock('injection-state', 'injection-state', fn, options.timeoutMs ?? 10_000)
+}
+
+/** 跨进程配置锁：保护 config.json / app_settings 的读-改-写；不得反向等待 injection-state 锁。 */
+export async function withConfigLock<T>(
+  fn: () => Promise<T>,
+  options: WithLockOptions = {}
+): Promise<T> {
+  return withNamedLock('config', 'config', fn, options.timeoutMs ?? 10_000)
+}
+
 /** 测试/诊断：当前调用链是否持有某个项目锁。 */
 export function isProjectLockHeldByCurrentProcess(projectId: string): boolean {
   const sanitized = projectId.replace(/[^a-zA-Z0-9._-]/g, '_')

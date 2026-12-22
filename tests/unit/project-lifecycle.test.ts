@@ -128,6 +128,37 @@ describe('project lifecycle: create defaults, rename, remove and integrity', () 
     expect(displayOnly.name).toBe('只改显示名')
   })
 
+  it('preserves defaults and manual selections when applying a preset, and only presets project-owned skills', async () => {
+    const project = await projects.createProject({ parentDir: workspace, name: 'preset-rule' })
+    const writeSkill = async (dir: string, id: string) => {
+      await fs.mkdir(path.join(dir, id), { recursive: true })
+      await fs.writeFile(
+        path.join(dir, id, 'SKILL.md'),
+        `---\nname: ${id}\ndescription: ${id} coursework report skill\n---\n\n# ${id}\n`,
+        'utf8'
+      )
+    }
+    const projectSkills = path.join(project.path, '.opencode', 'skills')
+    await writeSkill(projectSkills, 'proj-a')
+    await writeSkill(projectSkills, 'old-preset')
+    await writeSkill(path.join(project.path, '.claude', 'skills'), 'compat-a')
+    await config.updateAppConfig({ injection: { defaultSkillIds: ['opencode', 'report'] } })
+    await projects.updateProject(project.id, {
+      projectType: 'coursework',
+      activeSkillIds: ['opencode', 'manual-keep', 'old-preset', 'proj-a'],
+      presetSkillIds: ['old-preset', 'proj-a']
+    })
+    await fs.rm(path.join(projectSkills, 'old-preset'), { recursive: true, force: true })
+    const applied = await services.applyProjectTypePreset(project.id)
+    expect(applied.presetSkillIds).toEqual(['proj-a'])
+    expect(applied.activeSkillIds).toEqual(
+      expect.arrayContaining(['opencode', 'manual-keep', 'proj-a'])
+    )
+    expect(applied.activeSkillIds).not.toContain('old-preset')
+    expect(applied.activeSkillIds).not.toContain('compat-a')
+    await projects.removeProject(project.id, false)
+  })
+
   it('removes a missing-path project by id and never creates metadata for unregistered paths', async () => {
     const lost = await projects.createProject({ parentDir: workspace, name: 'lost-project' })
     await fs.rm(lost.path, { recursive: true, force: true })

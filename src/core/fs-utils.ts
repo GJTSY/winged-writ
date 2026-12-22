@@ -219,8 +219,18 @@ async function commitTemporaryFile(tmp: string, file: string): Promise<void> {
     await fs.rename(tmp, file)
     await fs.unlink(aside).catch(() => undefined)
   } catch (error) {
-    await fs.rename(aside, file).catch(() => undefined)
+    let restored = true
+    try {
+      await fs.rename(aside, file)
+    } catch {
+      restored = false
+    }
     await fs.unlink(tmp).catch(() => undefined)
+    if (!restored) {
+      throw new Error(
+        `原子写入失败且无法回滚原文件，原文件副本保留在 ${aside}：${error instanceof Error ? error.message : String(error)}`
+      )
+    }
     throw error
   }
 }
@@ -539,17 +549,18 @@ export async function cleanupBackups(
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const absolute = path.join(dir, entry.name)
-      // 顶层分类目录（backups/skills、backups/config 等）自身不按时间删除。
-      if (depth === 1) {
+      // 结构为 backups/<category>/<key>/<version>/...：
+      // depth 0/1（分类目录、key 目录）只遍历、永不按自身 mtime 整目录删除；
+      // 仅 depth 2 的版本目录按保留天数裁剪，版本目录内部不再逐层按时间删除。
+      if (depth < 2) {
         await walkRetention(absolute, depth + 1)
         continue
       }
+      if (depth > 2) continue
       const stat = await fs.stat(absolute).catch(() => null)
       if (stat && stat.mtimeMs < cutoff) {
         await fs.rm(absolute, { recursive: true, force: true }).catch(() => undefined)
         removed += 1
-      } else if (depth < 3) {
-        await walkRetention(absolute, depth + 1)
       }
     }
   }

@@ -105,3 +105,16 @@ CREATE TABLE usage_file_touches (
 - **对 Q7/Q8 的调整**：`syncEnabled` 语义改为“启用注入管理与项目介绍同步”；`activate:false` 只创建文件、不加入 `activeSkillIds`，不在允许集合即不可见；静态检查改为注入检查（插件安装/版本、状态文件、项目 active 一致、无旧托管策略、真实项目 location 的 `/api/skill` 中允许技能存在且 `autoinvoke !== false`、任何未注入技能仍出现在注册表都算问题）；深度验证新增 `injectedSkillIds` 与 `unexpectedVisibleSkillIds`（`stillVisibleInactiveSkillIds` 同值兼容保留），通过要求 unexpectedVisible/missingActive/staticIssues 均为空。
 - **0.6 → 0.7 迁移**：启动时幂等执行 `ensureInjectionSetup()`：`injectionSchemaVersion<1` 的项目把旧 `includeBuiltins=true` 映射为加入 `opencode/report/browser` 到 `activeSkillIds` 并写入版本 1；清理 sidecar 记录的旧托管策略（写前备份，失败标 error）；写入状态文件并安装/更新插件；项目移动/重定位/清理/恢复与注册表监听会同步状态文件。
 - **数据与接口**：SQLite schema v4 新增 `registry_skill_cache`、`registry_plugin_cache`；新增 REST `/api/v1/injection/status|repair|sync|restart-opencode?confirm=true|remove-plugin?confirm=true` 与 `GET/PUT /api/v1/default-skills`，`PATCH /api/v1/settings` 支持 `injection.*` 并继续拒绝 `api.*`；IPC `injection:status|repair|restart-opencode|remove-plugin|set-defaults|set-enabled`；CLI `writ injection status|sync|repair|restart-opencode --yes|remove-plugin --yes` 与 `writ default-skills list|set|add|remove`，`doctor` 输出 `injection`；MCP 新增 `get_injection_status`/`sync_injection`/`get_default_skills`/`set_default_skills`（总数 44，不提供移除插件或自动重启共享服务）。
+
+## 6. 0.7.3 复核修复口径（2026-12-22）
+
+- **验收基线**：`wire_E/sc-review-0.7.2` 复核报告与 `11-开发方确认问题回复.md`。
+- **启动瞬态**：接受 OpenCode 2.6.6 宿主时序导致启动/重载短暂时序窗口，不要求第一次 `/api/skill` 就过滤；稳定后多次采样只含注入集合；瞬态期间 permission/prompt 闸门不依赖 transform，仍拒绝未允许技能并过滤 `@` 附件；文档不再声称完全无瞬态快照。
+- **重启判定**：插件原子写运行时标记（含 pid/processStartedAt/instanceId）；主进程核对活跃共享服务 PID/启动时间，无法确认时保守保持 `restartRequired=true` 并给出原因；不再依赖 restartRequired meta 必须存在；插件状态字段严格校验，非法状态 fail-open；探测目录只等值豁免；cleanup 幂等 dispose transform/hooks。
+- **跨进程一致性**：固定锁顺序 project lock → injection-state lock → config lock；config.json 读改写、项目写后状态同步与状态重建都在锁内读最新源并核对 revision；错误上抛；CLI/MCP 启动及写入口先执行幂等 0.6→0.7 迁移，迁移错误通过 `InjectionStatus.migrationErrors` 可查询，`injection sync` 与 `repair` 保持同义并统一文档/OpenAPI/CLI/MCP 描述。
+- **离线与部分失败**：按 skill/plugin/mcp 来源独立缓存；失败保留对应缓存不 DELETE、返回 `available=false/stale=true`（MCP 服务器列表保留并标 stale，不降级已归类技能），错误汇总到 `InjectionStatus.catalogSources`/项目 `opencodeError`；恢复后清除 stale。
+- **诊断**：`logs/app.log` 轮转并保留错误，日志脱敏 token/Bearer 与绝对路径/用户目录/UNC；GUI 诊断合并历史日志；MCP `get_injection_status` 返回 `lastErrors`，工具总数保持 44。
+- **验证与 UI**：深度验证/静态检查负向数组持久化到 sidecar 并透传 overview；验证抛错写 error 并清空通过标记；UI 不客户端推导通过；移除注入插件 IPC/preload/设置页需 confirm；默认页/设置页反馈与 store 单一来源；watcher 监听 config/注入状态/runtime marker/插件文件；默认页保存前 flush 并串行化设置写。
+- **生命周期/恢复**：M3/M5 同步失败保留已保存设置/登记与 sidecar error（可重试，不强制整笔回滚）；Q11 阻塞下沉到项目写原语并覆盖设置/激活/预设/介绍/验证/同步/技能创建/仅移除注册，统一 `PROJECT_RECOVERY_REQUIRED` 409（恢复内部 bypass）；大小写改名崩溃恢复转发 staging 或回滚，绝不删除唯一副本；alreadyCommitted 恢复仍幂等修正 DB 路径/区间/缓存。
+- **预设与数据**：项目 manifest 记录可选 `presetSkillIds`；显式应用预设按 `(当前 active − 旧预设) ∪ 新预设` 保留默认/手选，coursework 关键词仅匹配 `scope==="project"`；v3 迁移清 pending 并 VACUUM/secure_delete/checkpoint 清除旧敏感字节；查询优先已存 `project_id`，按 `(source_id, session_id)` 关联多源会话。
+- **其它 P2**：旧日志 pending 阻止新移动；备份清理分类目录不按 mtime 删除；恢复目标与全局技能创建 canonical 校验；同 ID 注册表生效定义优先、离线缓存 key 对齐；备份导出同秒唯一命名/覆盖原子性、原子写回滚失败抛出保留路径、恢复回滚失败提示副本位置；错误码映射、输入空白归一化、文档漂移与测试补齐。

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomBytes } from 'node:crypto'
 import type { DatabaseInfo } from '../shared/types.js'
 import { APP_VERSION } from '../shared/version.js'
 import {
@@ -13,8 +14,9 @@ import {
 } from './db.js'
 import { DB_BACKUPS_DIR } from './skill-backup.js'
 
-function timestamp(): string {
-  return new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+function backupFileName(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  return `writ-${stamp}-${randomBytes(2).toString('hex')}.db`
 }
 
 export function listDatabaseBackups(): DatabaseInfo['backups'] {
@@ -58,7 +60,10 @@ export async function backupDatabase(): Promise<{ path: string; size: number }> 
   await getAppDb()
   const dir = DB_BACKUPS_DIR
   fs.mkdirSync(dir, { recursive: true })
-  const target = path.join(dir, `writ-${timestamp()}.db`)
+  let target = path.join(dir, backupFileName())
+  for (let attempt = 0; attempt < 5 && fs.existsSync(target); attempt += 1) {
+    target = path.join(dir, backupFileName())
+  }
   backupAppDb(target)
   const stat = fs.statSync(target)
   return { path: target, size: stat.size }

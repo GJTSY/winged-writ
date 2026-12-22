@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { ProjectIntroSchema, validateIntro } from '../core/intro.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { loadAppConfig } from '../core/config.js'
-import { repairInjectionSetup } from '../core/injection-migration.js'
+import { migrateProjectsForInjection, repairInjectionSetup } from '../core/injection-migration.js'
 import { getInjectionStatus, setDefaultSkillIds } from '../core/skill-injection.js'
 import { findProjectRegistration, getProject, removeProject } from '../core/projects.js'
 import { scanSkills, getSkillDetail } from '../core/scanner.js'
@@ -54,6 +54,12 @@ import {
 import type { Project } from '../shared/types.js'
 import { APP_VERSION } from '../shared/version.js'
 import { AppError, resolveApiError } from '../core/errors.js'
+import { getRecentErrors, readRecentErrorsFromLog } from '../main/logger.js'
+
+async function recentDiagnosticErrors(limit = 40): Promise<string[]> {
+  const historical = await readRecentErrorsFromLog({ maxLines: limit }).catch(() => [])
+  return [...new Set([...historical, ...getRecentErrors()])].slice(-limit)
+}
 
 function ok(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, data }, null, 2) }] }
@@ -711,7 +717,7 @@ export function createMcpServer(): McpServer {
         '设置项目激活的技能（可包含文件、内置、MCP 与插件技能 ID）。全局 OpenCode 注入插件只让模型看到项目激活的技能。先调用 get_project_skills 获取可用 ID。',
       inputSchema: {
         project: z.string().optional(),
-        activeSkillIds: z.array(z.string()),
+        activeSkillIds: z.array(z.string().trim().min(1)),
         sync: z.boolean().optional().default(true)
       }
     },
@@ -774,7 +780,8 @@ export function createMcpServer(): McpServer {
     },
     async () => {
       try {
-        return ok(await getInjectionStatus())
+        const status = await getInjectionStatus()
+        return ok({ ...status, lastErrors: await recentDiagnosticErrors() })
       } catch (error) {
         return fail(error)
       }
@@ -786,7 +793,7 @@ export function createMcpServer(): McpServer {
     {
       title: 'Sync injection setup',
       description:
-        '强制重写注入状态并安装/修复全局 OpenCode 注入插件，然后返回最新注入状态。若返回 restartRequired=true，请告知用户需要在羽书或 CLI 显式确认后重启 OpenCode 服务；MCP 不自动重启共享服务。',
+        '同步并修复注入管理（与 repair 同义）：幂等迁移旧项目和旧托管策略，强制重建状态文件并安装/更新全局 OpenCode 注入插件；可能置 restartRequired，若返回 true 请告知用户在羽书或 CLI 显式确认后重启 OpenCode 服务（MCP 不自动重启共享服务）。',
       inputSchema: {}
     },
     async () => {
@@ -826,7 +833,7 @@ export function createMcpServer(): McpServer {
       description:
         '设置默认技能 ID 列表（传空数组可清空）；未托管项目由注入插件只向模型展示这些技能。会同步注入状态并修复插件。',
       inputSchema: {
-        defaultSkillIds: z.array(z.string()).describe('默认技能 ID 列表；传空数组清空')
+        defaultSkillIds: z.array(z.string().trim().min(1)).describe('默认技能 ID 列表；传空数组清空')
       }
     },
     async ({ defaultSkillIds }) => {
@@ -1081,6 +1088,7 @@ export function createMcpServer(): McpServer {
 
 export async function startMcpServer(): Promise<void> {
   await ensureLegacyDataMigrated()
+  await migrateProjectsForInjection()
   const server = createMcpServer()
   const transport = new StdioServerTransport()
   await server.connect(transport)

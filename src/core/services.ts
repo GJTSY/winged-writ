@@ -52,6 +52,7 @@ import {
   type VerifyProjectOptions
 } from './activation.js'
 import { withProjectLock } from './project-lock.js'
+import { assertProjectWritable } from './project-recovery-guard.js'
 import {
   introCompleteness,
   readProjectIntro,
@@ -132,7 +133,8 @@ export async function getBootstrap(): Promise<AppBootstrap> {
         skills: cachedSkills,
         sources: await discoverSources({ includeBuiltins: true }),
         registered: [],
-        scannedAt: new Date().toISOString()
+        scannedAt: new Date().toISOString(),
+        opencodeError: undefined as string | undefined
       }
     : await scanSkills({ includeBuiltins: true, queryOpencode: false })
   const [config, projects, cachedOpencode, cachedRegistry, registryPlugins, injection] = await Promise.all([
@@ -166,6 +168,7 @@ export async function getBootstrap(): Promise<AppBootstrap> {
       serviceRunning: false,
       error: '正在检测 OpenCode'
     },
+    opencodeError: scan.opencodeError,
     dataDir: APP_DATA_DIR
   }
 }
@@ -176,52 +179,73 @@ async function choosePresetSkills(project: Project, projectType: ProjectType): P
     includeBuiltins: true,
     queryOpencode: false
   })
-  const local = scan.skills.filter((skill) => skill.scope === 'project').map((skill) => skill.id)
+  // Q9：预设只自动激活项目自有 scope==='project' 技能，排除项目 compat/全局/
+  // 自定义/MCP/插件与缓存技能；coursework 关键词匹配同样只在该范围内生效。
+  const projectOwned = scan.skills.filter((skill) => skill.scope === 'project')
   if (projectType === 'coursework') {
-    const matching = scan.skills
-      .filter((skill) => skill.scope !== 'builtin')
-      .filter((skill) => PRESET_PATTERN.test(`${skill.id} ${skill.name} ${skill.description}`))
-      .map((skill) => skill.id)
-    return [...new Set([...local, ...matching])]
+    const matching = projectOwned.filter((skill) =>
+      PRESET_PATTERN.test(`${skill.id} ${skill.name} ${skill.description}`)
+    )
+    return [...new Set([...projectOwned, ...matching].map((skill) => skill.id))]
   }
-  return [...new Set(local)]
+  return [...new Set(projectOwned.map((skill) => skill.id))]
 }
 
 export async function applyProjectTypePreset(idOrPath: string): Promise<Project> {
-  const project = await getProject(idOrPath)
-  if (!project) throw new Error('项目不存在')
-  return withProjectLock(project.id, async () => {
-    const active = await choosePresetSkills(project, project.projectType)
-    const next = await updateProject(project.id, { activeSkillIds: active })
-    if (next.syncEnabled) await syncProjectConfig(next)
+  const initial = await getProject(idOrPath)
+  if (!initial) throw new Error('项目不存在')
+  return withProjectLock(initial.id, async () => {
+    await assertProjectWritable(initial.id)
+    const project = (await getProject(initial.id)) ?? initial
+    const newPreset = await choosePresetSkills(project, project.projectType)
+    const oldPreset = Array.isArray(project.presetSkillIds) ? new Set(project.presetSkillIds) : null
+    const active = oldPreset
+      ? [
+          ...new Set([
+            ...project.activeSkillIds.filter((id) => !oldPreset.has(id)),
+            ...newPreset
+          ])
+        ]
+      : [...new Set([...project.activeSkillIds, ...newPreset])]
+    const next = await updateProject(project.id, {
+      activeSkillIds: active,
+      presetSkillIds: newPreset
+    })
+    if (next.syncEnabled) await syncProjectWithErrorSidecar(next, '预设已应用')
     return next
   })
 }
 
+async function syncProjectWithErrorSidecar<T>(project: Project, label: string): Promise<T> {
+  try {
+    return (await syncProjectConfig(project)) as T
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const sidecar = await readProjectSidecar(project.path).catch(() => ({}))
+    await writeProjectSidecar(project.path, {
+      ...sidecar,
+      state: 'error',
+      message: `${label}，但同步 OpenCode 配置失败：${message}`
+    }).catch(() => undefined)
+    throw error
+  }
+}
+
 async function applyPresetAndSync(project: Project): Promise<Project> {
   return withProjectLock(project.id, async () => {
+    await assertProjectWritable(project.id)
     const latest = (await getProject(project.id)) ?? project
     const config = await loadAppConfig()
+    const presetSkillIds = await choosePresetSkills(latest, latest.projectType ?? 'real')
     const active = [
-      ...new Set([
-        ...config.injection.defaultSkillIds,
-        ...(await choosePresetSkills(latest, latest.projectType ?? 'real'))
-      ])
+      ...new Set([...config.injection.defaultSkillIds, ...presetSkillIds])
     ]
-    const next = await updateProject(latest.id, { activeSkillIds: active })
+    const next = await updateProject(latest.id, {
+      activeSkillIds: active,
+      presetSkillIds
+    })
     if (next.syncEnabled) {
-      try {
-        await syncProjectConfig(next)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const sidecar = await readProjectSidecar(next.path).catch(() => ({}))
-        await writeProjectSidecar(next.path, {
-          ...sidecar,
-          state: 'error',
-          message: `预设已应用，但同步 OpenCode 配置失败：${message}`
-        }).catch(() => undefined)
-        throw error
-      }
+      await syncProjectWithErrorSidecar(next, '预设已应用')
     }
     return next
   })
@@ -259,10 +283,11 @@ export async function setProjectIntro(idOrPath: string, input: unknown): Promise
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
+    await assertProjectWritable(project.id)
     const latest = (await getProject(project.id)) ?? project
     const intro = await writeProjectIntro(latest.path, input, { projectType: latest.projectType })
     const next = await updateProject(latest.id, { introUpdatedAt: intro.updatedAt })
-    if (next.syncEnabled) await syncProjectConfig(next)
+    if (next.syncEnabled) await syncProjectWithErrorSidecar(next, '项目介绍已保存')
     return intro
   })
 }
@@ -285,8 +310,9 @@ export async function setProjectActiveSkills(
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
+    await assertProjectWritable(project.id)
     const next = await updateProject(project.id, { activeSkillIds: input.activeSkillIds })
-    if (input.sync !== false && next.syncEnabled) await syncProjectConfig(next)
+    if (input.sync !== false && next.syncEnabled) await syncProjectWithErrorSidecar(next, '技能激活状态已保存')
     return next
   })
 }
@@ -296,6 +322,7 @@ export async function setProjectSettings(idOrPath: string, rawPatch: unknown): P
   const initial = await getProject(idOrPath)
   if (!initial) throw new AppError('PROJECT_NOT_FOUND', '项目不存在', 404)
   return withProjectLock(initial.id, async () => {
+    await assertProjectWritable(initial.id)
     const project = await getProject(initial.id)
     if (!project) throw new AppError('PROJECT_NOT_FOUND', '项目不存在', 404)
 
@@ -382,9 +409,10 @@ export async function syncProject(idOrPath: string) {
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
+    await assertProjectWritable(project.id)
     const latest = (await getProject(project.id)) ?? project
     await syncInjectionState()
-    return syncProjectConfig(latest)
+    return syncProjectWithErrorSidecar<Awaited<ReturnType<typeof syncProjectConfig>>>(latest, '项目同步')
   })
 }
 
@@ -398,6 +426,7 @@ export async function verifyProject(idOrPath: string, options: VerifyProjectOpti
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
+    await assertProjectWritable(project.id)
     const latest = (await getProject(project.id)) ?? project
     return verifyProjectConfig(latest, options)
   })

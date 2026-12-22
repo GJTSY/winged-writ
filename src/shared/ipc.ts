@@ -205,7 +205,7 @@ export interface WritApi {
     status(): Promise<InjectionStatus>
     repair(): Promise<InjectionStatus>
     restartOpencode(): Promise<InjectionStatus>
-    removePlugin(): Promise<InjectionStatus>
+    removePlugin(confirm: boolean): Promise<InjectionStatus>
     setDefaults(ids: string[]): Promise<AppConfig>
     setEnabled(enabled: boolean): Promise<AppConfig>
   }

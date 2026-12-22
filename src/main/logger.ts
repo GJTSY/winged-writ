@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { LOGS_DIR } from '../core/paths.js'
 import { ensureDir } from '../core/fs-utils.js'
@@ -13,10 +14,15 @@ const MAX_DEPTH = 6
 const MAX_ARRAY_ITEMS = 100
 const MAX_OBJECT_KEYS = 200
 const MAX_DISK_TAIL_BYTES = 256 * 1024
+const LOG_FILE_MAX_BYTES = 2 * 1024 * 1024
+const LOG_FILE_ROTATIONS = 5
 const recentErrors: string[] = []
 
 const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|pwd|authorization|cookie|api[-_]?key)/i
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const WINDOWS_ABSOLUTE_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`<>|:*?]+\\)*[^\\\s"'`<>|:*?]*/g
+const UNC_ABSOLUTE_PATH_RE = /\\\\[^\\\s"'`<>|:*?]+\\[^\\\s"'`<>|:*?]+(?:\\[^\s"'`<>|:*?]*)*/g
+const POSIX_USER_PATH_RE = /(?:\/Users\/|\/home\/)[^\s"'`<>|]+/g
 const KEY_VALUE_RE =
   /\b(authorization|proxy-authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|token|client[_-]?secret|secret|password|passwd|pwd|cookie|set-cookie|api[_-]?key)\b(["']?\s*[:=]\s*)((?:(?:Bearer|Basic)\s+\S+)|"[^"]*"|'[^']*'|[^\s,;&"']+)/gi
 
@@ -25,7 +31,22 @@ const KEY_VALUE_RE =
  * token/secret/password/cookie/authorization 之类的 key=value 片段。
  */
 export function redactLogText(value: string): string {
-  return value.replace(BEARER_RE, 'Bearer ***').replace(KEY_VALUE_RE, '$1$2***')
+  let next = value
+    .replace(BEARER_RE, 'Bearer ***')
+    .replace(KEY_VALUE_RE, '$1$2***')
+    .replace(WINDOWS_ABSOLUTE_PATH_RE, '<path>')
+    .replace(UNC_ABSOLUTE_PATH_RE, '<path>')
+    .replace(POSIX_USER_PATH_RE, '<path>')
+  try {
+    const username = os.userInfo().username
+    if (username && username.length >= 4) {
+      const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      next = next.replace(new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'gi'), '<user>')
+    }
+  } catch {
+    // User lookup may be unavailable in restricted environments.
+  }
+  return next
 }
 
 function truncate(value: string, maxLength: number): string {
@@ -175,11 +196,34 @@ function formatLine(level: string, message: string, details?: unknown): string {
 
 let writeChain: Promise<void> = Promise.resolve()
 
+async function rotateLogIfNeeded(incomingBytes: number): Promise<void> {
+  const stat = await fs.stat(LOG_FILE).catch(() => null)
+  if (!stat?.isFile() || stat.size + incomingBytes <= LOG_FILE_MAX_BYTES) return
+  for (let index = LOG_FILE_ROTATIONS - 1; index >= 1; index -= 1) {
+    try {
+      await fs.rename(`${LOG_FILE}.${index}`, `${LOG_FILE}.${index + 1}`)
+    } catch {
+      // Older rotation slot may not exist.
+    }
+  }
+  try {
+    await fs.rename(LOG_FILE, `${LOG_FILE}.1`)
+  } catch {
+    // If rotation fails, fall back to appending so diagnostics are not lost.
+  }
+  try {
+    await fs.rm(`${LOG_FILE}.${LOG_FILE_ROTATIONS + 1}`, { force: true })
+  } catch {
+    // Best effort cleanup.
+  }
+}
+
 function enqueueLineWrite(line: string): void {
   writeChain = writeChain.then(
     async () => {
       try {
         await ensureDir(LOGS_DIR)
+        await rotateLogIfNeeded(Buffer.byteLength(line, 'utf8') + 1)
         await fs.appendFile(LOG_FILE, `${line}\n`, 'utf8')
       } catch {
         // Logging failures (disk full, permission, locked file) must never take the app down.
@@ -248,29 +292,35 @@ export async function readRecentErrorsFromLog(
 ): Promise<string[]> {
   const maxLines = Math.max(1, Math.floor(options.maxLines ?? MAX_RECENT_ERRORS))
   const file = options.logFile ?? LOG_FILE
-  try {
-    const stat = await fs.stat(file)
-    if (!stat.isFile() || stat.size === 0) return []
-    const start = Math.max(0, stat.size - MAX_DISK_TAIL_BYTES)
-    const length = stat.size - start
-    const handle = await fs.open(file, 'r')
+  const files = [file, ...Array.from({ length: LOG_FILE_ROTATIONS }, (_, index) => `${file}.${index + 1}`)]
+  const lines: string[] = []
+  for (const candidate of files) {
     try {
-      const buffer = Buffer.alloc(length)
-      const { bytesRead } = await handle.read(buffer, 0, length, start)
-      let text = buffer.subarray(0, bytesRead).toString('utf8')
-      if (start > 0) {
-        const firstNewline = text.indexOf('\n')
-        text = firstNewline >= 0 ? text.slice(firstNewline + 1) : ''
+      const stat = await fs.stat(candidate)
+      if (!stat.isFile() || stat.size === 0) continue
+      const start = Math.max(0, stat.size - MAX_DISK_TAIL_BYTES)
+      const length = stat.size - start
+      const handle = await fs.open(candidate, 'r')
+      try {
+        const buffer = Buffer.alloc(length)
+        const { bytesRead } = await handle.read(buffer, 0, length, start)
+        let text = buffer.subarray(0, bytesRead).toString('utf8')
+        if (start > 0) {
+          const firstNewline = text.indexOf('\n')
+          text = firstNewline >= 0 ? text.slice(firstNewline + 1) : ''
+        }
+        const errorLines = text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.includes('[ERROR]'))
+        lines.unshift(...errorLines)
+      } finally {
+        await handle.close()
       }
-      return text
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.includes('[ERROR]'))
-        .slice(-maxLines)
-    } finally {
-      await handle.close()
+    } catch {
+      // Try older rotated files or return what is available.
     }
-  } catch {
-    return []
+    if (lines.length >= maxLines) break
   }
+  return lines.slice(-maxLines)
 }

@@ -8,7 +8,8 @@ import {
   clearInjectionRestartRequired,
   getInjectionStatus,
   installInjectionPlugin,
-  syncInjectionState
+  syncInjectionState,
+  writeInjectionMigrationErrors
 } from './skill-injection.js'
 import { restartOpencodeService } from './opencode.js'
 
@@ -76,6 +77,9 @@ export async function migrateProjectsForInjection(): Promise<InjectionMigrationR
       })
     }
   }
+  await writeInjectionMigrationErrors(
+    result.errors.map((item) => `${item.projectName || item.projectId}: ${item.error}`)
+  )
   await syncInjectionState()
   return result
 }
@@ -101,12 +105,13 @@ export async function ensureInjectionSetup(): Promise<InjectionMigrationResult> 
 export async function repairInjectionSetup(): Promise<{
   plugin: Awaited<ReturnType<typeof installInjectionPlugin>> | null
   state: Awaited<ReturnType<typeof syncInjectionState>>
+  migration: InjectionMigrationResult
 }> {
-  await migrateProjectsForInjection().catch(() => ({ migratedProjects: 0, cleanedPolicies: 0, errors: [] }))
+  const migration = await migrateProjectsForInjection()
   const config = await loadAppConfig()
   const state = await syncInjectionState({ force: true })
   const plugin = config.injection.enabled ? await installInjectionPlugin() : null
-  return { plugin, state }
+  return { plugin, state, migration }
 }
 
 export async function restartOpencodeForInjection(): Promise<InjectionStatus> {

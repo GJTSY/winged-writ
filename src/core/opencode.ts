@@ -220,6 +220,123 @@ async function cacheOpencodeStatus(status: OpencodeStatus): Promise<void> {
   }
 }
 
+export interface OpencodeServiceProcessInfo {
+  kind: 'running' | 'not-running' | 'unknown'
+  pid?: number
+  startedAt?: number
+  url?: string
+}
+
+interface ServiceProcessCache {
+  value: OpencodeServiceProcessInfo
+  at: number
+}
+
+let serviceProcessCache: ServiceProcessCache | undefined
+
+async function resolveWindowsPowerShell(): Promise<string> {
+  const root = process.env.SystemRoot || process.env.windir
+  if (root) {
+    for (const candidate of [
+      path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      path.join(root, 'Sysnative', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    ]) {
+      if (await pathExists(candidate)) return candidate
+    }
+  }
+  return 'powershell.exe'
+}
+
+async function queryWindowsServiceProcess(port: number | undefined): Promise<{ pid: number; startedAt: number } | null> {
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    port ? `$port = ${Math.floor(port)}` : '$port = 0',
+    '$proc = $null',
+    'if ($port -gt 0) {',
+    '  $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1',
+    '  if ($conn) { $proc = Get-CimInstance Win32_Process -Filter ("ProcessId = " + [int]$conn.OwningProcess) -ErrorAction SilentlyContinue }',
+    '}',
+    'if (-not $proc) {',
+    '  $proc = Get-CimInstance Win32_Process -Filter "Name = \'opencode.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "serve\\s+--service" } | Select-Object -First 1',
+    '}',
+    'if ($proc) {',
+    '  $start = $null',
+    '  try { $start = [int64]([DateTimeOffset]$proc.CreationDate).ToUnixTimeMilliseconds() } catch { }',
+    '  if ($null -ne $start) { Write-Output (@{ pid = [int]$proc.ProcessId; startedAt = $start } | ConvertTo-Json -Compress) }',
+    '}'
+  ].join('\n')
+  try {
+    const exe = await resolveWindowsPowerShell()
+    const { stdout } = await execFileAsync(
+      exe,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true, timeout: 6000, maxBuffer: 1024 * 1024 }
+    )
+    const line = stdout
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .find((item) => item.startsWith('{'))
+    if (!line) return null
+    const parsed = JSON.parse(line) as { pid?: unknown; startedAt?: unknown }
+    const pid = Number(parsed.pid)
+    const startedAt = Number(parsed.startedAt)
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(startedAt) || startedAt <= 0) return null
+    return { pid, startedAt }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 查找当前活跃的 OpenCode 共享服务进程（PID/启动时间），用于判断已安装插件是否已加载。
+ * 无法确认时返回 unknown，由调用方保守处理。
+ */
+export async function getOpencodeServiceProcessInfo(force = false): Promise<OpencodeServiceProcessInfo> {
+  if (!force && serviceProcessCache && Date.now() - serviceProcessCache.at < 2000) {
+    return serviceProcessCache.value
+  }
+  let result: OpencodeServiceProcessInfo
+  const bin = await resolveOpencodeBin()
+  if (!bin) {
+    result = { kind: 'not-running' }
+  } else {
+    let serviceUrl: string | undefined
+    try {
+      const output = await runCommand(bin, ['service', 'status'], 8000)
+      serviceUrl = output.match(/https?:\/\/[^\s]+/)?.[0]
+    } catch (error) {
+      const stdout = (error as { stdout?: string }).stdout ?? ''
+      serviceUrl = stdout.match(/https?:\/\/[^\s]+/)?.[0]
+    }
+    if (!serviceUrl) {
+      result = { kind: 'not-running' }
+    } else if (process.platform === 'win32') {
+      let port: number | undefined
+      try {
+        const parsed = new URL(serviceUrl)
+        if (parsed.port) port = Number(parsed.port)
+        else if (parsed.protocol === 'https:') port = 443
+        else port = 80
+      } catch {
+        port = undefined
+      }
+      const processInfo = await queryWindowsServiceProcess(port)
+      result = processInfo
+        ? { kind: 'running', pid: processInfo.pid, startedAt: processInfo.startedAt, url: serviceUrl }
+        : { kind: 'unknown', url: serviceUrl }
+    } else {
+      result = { kind: 'unknown', url: serviceUrl }
+    }
+  }
+  serviceProcessCache = { value: result, at: Date.now() }
+  return result
+}
+
+export function resetOpencodeServiceProcessCacheForTests(): void {
+  serviceProcessCache = undefined
+}
+
 export async function getCachedOpencodeStatus(): Promise<OpencodeStatus | null> {
   try {
     const db = await getAppDb()
@@ -250,6 +367,8 @@ export interface OpencodeMcpServerRaw {
   status: string
   title?: string
   error?: string
+  available?: boolean
+  stale?: boolean
 }
 
 function parseOpenCodeData<T>(output: string): T[] {
@@ -323,10 +442,15 @@ export async function reloadOpencode(): Promise<void> {
   statusCache = undefined
 }
 
+export function invalidateOpencodeServiceProcessCache(): void {
+  serviceProcessCache = undefined
+}
+
 export async function restartOpencodeService(): Promise<{ ok: boolean; output?: string; error?: string }> {
   try {
     const output = await runOpencode(['service', 'restart'], 30000)
     statusCache = undefined
+    invalidateOpencodeServiceProcessCache()
     return { ok: true, output: output.trim() || undefined }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }

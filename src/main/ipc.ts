@@ -30,6 +30,7 @@ import {
   reconcileInjectionSetup,
   removePluginAndDisable,
   setDefaultSkillIds,
+  ensureInjectionMigrated,
   setInjectionEnabled
 } from '../core/skill-injection.js'
 import { repairInjectionSetup, restartOpencodeForInjection } from '../core/injection-migration.js'
@@ -97,7 +98,7 @@ import { cancelUsageScan, getUsageScanState, startUsageScan } from './usage-serv
 import { detectProjectIntro, validateIntro } from '../core/intro.js'
 import { toApiError } from '../core/errors.js'
 import { installCli, installMcp } from './cli-install.js'
-import { getRecentErrors, logError } from './logger.js'
+import { getRecentErrors, logError, readRecentErrorsFromLog } from './logger.js'
 import { getApiServerInfo, restartApiServer } from './api-server.js'
 import { openInOpencode } from './opencode-launch.js'
 import { requestWatcherRefresh } from './watcher.js'
@@ -111,6 +112,17 @@ import {
 } from './resource-service.js'
 
 type Handler = (...args: any[]) => Promise<any> | any
+
+let settingsWriteQueue: Promise<unknown> = Promise.resolve()
+
+function enqueueSettingsWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = settingsWriteQueue.then(task, task)
+  settingsWriteQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
 
 function isTrustedIpcSender(event: { senderFrame?: { parent?: unknown } | null; sender: WebContents }): boolean {
   try {
@@ -156,11 +168,13 @@ function handleWithSender(
 }
 
 async function buildDiagnostics(): Promise<DiagnosticsInfo> {
-  const [config, opencode, injection] = await Promise.all([
+  const [config, opencode, injection, historicalErrors] = await Promise.all([
     loadAppConfig(),
     getOpencodeStatus(true),
-    getInjectionStatus().catch(() => undefined)
+    getInjectionStatus().catch(() => undefined),
+    readRecentErrorsFromLog({ maxLines: 80 }).catch(() => [])
   ])
+  const lastErrors = [...new Set([...historicalErrors, ...getRecentErrors()])].slice(-80)
   return {
     appVersion: app.getVersion(),
     platform: process.platform,
@@ -171,7 +185,7 @@ async function buildDiagnostics(): Promise<DiagnosticsInfo> {
     projectsPath: PROJECTS_PATH,
     globalSources: getGlobalSkillSources().map((item) => item.path),
     opencode,
-    lastErrors: getRecentErrors(),
+    lastErrors,
     injection
   }
 }
@@ -372,7 +386,8 @@ export function registerIpc(): void {
     return { name: path.basename(file), bytes: new Uint8Array(buffer) }
   })
 
-  handle(IPC.settingsUpdate, async (patch: Partial<AppConfig>, options?: SettingsUpdateOptions) => {
+  handle(IPC.settingsUpdate, (patch: Partial<AppConfig>, options?: SettingsUpdateOptions) =>
+    enqueueSettingsWrite(async () => {
     let nextPatch = patch
     if (options?.image) {
       if (!patch.ui?.appearance) throw new Error('缺少外观配置，无法保存背景')
@@ -409,6 +424,7 @@ export function registerIpc(): void {
       }
     }
 
+    if (nextPatch.injection !== undefined) await ensureInjectionMigrated()
     const before = await loadAppConfig()
     const next = await updateAppConfig(nextPatch)
     await pruneBackgrounds(next.ui.appearance.background.image)
@@ -424,7 +440,8 @@ export function registerIpc(): void {
       await reconcileInjectionSetup()
     }
     return next
-  })
+    })
+  )
   handle(IPC.injectionStatus, () => getInjectionStatus())
   handle(IPC.injectionRepair, async () => {
     await repairInjectionSetup()
@@ -434,14 +451,21 @@ export function registerIpc(): void {
     if (confirm !== true) throw new AppError('VALIDATION_ERROR', '重启 OpenCode 服务需要 confirm=true', 400)
     return restartOpencodeForInjection()
   })
-  handle(IPC.injectionRemovePlugin, () => removePluginAndDisable())
+  handle(IPC.injectionRemovePlugin, async (confirm?: boolean) => {
+    if (confirm !== true) {
+      throw new AppError('CONFIRM_REQUIRED', '停用并移除注入插件需要 confirm=true', 400)
+    }
+    return removePluginAndDisable()
+  })
   handle(IPC.injectionSetDefaults, (ids: string[]) => setDefaultSkillIds(ids))
   handle(IPC.injectionSetEnabled, (enabled: boolean) => setInjectionEnabled(enabled))
-  handle(IPC.settingsRotateToken, async () => {
-    const next = await rotateApiToken()
-    await restartApiServer()
-    return next
-  })
+  handle(IPC.settingsRotateToken, () =>
+    enqueueSettingsWrite(async () => {
+      const next = await rotateApiToken()
+      await restartApiServer()
+      return next
+    })
+  )
   handle(IPC.settingsOpencodeStatus, (force?: boolean) => getOpencodeStatus(Boolean(force)))
   handle(IPC.settingsInstallCli, () => installCli())
   handle(IPC.settingsInstallMcp, () => installMcp())

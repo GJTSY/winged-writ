@@ -71,6 +71,33 @@ export async function isPathWithinCanonicalRoot(root: string, target: string): P
   return true
 }
 
+/**
+ * 校验 target 的完整路径组件链（从卷根/共享根开始）没有符号链接/junction：
+ * 已存在的每一段 realpath 必须等于自身；不存在的后续段视为尚未创建。
+ */
+export async function isPathComponentChainCanonical(target: string): Promise<boolean> {
+  const resolved = path.resolve(target)
+  const root = path.parse(resolved).root
+  if (!root) return false
+  if (!(await isCanonicalDirectory(root))) return false
+  const relative = path.relative(root, resolved)
+  const parts = relative.split(path.sep).filter(Boolean)
+  let cursor = root
+  for (const part of parts) {
+    cursor = path.join(cursor, part)
+    try {
+      const stat = await fs.lstat(cursor)
+      if (stat.isSymbolicLink()) return false
+      const real = await fs.realpath(cursor)
+      if (!isSamePath(real, cursor)) return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true
+      return false
+    }
+  }
+  return true
+}
+
 /** 严格位于目录内且路径段不含链接；root 必须存在。 */
 export async function isExistingFileWithinCanonicalRoot(root: string, file: string): Promise<boolean> {
   if (!(await isPathWithinCanonicalRoot(root, file))) return false

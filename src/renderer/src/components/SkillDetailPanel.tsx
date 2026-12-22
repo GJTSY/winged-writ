@@ -295,6 +295,7 @@ export function SkillDetailPanel({
 
   const saveMeta = async () => {
     if (!detail || !detail.editable) return
+    const context = { skillKey, projectPath }
     setSaving(true)
     try {
       const updated = await window.writ.skills.updateMeta(
@@ -308,30 +309,37 @@ export function SkillDetailPanel({
         },
         projectPath
       )
+      if (!isCurrentContext(context)) return
       applySummary(updated)
       setMetaDirty(false)
       notify('技能信息已保存', 'success')
       onChanged?.()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setSaving(false)
+      if (isCurrentContext(context)) setSaving(false)
     }
   }
 
   const saveBody = async () => {
     if (!detail || !detail.editable) return
+    const context = { skillKey, projectPath }
     setSaving(true)
     try {
       const updated = await window.writ.skills.updateBody(skillKey, body, projectPath)
+      if (!isCurrentContext(context)) return
       applySummary(updated)
       setBodyDirty(false)
       notify('提示词已保存', 'success')
       onChanged?.()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setSaving(false)
+      if (isCurrentContext(context)) setSaving(false)
     }
   }
 
@@ -361,17 +369,22 @@ export function SkillDetailPanel({
 
   const saveRaw = async () => {
     if (!detail || !detail.editable) return
+    const context = { skillKey, projectPath }
     setSaving(true)
     try {
       await window.writ.skills.updateRaw(skillKey, raw, projectPath)
+      if (!isCurrentContext(context)) return
       setRawDirty(false)
       notify('SKILL.md 原文已保存', 'success')
       await load()
+      if (!isCurrentContext(context)) return
       onChanged?.()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setSaving(false)
+      if (isCurrentContext(context)) setSaving(false)
     }
   }
 
@@ -417,41 +430,52 @@ export function SkillDetailPanel({
     setSaving(true)
     try {
       await window.writ.skills.writeFile(skillKey, target.path, fileContent, projectPath)
-      if (isCurrentContext(context) && selectedFileRef.current?.path === target.path) {
+      if (!isCurrentContext(context)) return
+      if (selectedFileRef.current?.path === target.path) {
         setFileDirty(false)
       }
       notify('文件已保存', 'success')
       await refreshFiles()
+      if (!isCurrentContext(context)) return
       onChanged?.()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setSaving(false)
+      if (isCurrentContext(context)) setSaving(false)
     }
   }
 
   const createFile = async () => {
     if (!detail?.editable) return
+    const context = { skillKey, projectPath }
     const relative = newFilePath.trim().replaceAll('\\', '/')
     if (!relative) return
     try {
       await window.writ.skills.createFile(skillKey, relative, '', projectPath)
+      if (!isCurrentContext(context)) return
       setNewFileOpen(false)
       setNewFilePath('')
       await refreshFiles()
+      if (!isCurrentContext(context)) return
       notify('文件已创建', 'success')
       setTab(relative.startsWith('scripts') || /\.(py|js|ts|ps1|sh)$/.test(relative) ? 'code' : 'references')
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     }
   }
 
   const deleteFile = async () => {
     if (!selectedFile || !detail?.editable) return
     const target = selectedFile
+    const context = { skillKey, projectPath }
     if (!window.confirm(`删除文件 ${target.path}？会移动到羽书回收站。`)) return
     try {
       await window.writ.skills.deleteFile(skillKey, target.path, projectPath)
+      if (!isCurrentContext(context)) return
       if (selectedFileRef.current?.path === target.path) {
         fileSeqRef.current += 1
         selectedFileRef.current = null
@@ -462,27 +486,36 @@ export function SkillDetailPanel({
         setFileLoading(false)
       }
       await refreshFiles()
+      if (!isCurrentContext(context)) return
       notify('文件已移入回收站', 'success')
       onChanged?.()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     }
   }
 
   const trashSkill = async () => {
     if (!detail?.editable) return
+    const context = { skillKey, projectPath }
     setDeleting(true)
     try {
       const result = await window.writ.skills.trash(skillKey, projectPath)
+      if (!isCurrentContext(context)) return
       notify(`技能已移入回收站：${shortPath(result.trashPath ?? '')}`, 'success')
       onChanged?.()
       setNavigationGuard(null)
       onClose()
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error')
+      if (isCurrentContext(context)) {
+        notify(error instanceof Error ? error.message : String(error), 'error')
+      }
     } finally {
-      setDeleting(false)
-      setTrashOpen(false)
+      if (isCurrentContext(context)) {
+        setDeleting(false)
+        setTrashOpen(false)
+      }
     }
   }
 

@@ -6,7 +6,7 @@
 
 ## 项目现状
 
-当前是 **v0.7.2**，已经完成并在 Windows 11 上实测：
+当前是 **v0.7.3**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.6.6 + Node.js 24
 - 技能扫描与统一目录：全局、项目、兼容目录、OpenCode 内置、MCP 服务器、第三方插件/运行时与羽书自身技能
@@ -72,7 +72,7 @@
 - 首次启动会把旧数据目录中的 `config.json`、`projects.json`、数据库和备份复制到 `%APPDATA%\羽书`；旧目录保留，可回滚。
 - 旧项目里的 `.skilldeck` 元数据仍可读取；首次保存或同步后会生成 `.writ`，不会删除旧目录。
 - 旧 `skilldeck` 命令不再提供，之后统一使用 `writ`。
-- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。0.7.2 修复插件与 OpenCode 内置 skill transform 的注册顺序竞争：前置订阅 `skill.updated` 并在内置 transform 之后把自身 transform 重新追加到末尾，所有项目 location 启动后都稳定只显示注入集合。
+- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。0.7.2 修复插件与 OpenCode 内置 skill transform 的注册顺序竞争：前置订阅 `skill.updated` 并在内置 transform 之后把自身 transform 重新追加到末尾，所有项目 location 启动后都稳定只显示注入集合。0.7.3 按复核补齐：真实 `ctx.skill.list()` `{location,data}` 契约与 fail-open 转换、严格状态校验、`restartRequired` 绑定活跃共享服务 PID/启动时间且无法确认时保守提示、跨进程注入状态/配置写锁、CLI/MCP 首次写入前幂等迁移与错误可见、按来源独立保留离线缓存并标 `available=false/stale=true`、验证负向结果持久化、移除插件主进程 confirm、日志轮转与路径脱敏、GUI/MCP 诊断读取历史错误、全项目写入口的 `PROJECT_RECOVERY_REQUIRED`(409) 阻塞、预设 `presetSkillIds` 保留默认与手选。
 
 ### 从源码运行
 
@@ -438,7 +438,7 @@ writ skills create my-skill --name "..." --description "..." --scope project --p
 writ skills validate <key> [--project <project>]
 writ skills trash <key> --confirm
 writ injection status [--json]
-writ injection sync [--json]
+writ injection sync [--json]     # 与 repair 同义：幂等迁移、强制重建状态并安装/修复注入插件
 writ injection repair [--json]
 writ injection restart-opencode --yes [--json]         # 重启 OpenCode 共享服务以加载更新后的注入插件
 writ injection remove-plugin --yes [--json]            # 关闭注入并移除羽书注入插件
@@ -474,7 +474,7 @@ writ usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebu
 writ usage-status [--json]
 writ backup create [--scope global|project] [--project <idOrPath>] [--include-compat] [--note <text>]
 writ backup list [--json]
-writ backup restore <id> [--target global|project] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
+writ backup restore <id> [--target global|project|original] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
 writ backup export <id> <path> [--overwrite]
 writ backup import <path>
 writ backup delete <id> --yes
@@ -528,7 +528,7 @@ MCP 通过 stdio 运行，不要求桌面应用一直打开；但它需要本机
 - 端口被占用时自动尝试后续端口，并把实际端口写回配置
 - 请求体/查询参数做运行时校验，错误响应使用统一的 `{ error: { code, message, details? } }`；未知异常返回 500，缺少确认返回 400 `CONFIRM_REQUIRED`（query 或 JSON body 的 `confirm`/`yes` 均可）
 - `PATCH /api/v1/settings` 允许修改非 `api` 设置（包括 `projects.defaultRoot` 与 `injection.*`），但拒绝任何 `api` 字段；API 开关/端口/token 请在桌面应用设置页管理
-- 注入与默认技能：`GET /api/v1/injection/status`、`POST /api/v1/injection/repair|sync`、`POST /api/v1/injection/restart-opencode?confirm=true`、`POST /api/v1/injection/remove-plugin?confirm=true`、`GET/PUT /api/v1/default-skills`；项目 skills 响应包含 `registryPlugins`
+- 注入与默认技能：`GET /api/v1/injection/status`、`POST /api/v1/injection/repair|sync`（二者同义：幂等迁移、强制重建状态并安装/更新插件，可能置 `restartRequired`）、`POST /api/v1/injection/restart-opencode?confirm=true`、`POST /api/v1/injection/remove-plugin?confirm=true`、`GET/PUT /api/v1/default-skills`；项目/skills 响应包含 `registryPlugins` 与按来源的 `opencodeError`，`/injection/status` 含 `catalogSources`、`migrationErrors` 与 `restartReason`
 - `POST /api/v1/projects/:id/skills/verify` 支持可选 `{ deep, model }`（默认仅静态检查；`deep=true` 才调用模型）
 - `/openapi.json` 提供完整路由、安全声明、参数与基础请求/响应 schema，并由测试校验与路由一致
 
@@ -578,6 +578,8 @@ GET    /api/v1/usage/status
 DELETE /api/v1/usage/history?confirm=true
 GET    /api/v1/settings                         # token 打码为 ***
 PATCH  /api/v1/settings                         # 含 projects.defaultRoot、injection.*；拒绝 api.*；未知字段会被拒绝
+GET    /api/v1/intro/template
+GET    /api/v1/opencode/status
 GET    /api/v1/injection/status
 POST   /api/v1/injection/repair
 POST   /api/v1/injection/sync
@@ -597,6 +599,7 @@ POST   /api/v1/skill-backups/:id/restore
 POST   /api/v1/skill-backups/:id/export         # { targetPath, overwrite? }，默认拒绝覆盖已有 zip
 DELETE /api/v1/skill-backups/:id?confirm=true
 GET    /openapi.json                            # 公开
+GET    /health                                  # 公开
 GET    /api/v1/openapi.json                     # 需 Bearer
 ```
 

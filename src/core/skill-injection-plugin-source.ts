@@ -1,9 +1,8 @@
-export const INJECTION_PLUGIN_ID = 'winged-writ.injection'
-export const INJECTION_PLUGIN_FILENAME = 'winged-writ-injection.js'
+export { INJECTION_PLUGIN_ID, INJECTION_PLUGIN_FILENAME } from '../shared/injection.js'
 export const INJECTION_STATE_FILENAME = 'opencode-injection.json'
 export const INJECTION_RUNTIME_FILENAME = 'opencode-injection-runtime.json'
 export const INJECTION_STATE_SCHEMA_VERSION = 1
-export const INJECTION_PLUGIN_VERSION = '0.7.2'
+export const INJECTION_PLUGIN_VERSION = '0.7.3'
 export const INJECTION_CATALOG_PROBE_DIRNAME = 'injection-catalog-probe'
 
 export const INJECTION_PLUGIN_SOURCE = String.raw`// Winged Writ (羽书) OpenCode skill injection plugin.
@@ -13,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const PLUGIN_ID = 'winged-writ.injection'
-const PLUGIN_VERSION = '0.7.2'
+const PLUGIN_VERSION = '0.7.3'
 const SCHEMA_VERSION = 1
 const STATE_FILE = 'opencode-injection.json'
 const RUNTIME_FILE = 'opencode-injection-runtime.json'
@@ -26,28 +25,59 @@ function statePath() {
   return path.join(dataDir, STATE_FILE)
 }
 
+function invalidState() {
+  return { valid: false, enabled: false, defaultSkillIds: [], projects: [], projectRoots: [] }
+}
+
+// Keep this validation in sync with the host InjectionStateSchema so malformed
+// files fail-open (disabled, no filtering) instead of becoming an empty allowlist.
 function normalizeState(raw) {
-  if (!raw || typeof raw !== 'object' || raw.schemaVersion !== SCHEMA_VERSION) {
-    return { enabled: false, defaultSkillIds: [], projects: [] }
+  if (!raw || typeof raw !== 'object') return invalidState()
+  if (raw.schemaVersion !== SCHEMA_VERSION) return invalidState()
+  if (typeof raw.revision !== 'string' || typeof raw.updatedAt !== 'string') return invalidState()
+  if (typeof raw.enabled !== 'boolean') return invalidState()
+  if (!Array.isArray(raw.defaultSkillIds)) return invalidState()
+  if (!raw.defaultSkillIds.every((id) => typeof id === 'string')) return invalidState()
+  if (!Array.isArray(raw.projects)) return invalidState()
+  const projects = []
+  for (const item of raw.projects) {
+    if (!item || typeof item !== 'object') return invalidState()
+    if (typeof item.id !== 'string') return invalidState()
+    if (typeof item.path !== 'string' || !item.path) return invalidState()
+    if (typeof item.canonicalPath !== 'string' || !item.canonicalPath) return invalidState()
+    if (typeof item.injectionEnabled !== 'boolean') return invalidState()
+    if (!Array.isArray(item.activeSkillIds)) return invalidState()
+    if (!item.activeSkillIds.every((id) => typeof id === 'string')) return invalidState()
+    projects.push({
+      id: item.id,
+      path: item.path,
+      canonicalPath: item.canonicalPath,
+      injectionEnabled: item.injectionEnabled,
+      activeSkillIds: item.activeSkillIds.slice()
+    })
   }
-  if (raw.enabled !== true) return { enabled: false, defaultSkillIds: [], projects: [] }
-  const defaultSkillIds = Array.isArray(raw.defaultSkillIds)
-    ? raw.defaultSkillIds.filter((item) => typeof item === 'string')
-    : []
-  const projects = Array.isArray(raw.projects)
-    ? raw.projects
-        .filter((item) => item && typeof item === 'object' && typeof item.path === 'string')
-        .map((item) => ({
-          id: typeof item.id === 'string' ? item.id : '',
-          path: item.path,
-          canonicalPath: typeof item.canonicalPath === 'string' ? item.canonicalPath : item.path,
-          injectionEnabled: item.injectionEnabled !== false,
-          activeSkillIds: Array.isArray(item.activeSkillIds)
-            ? item.activeSkillIds.filter((id) => typeof id === 'string')
-            : []
-        }))
-    : []
-  return { enabled: true, defaultSkillIds, projects }
+  const state = {
+    valid: true,
+    enabled: raw.enabled,
+    defaultSkillIds: raw.defaultSkillIds.slice(),
+    projects
+  }
+  const projectRoots = []
+  for (const project of projects) {
+    if (!project.injectionEnabled) continue
+    for (const rawRoot of [project.canonicalPath, project.path]) {
+      const root = canonical(rawRoot)
+      if (root && !projectRoots.some((entry) => entry.project === project && entry.root === root)) {
+        projectRoots.push({ project, root })
+      }
+    }
+  }
+  Object.defineProperty(state, 'projectRoots', {
+    value: projectRoots,
+    enumerable: false,
+    configurable: true
+  })
+  return state
 }
 
 function readState(file) {
@@ -55,7 +85,7 @@ function readState(file) {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
     return normalizeState(parsed)
   } catch {
-    return { enabled: false, defaultSkillIds: [], projects: [] }
+    return invalidState()
   }
 }
 
@@ -87,8 +117,8 @@ function isInside(candidate, root) {
   return candidate.startsWith(root + separator)
 }
 
-function allowedForLocation(state, location, catalogProbe) {
-  if (!state || state.enabled !== true) return null
+function allowedForLocation(state, location, catalogProbeRaw) {
+  if (!state || state.valid !== true || state.enabled !== true) return null
   const rawCandidates = [
     location && location.directory,
     location && location.project && location.project.directory,
@@ -99,19 +129,19 @@ function allowedForLocation(state, location, catalogProbe) {
     const normalized = canonical(value)
     if (normalized && !candidates.includes(normalized)) candidates.push(normalized)
   }
-  if (catalogProbe && candidates.some((candidate) => isInside(candidate, catalogProbe))) return null
+  // 探测目录只豁免目录本身，不接受其后代（否则位于 probe 子树的项目会完全失去过滤）。
+  const catalogProbe = canonical(catalogProbeRaw)
+  if (catalogProbe && candidates.some((candidate) => candidate === catalogProbe)) return null
   let matched
   let matchedLength = -1
-  for (const project of state.projects) {
-    if (!project || project.injectionEnabled === false) continue
-    for (const rawRoot of [project.canonicalPath, project.path]) {
-      const root = canonical(rawRoot)
-      if (!root) continue
-      for (const candidate of candidates) {
-        if (isInside(candidate, root) && root.length > matchedLength) {
-          matched = project
-          matchedLength = root.length
-        }
+  const roots = Array.isArray(state.projectRoots) ? state.projectRoots : []
+  for (const entry of roots) {
+    if (!entry || !entry.project || !entry.root) continue
+    if (entry.project.injectionEnabled === false) continue
+    for (const candidate of candidates) {
+      if (isInside(candidate, entry.root) && entry.root.length > matchedLength) {
+        matched = entry.project
+        matchedLength = entry.root.length
       }
     }
   }
@@ -123,24 +153,34 @@ export default {
   id: PLUGIN_ID,
   async setup(ctx) {
     const file = statePath()
-    const catalogProbe = canonical(path.join(path.dirname(file), CATALOG_PROBE_DIR))
+    const catalogProbeRaw = path.join(path.dirname(file), CATALOG_PROBE_DIR)
     try {
       const runtimeFile = path.join(path.dirname(file), RUNTIME_FILE)
       fs.mkdirSync(path.dirname(runtimeFile), { recursive: true })
       const processStartedAt = Date.now() - Math.floor(process.uptime() * 1000)
-      fs.writeFileSync(
-        runtimeFile,
-        JSON.stringify(
-          { pluginVersion: PLUGIN_VERSION, loadedAt: new Date().toISOString(), processStartedAt, pid: process.pid },
-          null,
-          2
-        ) + '\n'
-      )
+      const runtime = {
+        pluginVersion: PLUGIN_VERSION,
+        loadedAt: new Date().toISOString(),
+        processStartedAt,
+        pid: process.pid,
+        instanceId: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+      }
+      const tmp = runtimeFile + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 10) + '.tmp'
+      fs.writeFileSync(tmp, JSON.stringify(runtime, null, 2) + '\n')
+      try {
+        fs.renameSync(tmp, runtimeFile)
+      } catch (error) {
+        try {
+          fs.rmSync(tmp, { force: true })
+        } catch {}
+        throw error
+      }
     } catch {}
     let state = readState(file)
-    let lastSignature = JSON.stringify(state)
+    let lastSignature = JSON.stringify(state) + '|' + JSON.stringify(state.projectRoots || [])
     let cleaned = false
     let transformHandle
+    const hookHandles = []
     let transformChain = Promise.resolve()
     const controller = new AbortController()
 
@@ -150,8 +190,8 @@ export default {
 
     function resourceId(value) {
       const text = String(value || '')
-      const marker = text.indexOf('@sha256:')
-      return marker > 0 ? text.slice(0, marker) : text
+      const match = /^(.*)@sha256:[0-9a-f]{64}$/.exec(text)
+      return match ? match[1] : text
     }
 
     function applyAllowed(editor, allowed) {
@@ -184,8 +224,9 @@ export default {
 
     function registerTransform() {
       return ctx.skill.transform((editor) => {
+        if (cleaned) return
         try {
-          const allowed = allowedForLocation(state, ctx.location, catalogProbe)
+          const allowed = allowedForLocation(state, ctx.location, catalogProbeRaw)
           if (allowed === null) return
           applyAllowed(editor, allowed)
         } catch (error) {
@@ -197,8 +238,13 @@ export default {
     async function transformIsEffective(allowed) {
       if (!ctx.skill || typeof ctx.skill.list !== 'function') return false
       try {
-        const skills = await ctx.skill.list()
-        if (!Array.isArray(skills)) return false
+        const result = await ctx.skill.list()
+        const skills = Array.isArray(result)
+          ? result
+          : result && Array.isArray(result.data)
+            ? result.data
+            : null
+        if (!skills) return false
         for (const skill of skills) {
           if (!skill || typeof skill.id !== 'string') continue
           if (!allowed.has(skill.id)) return false
@@ -210,36 +256,37 @@ export default {
       }
     }
 
+    async function disposeHandle(handle) {
+      if (!handle || typeof handle.dispose !== 'function') return
+      try {
+        await handle.dispose()
+      } catch (error) {
+        logError('transform dispose failed', error)
+      }
+    }
+
     async function applyTransformPosition(force) {
       if (cleaned) return
+      const allowed = allowedForLocation(state, ctx.location, catalogProbeRaw)
+      if (allowed === null) {
+        // 有效状态 -> 缺失/损坏/版本不符/关闭注入：撤销旧 transform，让宿主重载后 fail-open。
+        if (!transformHandle) return
+        const previous = transformHandle
+        transformHandle = undefined
+        await disposeHandle(previous)
+        return
+      }
       if (!ctx.skill || typeof ctx.skill.transform !== 'function') return
-      const allowed = allowedForLocation(state, ctx.location, catalogProbe)
-      if (allowed === null) return
       if (!force && transformHandle && (await transformIsEffective(allowed))) return
       if (cleaned) return
       const handle = await registerTransform()
       if (cleaned) {
-        try {
-          if (handle && typeof handle.dispose === 'function') await handle.dispose()
-        } catch {}
+        await disposeHandle(handle)
         return
       }
       const previous = transformHandle
       transformHandle = handle
-      if (previous && typeof previous.dispose === 'function') {
-        try {
-          await previous.dispose()
-        } catch (error) {
-          logError('transform dispose failed', error)
-        }
-      }
-      if (ctx.skill && typeof ctx.skill.reload === 'function') {
-        try {
-          await ctx.skill.reload()
-        } catch (error) {
-          logError('skill reload failed', error)
-        }
-      }
+      if (previous) await disposeHandle(previous)
     }
 
     function ensureTransformLast(force) {
@@ -254,7 +301,7 @@ export default {
     function refreshState() {
       if (cleaned) return Promise.resolve()
       const next = readState(file)
-      const signature = JSON.stringify(next)
+      const signature = JSON.stringify(next) + '|' + JSON.stringify(next.projectRoots || [])
       if (signature === lastSignature) return transformChain
       lastSignature = signature
       state = next
@@ -271,10 +318,11 @@ export default {
             types: ['skill.updated'],
             signal: controller.signal
           })) {
+            if (cleaned) break
             if (event && event.type === 'skill.updated') await ensureTransformLast(false)
           }
         } catch (error) {
-          if (!controller.signal.aborted) logError('event subscription failed', error)
+          if (!controller.signal.aborted && !cleaned) logError('event subscription failed', error)
         }
       })()
     }
@@ -291,10 +339,11 @@ export default {
 
     if (ctx.session && typeof ctx.session.hook === 'function') {
       try {
-        await ctx.session.hook('prompt', async (event) => {
+        const promptHandle = await ctx.session.hook('prompt', async (event) => {
+          if (cleaned) return
           try {
             await ensureTransformLast(false)
-            const allowed = allowedForLocation(state, ctx.location, catalogProbe)
+            const allowed = allowedForLocation(state, ctx.location, catalogProbeRaw)
             if (allowed === null) return
             if (event && event.prompt && Array.isArray(event.prompt.skills)) {
               event.prompt.skills = event.prompt.skills.filter((item) => {
@@ -307,18 +356,21 @@ export default {
             logError('prompt hook failed', error)
           }
         })
+        if (promptHandle) hookHandles.push(promptHandle)
       } catch (error) {
         logError('prompt hook registration failed', error)
       }
       for (const hookName of ['context', 'compaction', 'generate']) {
         try {
-          await ctx.session.hook(hookName, async () => {
+          const handle = await ctx.session.hook(hookName, async () => {
+            if (cleaned) return
             try {
               await ensureTransformLast(false)
             } catch (error) {
               logError('request hook failed', error)
             }
           })
+          if (handle) hookHandles.push(handle)
         } catch (error) {
           logError('request hook registration failed', error)
         }
@@ -327,11 +379,12 @@ export default {
 
     if (ctx.permission && typeof ctx.permission.hook === 'function') {
       try {
-        await ctx.permission.hook('evaluate', (event) => {
+        const evaluateHandle = await ctx.permission.hook('evaluate', (event) => {
+          if (cleaned) return
           try {
-            void ensureTransformLast(false)
             if (!event || event.action !== 'skill') return
-            const allowed = allowedForLocation(state, ctx.location, catalogProbe)
+            void ensureTransformLast(false)
+            const allowed = allowedForLocation(state, ctx.location, catalogProbeRaw)
             if (allowed === null) return
             const resources = Array.isArray(event.resources) ? event.resources : []
             if (!resources.length) return
@@ -347,6 +400,7 @@ export default {
             logError('permission hook failed', error)
           }
         })
+        if (evaluateHandle) hookHandles.push(evaluateHandle)
       } catch (error) {
         logError('permission hook registration failed', error)
       }
@@ -356,7 +410,8 @@ export default {
     // registered after ours, their skill.updated events move ours to the end.
     await ensureTransformLast(false)
 
-    return () => {
+    return async () => {
+      if (cleaned) return
       cleaned = true
       try {
         controller.abort()
@@ -364,6 +419,15 @@ export default {
       try {
         fs.unwatchFile(file, onStateStat)
       } catch {}
+      const handles = hookHandles.splice(0, hookHandles.length)
+      for (const handle of handles) {
+        try {
+          if (handle && typeof handle.dispose === 'function') await handle.dispose()
+        } catch {}
+      }
+      const previous = transformHandle
+      transformHandle = undefined
+      await disposeHandle(previous)
     }
   }
 }

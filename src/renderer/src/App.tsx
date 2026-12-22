@@ -198,6 +198,7 @@ export default function App(): ReactNode {
   const goForward = useAppStore((state) => state.goForward)
   const refreshSkills = useAppStore((state) => state.refreshSkills)
   const refreshProjects = useAppStore((state) => state.refreshProjects)
+  const refreshConfig = useAppStore((state) => state.refreshConfig)
   const refreshOpencode = useAppStore((state) => state.refreshOpencode)
   const refreshUsage = useAppStore((state) => state.refreshUsage)
   const lastHistoryNav = useRef(0)
@@ -226,12 +227,23 @@ export default function App(): ReactNode {
   }, [config])
 
   useEffect(() => {
-    const offSkills = window.writ.events.onSkillsChanged(() => {
-      void refreshSkills()
-    })
-    const offProjects = window.writ.events.onProjectsChanged(() => {
-      void refreshProjects()
-    })
+    const offSkills = window.writ.events.onSkillsChanged(() => scheduleRefresh())
+    // 事件在一次文件变化中会成对触发；合并刷新避免重复全量扫描并保留检索序号防旧覆盖新。
+    let lastRefreshAt = 0
+    let refreshTimer: number | null = null
+    const scheduleRefresh = () => {
+      const now = Date.now()
+      const wait = Math.max(0, 120 - (now - lastRefreshAt))
+      if (refreshTimer != null) return
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        lastRefreshAt = Date.now()
+        void refreshConfig()
+        // refreshProjects 内部会刷新技能，避免同一次文件事件并发两次全量扫描。
+        void refreshProjects()
+      }, wait)
+    }
+    const offProjects = window.writ.events.onProjectsChanged(() => scheduleRefresh())
     const offUsage = window.writ.events.onUsageChanged(() => {
       void refreshUsage()
     })
@@ -239,6 +251,7 @@ export default function App(): ReactNode {
       void refreshOpencode()
     })
     return () => {
+      if (refreshTimer != null) window.clearTimeout(refreshTimer)
       offSkills()
       offProjects()
       offUsage()
