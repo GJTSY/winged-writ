@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { IPC } from '../shared/ipc.js'
 import { DEFAULT_APPEARANCE, resolveWindowBackground, type AppearanceConfig } from '../shared/appearance.js'
-import { loadAppConfig } from '../core/config.js'
+import { getLastConfigWriteAt, loadAppConfig } from '../core/config.js'
 import { registerIpc } from './ipc.js'
 import { pruneBackgrounds } from './appearance-service.js'
 import { registerMediaProtocol, registerMediaScheme } from './media-protocol.js'
@@ -12,13 +12,14 @@ import { startApiServer, stopApiServer } from './api-server.js'
 import {
   refreshWatcher,
   resumeWatcher,
+  setWatcherWindowHidden,
   startRegistryWatch,
   startWatcher,
   stopWatcher,
   suspendWatcher
 } from './watcher.js'
 import { recoverPendingProjectOperations, setProjectOperationHooks } from '../core/project-lifecycle.js'
-import { scheduleStartupUsageScan } from './usage-service.js'
+import { scheduleStartupUsageScan, shutdownUsageWorker } from './usage-service.js'
 import {
   initResourceService,
   invalidateResourceProjects,
@@ -28,7 +29,11 @@ import { closeAppDb } from '../core/db.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { getOpencodeStatus } from '../core/opencode.js'
 import { ensureInjectionSetup } from '../core/injection-migration.js'
-import { syncInjectionState } from '../core/skill-injection.js'
+import {
+  getLastInjectionPluginWriteAt,
+  getLastInjectionStateWriteAt,
+  syncInjectionState
+} from '../core/skill-injection.js'
 import { APP_DATA_DIR } from '../core/paths.js'
 import { logError, logInfo } from './logger.js'
 
@@ -216,17 +221,38 @@ if (!gotLock) {
       broadcast(IPC.eventSkillsChanged)
       broadcast(IPC.eventProjectsChanged)
     }
+    const suppressSelfWriteEvent = (event: { source: 'registry' | 'plugin'; file?: string }): boolean => {
+      const now = Date.now()
+      if (event.source === 'plugin') return now - getLastInjectionPluginWriteAt() < 800
+      if (event.file === 'opencode-injection.json') return now - getLastInjectionStateWriteAt() < 800
+      if (event.file === 'config.json') return now - getLastConfigWriteAt() < 800
+      return false
+    }
     try {
       await startWatcher(handleProjectFilesChange)
-      startRegistryWatch(() => {
+      startRegistryWatch((event) => {
+        if (suppressSelfWriteEvent(event)) return
         handleProjectFilesChange()
         invalidateResourceProjects()
-        void refreshWatcher().catch((error) => {
-          logError('刷新文件监听失败', error)
-        })
+        if (event.source === 'registry') {
+          void refreshWatcher().catch((error) => {
+            logError('刷新文件监听失败', error)
+          })
+        }
       })
     } catch (error) {
       logError('文件监听启动失败', error)
+    }
+    if (mainWindow) {
+      const onHidden = (): void => setWatcherWindowHidden(true)
+      const onVisible = (): void => {
+        setWatcherWindowHidden(false)
+        handleProjectFilesChange()
+      }
+      mainWindow.on('hide', onHidden)
+      mainWindow.on('minimize', onHidden)
+      mainWindow.on('show', onVisible)
+      mainWindow.on('restore', onVisible)
     }
     setProjectOperationHooks({
       beforeFilesystemChange: suspendWatcher,
@@ -260,6 +286,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    shutdownUsageWorker()
     shutdownResourceService()
     void stopWatcher()
     void stopApiServer()

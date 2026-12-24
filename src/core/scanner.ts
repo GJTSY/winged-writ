@@ -16,6 +16,7 @@ import { isCanonicalDirectory } from './path-identity.js'
 import { lintSkillContent } from './skill-lint.js'
 import type { RegisteredSkill } from './opencode.js'
 import { saveSkillCache } from './skill-cache.js'
+import { applySkillClassificationStaleness, attachSkillClassifications } from './skill-classification.js'
 import {
   GLOBAL_CATALOG_LOCATION_KEY,
   readRegistryPluginCatalog,
@@ -77,7 +78,8 @@ interface RawSkill {
 }
 
 function slug(value: string): string {
-  return createHash('sha1').update(value).digest('hex').slice(0, 10)
+  const normalized = process.platform === 'win32' ? value.toLowerCase() : value
+  return createHash('sha1').update(normalized).digest('hex').slice(0, 10)
 }
 
 function skillKey(sourceId: string, id: string, skillFile: string): string {
@@ -473,7 +475,35 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
         const match = registeredByPath.get(toPosix(skill.skillFilePath).toLowerCase())
         if (match) skill.registered = true
       }
-      for (const skill of registry.skills) mergeRegistrySkill(skill)
+      // 项目视图注册表中的生效定义若本身就是项目文件技能，该文件为实际生效项，
+      // 不能让探针目录里的同名非文件定义把它标成 shadowed。
+      const effectiveProjectFileIds = new Set<string>()
+      if (options.projectPath) {
+        for (const entry of registered) {
+          if (!entry.id || !entry.path || entry.path.startsWith('skill://')) continue
+          const entryPath = toPosix(entry.path).toLowerCase()
+          const effectiveFile = all.find(
+            (skill) =>
+              skill.sourceKind === 'file' &&
+              skill.id === entry.id &&
+              toPosix(skill.skillFilePath).toLowerCase() === entryPath
+          )
+          if (!effectiveFile) continue
+          effectiveProjectFileIds.add(effectiveFile.id)
+          for (const other of all) {
+            if (other.id === effectiveFile.id && other !== effectiveFile && other.sourceKind === 'file') {
+              other.shadowed = true
+              other.registered = false
+            }
+          }
+          effectiveFile.shadowed = false
+          effectiveFile.registered = true
+        }
+      }
+      for (const skill of registry.skills) {
+        if (effectiveProjectFileIds.has(skill.id) && skill.sourceKind !== 'file') continue
+        mergeRegistrySkill(skill)
+      }
       if (options.projectPath) {
         for (const skill of summarizeRegisteredSkills(
           registered,
@@ -519,10 +549,11 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
     return a.name.localeCompare(b.name, 'zh-CN')
   })
 
-  await saveSkillCache(all, options.projectPath)
+  const skills = await attachSkillClassifications(all, { projectPath: options.projectPath })
+  await saveSkillCache(skills, options.projectPath)
 
   return {
-    skills: all,
+    skills,
     sources,
     registered,
     registryPlugins,
@@ -540,13 +571,16 @@ export async function getSkillDetail(key: string, options: ScanOptions = {}): Pr
   const summary = findSkill(scan.skills, key)
   if (!summary) throw new Error(`Skill not found: ${key}`)
   if (summary.scope === 'builtin' || summary.sourcePath === 'skill://' || !path.isAbsolute(summary.skillFilePath)) {
-    return {
-      ...summary,
-      frontmatter: { name: summary.name, description: summary.description },
-      body: summary.description,
-      raw: '',
-      files: []
-    }
+    return applySkillClassificationStaleness(
+      {
+        ...summary,
+        frontmatter: { name: summary.name, description: summary.description },
+        body: summary.description,
+        raw: '',
+        files: []
+      },
+      { projectPath: options.projectPath }
+    )
   }
   const info = await readTextFile(summary.skillFilePath)
   const document = parseSkillDocument(info.text)
@@ -564,13 +598,16 @@ export async function getSkillDetail(key: string, options: ScanOptions = {}): Pr
       }
     ]
   }
-  return {
-    ...summary,
-    frontmatter: document.frontmatter,
-    body: document.body,
-    raw: info.text,
-    files
-  }
+  return applySkillClassificationStaleness(
+    {
+      ...summary,
+      frontmatter: document.frontmatter,
+      body: document.body,
+      raw: info.text,
+      files
+    },
+    { projectPath: options.projectPath }
+  )
 }
 
 export async function readSkillFile(

@@ -1,4 +1,13 @@
 import type { AppearanceConfig } from './appearance.js'
+import type { SkillClassification } from './skill-classification.js'
+
+export type {
+  SkillClassification,
+  SkillClassificationOrigin,
+  SkillClassificationPatch,
+  SkillScenario,
+  SkillTierChar
+} from './skill-classification.js'
 
 export type SkillScope = 'builtin' | 'global' | 'project' | 'compat' | 'custom' | 'mcp' | 'plugin'
 export type SkillSourceKind = 'file' | 'builtin' | 'mcp' | 'plugin'
@@ -63,6 +72,7 @@ export interface SkillSummary {
   available?: boolean
   stale?: boolean
   lastSeenAt?: string
+  classification?: SkillClassification
 }
 
 export interface SkillDetail extends SkillSummary {
@@ -87,6 +97,7 @@ export interface CreateSkillResult {
   active: boolean
   activation: 'active' | 'inactive' | 'not-applicable' | 'sync-disabled' | 'error'
   activationError?: string
+  classification?: SkillClassification
 }
 
 export interface SkillValidationResult {
@@ -651,6 +662,7 @@ export interface InjectionStatus {
   pluginCurrent: boolean
   pluginPath: string
   pluginVersion: string
+  loadedPluginVersion?: string
   statePath: string
   stateValid: boolean
   stateUpdatedAt?: string
@@ -662,6 +674,7 @@ export interface InjectionStatus {
   restartReason?: string
   migrationErrors?: string[]
   catalogSources?: CatalogSourceStatuses
+  metaErrors?: string[]
   error?: string
 }
 
@@ -761,6 +774,9 @@ export interface CreateSkillInput {
   files?: SkillFileDraft[]
   activate?: boolean
   template?: 'blank' | 'code-review' | 'docs' | 'data'
+  tier?: string
+  domains?: string[]
+  scenarios?: SkillClassification['scenarios']
 }
 
 export interface UpdateSkillMetaInput {

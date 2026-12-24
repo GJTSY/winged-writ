@@ -286,11 +286,17 @@ describe('CLI 注入管理与默认技能', () => {
       stateValid: boolean
       pluginPath: string
       statePath: string
+      migration: { migratedProjects: number; cleanedPolicies: number; errors: unknown[] }
     }
     expect(synced.enabled).toBe(true)
     expect(synced.pluginInstalled).toBe(true)
     expect(synced.pluginCurrent).toBe(true)
     expect(synced.stateValid).toBe(true)
+    expect(synced.migration).toMatchObject({
+      migratedProjects: expect.any(Number),
+      cleanedPolicies: expect.any(Number),
+      errors: expect.any(Array)
+    })
     expect(typeof (synced as { restartRequired?: unknown }).restartRequired).toBe('boolean')
     expect(await pathExists(synced.pluginPath)).toBe(true)
     expect(await pathExists(synced.statePath)).toBe(true)
@@ -302,11 +308,21 @@ describe('CLI 注入管理与默认技能', () => {
       pluginInstalled: boolean
       pluginCurrent: boolean
       stateValid: boolean
+      migration: { migratedProjects: number; cleanedPolicies: number; errors: unknown[] }
     }
     expect(repaired.enabled).toBe(true)
     expect(repaired.pluginInstalled).toBe(true)
     expect(repaired.pluginCurrent).toBe(true)
     expect(repaired.stateValid).toBe(true)
+    expect(repaired.migration).toMatchObject({
+      migratedProjects: expect.any(Number),
+      cleanedPolicies: expect.any(Number),
+      errors: expect.any(Array)
+    })
+
+    const humanSync = await runCli(['injection', 'sync'])
+    expect(humanSync.code, humanSync.stderr).toBe(0)
+    expect(humanSync.stdout).toContain('迁移结果')
 
     const human = await runCli(['injection', 'status'])
     expect(human.code, human.stderr).toBe(0)
@@ -363,6 +379,40 @@ describe('CLI 注入管理与默认技能', () => {
       enabled: true,
       defaultSkillIds: ['opencode', 'report', 'browser']
     })
+  })
+
+  it('spawn: 只读命令不触发注入迁移，首次写入口才执行幂等迁移', async () => {
+    const legacyWorkspace = path.join(root, 'cli-legacy-workspace')
+    await fs.mkdir(legacyWorkspace, { recursive: true })
+    const project = await projects.createProject({
+      parentDir: legacyWorkspace,
+      name: 'cli-legacy-project',
+      projectType: 'real'
+    })
+    const manifestPath = path.join(project.path, '.writ', 'project.json')
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>
+    await fs.writeFile(
+      manifestPath,
+      `${JSON.stringify(
+        {
+          ...manifest,
+          injectionSchemaVersion: 0,
+          includeBuiltins: false,
+          activeSkillIds: []
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    )
+    const readOnly = await runCli(['injection', 'status', '--json'])
+    expect(readOnly.code, readOnly.stderr).toBe(0)
+    expect((JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>).injectionSchemaVersion).toBe(0)
+
+    const write = await runCli(['default-skills', 'add', 'opencode', '--json'])
+    expect(write.code, write.stderr).toBe(0)
+    expect((JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>).injectionSchemaVersion).toBe(1)
+    await runCli(['default-skills', 'remove', 'opencode', '--json'])
   })
 
   it('spawn: injection remove-plugin 未传 --yes 非零退出且不移除；确认后禁用并移除插件', async () => {

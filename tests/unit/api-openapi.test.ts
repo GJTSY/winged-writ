@@ -6,7 +6,8 @@ import { APP_VERSION } from '../../src/shared/version.js'
 
 vi.mock('../../src/main/usage-service.js', () => ({
   getUsageScanState: () => ({ running: false }),
-  startUsageScan: async (options: Record<string, unknown>) => ({ running: true, ...options })
+  startUsageScan: async (options: Record<string, unknown>) => ({ running: true, ...options }),
+  refreshUsageWorker: async () => ({ available: true })
 }))
 
 const root = path.join(os.tmpdir(), `writ-api-openapi-${randomUUID()}`)
@@ -152,5 +153,26 @@ describe('OpenAPI 契约与路由一致性', () => {
     expect(String(settingsPatch.description)).toContain('api')
     const settingsSchema = doc.components.schemas.SettingsPatch
     expect(settingsSchema.properties).not.toHaveProperty('api')
+
+    const syncResponses = (doc.paths['/api/v1/injection/sync'].post as {
+      responses: Record<string, unknown>
+    }).responses
+    const syncResponse = syncResponses['200'] as {
+      content: { 'application/json': { schema: { $ref?: string } } }
+    }
+    expect(syncResponse.content['application/json'].schema.$ref).toBe(
+      '#/components/schemas/InjectionSyncResult'
+    )
+    const syncSchema = doc.components.schemas.InjectionSyncResult as {
+      allOf?: Array<{ $ref?: string; properties?: Record<string, unknown> }>
+    }
+    expect(syncSchema.allOf?.[0]?.$ref).toBe('#/components/schemas/InjectionStatus')
+    expect(syncSchema.allOf?.[1]?.properties).toHaveProperty('migration')
+    const statusSchema = doc.components.schemas.InjectionStatus as {
+      properties: Record<string, unknown>
+    }
+    expect(statusSchema.properties).toHaveProperty('loadedPluginVersion')
+    expect(statusSchema.properties).toHaveProperty('metaErrors')
+    expect(statusSchema.properties).toHaveProperty('restartReason')
   })
 })

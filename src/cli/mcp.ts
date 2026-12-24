@@ -6,16 +6,25 @@ import { z } from 'zod'
 import { ProjectIntroSchema, validateIntro } from '../core/intro.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { loadAppConfig } from '../core/config.js'
-import { migrateProjectsForInjection, repairInjectionSetup } from '../core/injection-migration.js'
+import { repairInjectionSetup } from '../core/injection-migration.js'
 import { getInjectionStatus, setDefaultSkillIds } from '../core/skill-injection.js'
 import { findProjectRegistration, getProject, removeProject } from '../core/projects.js'
 import { scanSkills, getSkillDetail } from '../core/scanner.js'
 import {
+  clearSkillClassification,
   readSkillTextFile,
+  setSkillClassification,
   updateSkillBody,
   updateSkillMeta,
   writeSkillTextFile
 } from '../core/skills.js'
+import {
+  SKILL_CREATE_PROMPT_NOTE,
+  SKILL_DOMAINS_FIELD_DESCRIPTION,
+  SKILL_SCENARIOS,
+  SKILL_SCENARIOS_FIELD_DESCRIPTION,
+  SKILL_TIER_FIELD_DESCRIPTION
+} from '../shared/skill-classification.js'
 import { createSkillWithActivation, validateSkill } from '../core/skill-authoring.js'
 import {
   cleanProjectTraces,
@@ -53,10 +62,11 @@ import {
 } from '../core/services.js'
 import type { Project } from '../shared/types.js'
 import { APP_VERSION } from '../shared/version.js'
+import { DIAGNOSTIC_ERROR_LIMIT } from '../shared/diagnostics.js'
 import { AppError, resolveApiError } from '../core/errors.js'
 import { getRecentErrors, readRecentErrorsFromLog } from '../main/logger.js'
 
-async function recentDiagnosticErrors(limit = 40): Promise<string[]> {
+async function recentDiagnosticErrors(limit = DIAGNOSTIC_ERROR_LIMIT): Promise<string[]> {
   const historical = await readRecentErrorsFromLog({ maxLines: limit }).catch(() => [])
   return [...new Set([...historical, ...getRecentErrors()])].slice(-limit)
 }
@@ -169,7 +179,8 @@ export function createMcpServer(): McpServer {
             shadowed: skill.shadowed,
             autoinvoke: skill.autoinvoke,
             fileCount: skill.fileCount,
-            warnings: skill.warnings.map((warning) => warning.message)
+            warnings: skill.warnings.map((warning) => warning.message),
+            classification: skill.classification ?? null
           }))
         return ok({
           skills,
@@ -302,7 +313,8 @@ export function createMcpServer(): McpServer {
     {
       title: 'Create skill',
       description:
-        '创建一个新的技能目录和 SKILL.md。可一次写入 body 与 scripts/references 文本文件；项目技能默认激活并同步注入状态。脚本不会自动注册为工具，SKILL.md 必须说明调用方式。',
+        '创建一个新的技能目录和 SKILL.md。可一次写入 body 与 scripts/references 文本文件；项目技能默认激活并同步注入状态。脚本不会自动注册为工具，SKILL.md 必须说明调用方式。' +
+        SKILL_CREATE_PROMPT_NOTE,
       inputSchema: {
         id: z.string().describe('小写 kebab-case ID，决定技能目录名'),
         name: z.string().describe('技能显示标题，建议用简短中文；不改目录和 ID'),
@@ -316,13 +328,59 @@ export function createMcpServer(): McpServer {
           .max(40)
           .optional()
           .describe('技能目录内的文本文件，例如 scripts/check.py、references/schema.md'),
-        activate: z.boolean().optional().default(true).describe('项目技能创建后是否自动激活并同步')
+        activate: z.boolean().optional().default(true).describe('项目技能创建后是否自动激活并同步'),
+        tier: z.string().optional().describe(SKILL_TIER_FIELD_DESCRIPTION),
+        domains: z.array(z.string()).max(3).optional().describe(SKILL_DOMAINS_FIELD_DESCRIPTION),
+        scenarios: z.array(z.enum(SKILL_SCENARIOS)).optional().describe(SKILL_SCENARIOS_FIELD_DESCRIPTION)
       }
     },
     async ({ scope, project, ...input }) => {
       try {
         const projectPath = scope === 'project' ? (await resolveProject(project)).path : undefined
         return ok(await createSkillWithActivation({ ...input, scope, projectPath }))
+      } catch (error) {
+        return fail(error)
+      }
+    }
+  )
+
+  server.registerTool(
+    'set_skill_classification',
+    {
+      title: 'Set skill classification',
+      description:
+        '人工设置或清除技能的分级/方向/场景（只写羽书本地元数据，不改技能文件）。不设 clear 时至少提供 tier、domains、scenarios 之一；会记为人工修改并覆盖已有分类；只读来源也可设置。',
+      inputSchema: {
+        key: z.string().describe('技能 key（由 list_skills 返回）'),
+        project: z.string().optional().describe('项目 ID 或路径；项目技能需要指定'),
+        tier: z.string().optional().describe(SKILL_TIER_FIELD_DESCRIPTION),
+        domains: z.array(z.string()).max(3).optional().describe(SKILL_DOMAINS_FIELD_DESCRIPTION),
+        scenarios: z.array(z.enum(SKILL_SCENARIOS)).optional().describe(SKILL_SCENARIOS_FIELD_DESCRIPTION),
+        clear: z
+          .boolean()
+          .optional()
+          .describe('为 true 时清除该技能的全部分级与标签；不能与 tier/domains/scenarios 同时使用')
+      }
+    },
+    async ({ key, project, tier, domains, scenarios, clear }) => {
+      try {
+        const projectPath = (await resolveProjectOptional(project))?.path
+        if (clear) {
+          if (tier !== undefined || domains !== undefined || scenarios !== undefined) {
+            throw new AppError('VALIDATION_ERROR', 'clear 不能与 tier/domains/scenarios 同时使用', 400)
+          }
+          await clearSkillClassification(key, { projectPath })
+          return ok({ classification: null })
+        }
+        if (tier === undefined && domains === undefined && scenarios === undefined) {
+          throw new AppError('VALIDATION_ERROR', '未设置 clear 时至少提供 tier、domains、scenarios 之一', 400)
+        }
+        const classification = await setSkillClassification(
+          key,
+          { tier, domains, scenarios },
+          { projectPath }
+        )
+        return ok({ classification })
       } catch (error) {
         return fail(error)
       }
@@ -775,7 +833,7 @@ export function createMcpServer(): McpServer {
     {
       title: 'Get injection status',
       description:
-        '读取 OpenCode 注入式技能管理状态：注入开关、插件安装与版本、状态文件、默认技能、运行插件情况与是否需要重启 OpenCode 服务（restartRequired）。只读。',
+        '读取 OpenCode 注入式技能管理状态：注入开关、插件安装与版本、状态文件、默认技能、运行插件情况、restartReason/migrationErrors/catalogSources 与是否需要重启 OpenCode 服务（restartRequired）；附带最近诊断错误 lastErrors。只读。',
       inputSchema: {}
     },
     async () => {
@@ -798,8 +856,9 @@ export function createMcpServer(): McpServer {
     },
     async () => {
       try {
-        await repairInjectionSetup()
-        return ok(await getInjectionStatus())
+        const result = await repairInjectionSetup()
+        const status = await getInjectionStatus()
+        return ok({ ...status, migration: result.migration })
       } catch (error) {
         return fail(error)
       }
@@ -1088,7 +1147,6 @@ export function createMcpServer(): McpServer {
 
 export async function startMcpServer(): Promise<void> {
   await ensureLegacyDataMigrated()
-  await migrateProjectsForInjection()
   const server = createMcpServer()
   const transport = new StdioServerTransport()
   await server.connect(transport)

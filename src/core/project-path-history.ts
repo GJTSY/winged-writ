@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { pathKey } from './path-identity.js'
 
@@ -207,17 +208,54 @@ export interface UsageReconcileResult {
   touchesUpdated: number
 }
 
+const USAGE_PATH_RANGES_SIGNATURE_KEY = 'usage.project_path_ranges_signature'
+
+export function projectPathRangesSignature(db: DatabaseSync): string {
+  const rows = db
+    .prepare('SELECT id, project_id, path_key, valid_from, valid_to FROM project_path_ranges ORDER BY id ASC')
+    .all() as Row[]
+  return createHash('sha256')
+    .update(JSON.stringify(rows.map((row) => [row.id, row.project_id, row.path_key, row.valid_from, row.valid_to])))
+    .digest('hex')
+}
+
+export function readUsagePathRangesReconcileSignature(db: DatabaseSync): string | undefined {
+  try {
+    const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(USAGE_PATH_RANGES_SIGNATURE_KEY) as
+      | { value?: string }
+      | undefined
+    return row?.value
+  } catch {
+    return undefined
+  }
+}
+
+function writeUsagePathRangesReconcileSignature(db: DatabaseSync, signature: string): void {
+  try {
+    db.prepare(
+      `INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(USAGE_PATH_RANGES_SIGNATURE_KEY, signature, Date.now())
+  } catch {
+    // 元数据只是优化标记，不能影响归属校正结果。
+  }
+}
+
 /**
  * 按最新路径区间重新计算已索引会话、事件和文件访问的项目归属。
  * 只更新能匹配到明确项目归属的行；无法匹配时保留原有归属，避免误删 worktree 推导结果。
  */
 export function reconcileUsageAttribution(db: DatabaseSync): UsageReconcileResult {
   const matcher = createRangeMatcher(loadProjectPathRefs(db))
+  const signature = projectPathRangesSignature(db)
   const result: UsageReconcileResult = { sessionsUpdated: 0, eventsUpdated: 0, touchesUpdated: 0 }
   const sessionRows = db
     .prepare('SELECT source_id, session_id, parent_id, directory, directory_key, time_created, time_updated, project_id FROM usage_sessions')
     .all() as Row[]
-  if (!sessionRows.length) return result
+  if (!sessionRows.length) {
+    writeUsagePathRangesReconcileSignature(db, signature)
+    return result
+  }
   interface SessionInfo {
     sourceId: number
     sessionId: string
@@ -314,6 +352,7 @@ export function reconcileUsageAttribution(db: DatabaseSync): UsageReconcileResul
         result.touchesUpdated += 1
       }
     }
+    writeUsagePathRangesReconcileSignature(db, signature)
     db.exec('COMMIT')
   } catch (error) {
     try {

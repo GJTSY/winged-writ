@@ -3,6 +3,7 @@ import type {
   ProjectDiskUsage,
   ResourceWatchState
 } from './resources.js'
+import type { SkillClassification, SkillClassificationPatch } from './skill-classification.js'
 import type {
   ActivationPlan,
   ActivationStatus,
@@ -96,6 +97,7 @@ export interface ProjectRemoveResult {
   path?: string
   trashPath?: string
   trashPaths?: string[]
+  warnings?: import('../shared/types.js').ProjectOperationIssue[]
 }
 
 export interface ProjectSettingsPatch {
@@ -153,6 +155,12 @@ export interface WritApi {
     deleteFile(key: string, relativePath: string, projectPath?: string): Promise<DeleteResult>
     create(input: CreateSkillInput): Promise<CreateSkillResult>
     trash(key: string, projectPath?: string): Promise<DeleteResult>
+    setClassification(
+      key: string,
+      input: SkillClassificationPatch,
+      projectPath?: string
+    ): Promise<SkillClassification>
+    clearClassification(key: string, projectPath?: string): Promise<void>
   }
   projects: {
     list(): Promise<ProjectSummary[]>
@@ -206,7 +214,7 @@ export interface WritApi {
     repair(): Promise<InjectionStatus>
     restartOpencode(): Promise<InjectionStatus>
     removePlugin(confirm: boolean): Promise<InjectionStatus>
-    setDefaults(ids: string[]): Promise<AppConfig>
+    setDefaults(ids: string[], expectedDefaultSkillIds?: string[]): Promise<AppConfig>
     setEnabled(enabled: boolean): Promise<AppConfig>
   }
   usage: {
@@ -277,6 +285,8 @@ export const IPC = {
   skillsDeleteFile: 'skills:delete-file',
   skillsCreate: 'skills:create',
   skillsTrash: 'skills:trash',
+  skillsSetClassification: 'skills:set-classification',
+  skillsClearClassification: 'skills:clear-classification',
 
   projectsList: 'projects:list',
   projectsSummary: 'projects:summary',

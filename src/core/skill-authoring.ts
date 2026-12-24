@@ -1,5 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import {
+  normalizeSkillClassificationPatch,
+  type NormalizedSkillClassificationPatch
+} from '../shared/skill-classification.js'
 import type {
   CreateSkillInput,
   CreateSkillResult,
@@ -7,13 +11,20 @@ import type {
   SkillWarning
 } from '../shared/types.js'
 import { syncProjectConfig } from './activation.js'
+import { AppError } from './errors.js'
 import { getProject, readProjectSidecar, updateProject, writeProjectSidecar } from './projects.js'
+import {
+  readSkillFileContentHash,
+  setSkillClassificationRecord,
+  type SkillClassificationIdentity
+} from './skill-classification.js'
 import { isPathWithinCanonicalRoot } from './path-identity.js'
 import { withProjectLock } from './project-lock.js'
 import { assertProjectWritable } from './project-recovery-guard.js'
 import { getSkillDetail } from './scanner.js'
 import { lintSkillContent, lintSkillDraftFile } from './skill-lint.js'
 import { createSkill } from './skills.js'
+import { ensureInjectionMigrated, withInjectionMigrationBypass } from './skill-injection.js'
 
 function warningForProject(error: unknown): SkillWarning {
   return {
@@ -23,92 +34,150 @@ function warningForProject(error: unknown): SkillWarning {
   }
 }
 
+function normalizeCreateClassification(input: CreateSkillInput): NormalizedSkillClassificationPatch | null {
+  if (input.tier === undefined && input.domains === undefined && input.scenarios === undefined) return null
+  const normalized = normalizeSkillClassificationPatch(
+    { tier: input.tier, domains: input.domains, scenarios: input.scenarios },
+    { requireTier: true }
+  )
+  if (!normalized.ok) throw new AppError('VALIDATION_ERROR', normalized.message, 400)
+  return normalized.value
+}
+
+async function applyCreatedClassification(
+  created: CreateSkillResult,
+  classification: NormalizedSkillClassificationPatch | null,
+  projectId?: string
+): Promise<CreateSkillResult> {
+  if (!classification) return created
+  const identity: SkillClassificationIdentity | null =
+    created.scope === 'global'
+      ? { ownerKind: 'global', ownerId: '', skillId: created.id }
+      : projectId
+        ? { ownerKind: 'project', ownerId: projectId, skillId: created.id }
+        : null
+  if (!identity) {
+    return {
+      ...created,
+      warnings: [
+        ...created.warnings,
+        {
+          code: 'CLASSIFICATION_SAVE_FAILED',
+          severity: 'warning',
+          message: '技能已创建，但项目尚未登记，无法保存分级；导入项目后可手动设置'
+        }
+      ]
+    }
+  }
+  try {
+    const contentHash = await readSkillFileContentHash(path.join(created.path, 'SKILL.md'))
+    const saved = await setSkillClassificationRecord(identity, classification, {
+      origin: 'creator',
+      contentHash
+    })
+    return { ...created, classification: saved.classification }
+  } catch (error) {
+    return {
+      ...created,
+      warnings: [
+        ...created.warnings,
+        {
+          code: 'CLASSIFICATION_SAVE_FAILED',
+          severity: 'warning',
+          message: `技能已创建，但分类保存失败：${error instanceof Error ? error.message : String(error)}`
+        }
+      ]
+    }
+  }
+}
+
 /**
  * Creates a skill and, for project skills, adds it to the project active list
  * by default. Activation is deliberately explicit opt-out: a skill that is
  * created but denied by policies is usually not what the caller intended.
  */
 export async function createSkillWithActivation(input: CreateSkillInput): Promise<CreateSkillResult> {
-  if (input.scope === 'project' && input.projectPath) {
-    const registered = await getProject(input.projectPath)
-    if (registered) {
-      await withProjectLock(registered.id, () => assertProjectWritable(registered.id))
-    }
-  }
-  const created = await createSkill(input)
+  const classification = normalizeCreateClassification(input)
+  await ensureInjectionMigrated()
   if (input.scope !== 'project') {
+    const created = await applyCreatedClassification(
+      await withInjectionMigrationBypass(() => createSkill(input)),
+      classification
+    )
     return { ...created, active: false, activation: 'not-applicable' }
   }
   if (!input.projectPath) {
+    throw new Error('项目技能需要项目路径')
+  }
+  const initial = await getProject(input.projectPath)
+  if (!initial) {
+    const created = await applyCreatedClassification(
+      await withInjectionMigrationBypass(() => createSkill(input)),
+      classification
+    )
+    const message = '项目未导入羽书，无法同步技能策略'
     return {
       ...created,
       active: false,
       activation: 'error',
-      activationError: '缺少项目路径',
-      warnings: [...created.warnings, warningForProject('缺少项目路径')]
+      activationError: message,
+      warnings: [...created.warnings, warningForProject(message)]
     }
   }
 
   const shouldActivate = input.activate !== false
-  try {
-    const initial = await getProject(input.projectPath)
-    if (!initial) {
-      const message = '项目未导入羽书，无法同步技能策略'
-      return {
-        ...created,
-        active: false,
-        activation: 'error',
-        activationError: message,
-        warnings: [...created.warnings, warningForProject(message)]
-      }
-    }
-    return await withProjectLock(initial.id, async () => {
-      const project = (await getProject(initial.id)) ?? initial
-      const next = shouldActivate
-        ? await updateProject(project.id, {
-            activeSkillIds: [...new Set([...project.activeSkillIds, created.id])]
-          })
-        : project
-      if (!next.syncEnabled) {
-        return {
-          ...created,
-          active: shouldActivate,
-          activation: shouldActivate ? 'sync-disabled' : 'inactive'
-        }
-      }
+  return withProjectLock(initial.id, async () => {
+    await assertProjectWritable(initial.id)
+    return withInjectionMigrationBypass(async () => {
+      const created = await applyCreatedClassification(await createSkill(input), classification, initial.id)
       try {
-        await syncProjectConfig(next)
-        return {
-          ...created,
-          active: shouldActivate,
-          activation: shouldActivate ? 'active' : 'inactive'
+        const project = (await getProject(initial.id)) ?? initial
+        const next = shouldActivate
+          ? await updateProject(project.id, {
+              activeSkillIds: [...new Set([...project.activeSkillIds, created.id])]
+            })
+          : project
+        if (!next.syncEnabled) {
+          return {
+            ...created,
+            active: shouldActivate,
+            activation: shouldActivate ? 'sync-disabled' : 'inactive'
+          }
+        }
+        try {
+          await syncProjectConfig(next)
+          return {
+            ...created,
+            active: shouldActivate,
+            activation: shouldActivate ? 'active' : 'inactive'
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          const sidecar = await readProjectSidecar(next.path).catch(() => ({}))
+          await writeProjectSidecar(next.path, {
+            ...sidecar,
+            state: 'error',
+            message: `技能已创建，但同步 OpenCode 配置失败：${message}`
+          }).catch(() => undefined)
+          return {
+            ...created,
+            active: shouldActivate,
+            activation: 'error',
+            activationError: message,
+            warnings: [...created.warnings, warningForProject(error)]
+          }
         }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const sidecar = await readProjectSidecar(next.path).catch(() => ({}))
-        await writeProjectSidecar(next.path, {
-          ...sidecar,
-          state: 'error',
-          message: `技能已创建，但同步 OpenCode 配置失败：${message}`
-        }).catch(() => undefined)
         return {
           ...created,
-          active: shouldActivate,
+          active: false,
           activation: 'error',
-          activationError: message,
+          activationError: error instanceof Error ? error.message : String(error),
           warnings: [...created.warnings, warningForProject(error)]
         }
       }
     })
-  } catch (error) {
-    return {
-      ...created,
-      active: false,
-      activation: 'error',
-      activationError: error instanceof Error ? error.message : String(error),
-      warnings: [...created.warnings, warningForProject(error)]
-    }
-  }
+  })
 }
 
 export async function validateSkill(

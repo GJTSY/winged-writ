@@ -111,10 +111,41 @@ CREATE TABLE usage_file_touches (
 - **验收基线**：`wire_E/sc-review-0.7.2` 复核报告与 `11-开发方确认问题回复.md`。
 - **启动瞬态**：接受 OpenCode 2.6.6 宿主时序导致启动/重载短暂时序窗口，不要求第一次 `/api/skill` 就过滤；稳定后多次采样只含注入集合；瞬态期间 permission/prompt 闸门不依赖 transform，仍拒绝未允许技能并过滤 `@` 附件；文档不再声称完全无瞬态快照。
 - **重启判定**：插件原子写运行时标记（含 pid/processStartedAt/instanceId）；主进程核对活跃共享服务 PID/启动时间，无法确认时保守保持 `restartRequired=true` 并给出原因；不再依赖 restartRequired meta 必须存在；插件状态字段严格校验，非法状态 fail-open；探测目录只等值豁免；cleanup 幂等 dispose transform/hooks。
-- **跨进程一致性**：固定锁顺序 project lock → injection-state lock → config lock；config.json 读改写、项目写后状态同步与状态重建都在锁内读最新源并核对 revision；错误上抛；CLI/MCP 启动及写入口先执行幂等 0.6→0.7 迁移，迁移错误通过 `InjectionStatus.migrationErrors` 可查询，`injection sync` 与 `repair` 保持同义并统一文档/OpenAPI/CLI/MCP 描述。
+- **跨进程一致性**：固定锁顺序 project lock → injection-state lock → config lock；config.json 读改写、项目写后状态同步与状态重建都在锁内读最新源并核对 revision；错误上抛；GUI 启动、repair 与所有写入口先执行幂等 0.6→0.7 迁移（纯只读 CLI/MCP 命令不触发迁移），迁移与插件安装错误通过 `InjectionStatus.migrationErrors` 可查询，`injection sync` 与 `repair` 保持同义并返回 `migration` 明细，统一文档/OpenAPI/CLI/MCP 描述。
 - **离线与部分失败**：按 skill/plugin/mcp 来源独立缓存；失败保留对应缓存不 DELETE、返回 `available=false/stale=true`（MCP 服务器列表保留并标 stale，不降级已归类技能），错误汇总到 `InjectionStatus.catalogSources`/项目 `opencodeError`；恢复后清除 stale。
 - **诊断**：`logs/app.log` 轮转并保留错误，日志脱敏 token/Bearer 与绝对路径/用户目录/UNC；GUI 诊断合并历史日志；MCP `get_injection_status` 返回 `lastErrors`，工具总数保持 44。
 - **验证与 UI**：深度验证/静态检查负向数组持久化到 sidecar 并透传 overview；验证抛错写 error 并清空通过标记；UI 不客户端推导通过；移除注入插件 IPC/preload/设置页需 confirm；默认页/设置页反馈与 store 单一来源；watcher 监听 config/注入状态/runtime marker/插件文件；默认页保存前 flush 并串行化设置写。
 - **生命周期/恢复**：M3/M5 同步失败保留已保存设置/登记与 sidecar error（可重试，不强制整笔回滚）；Q11 阻塞下沉到项目写原语并覆盖设置/激活/预设/介绍/验证/同步/技能创建/仅移除注册，统一 `PROJECT_RECOVERY_REQUIRED` 409（恢复内部 bypass）；大小写改名崩溃恢复转发 staging 或回滚，绝不删除唯一副本；alreadyCommitted 恢复仍幂等修正 DB 路径/区间/缓存。
 - **预设与数据**：项目 manifest 记录可选 `presetSkillIds`；显式应用预设按 `(当前 active − 旧预设) ∪ 新预设` 保留默认/手选，coursework 关键词仅匹配 `scope==="project"`；v3 迁移清 pending 并 VACUUM/secure_delete/checkpoint 清除旧敏感字节；查询优先已存 `project_id`，按 `(source_id, session_id)` 关联多源会话。
 - **其它 P2**：旧日志 pending 阻止新移动；备份清理分类目录不按 mtime 删除；恢复目标与全局技能创建 canonical 校验；同 ID 注册表生效定义优先、离线缓存 key 对齐；备份导出同秒唯一命名/覆盖原子性、原子写回滚失败抛出保留路径、恢复回滚失败提示副本位置；错误码映射、输入空白归一化、文档漂移与测试补齐。
+
+## 7. 0.7.4 复核修复口径（2026-12-22）
+
+- **验收基线**：`wire_E/sc-review-0.7.3` 复核报告与开发方确认口径（按推荐方案收口）。
+- **服务进程与重启判定（Q1）**：`opencode service status` 失败/超时、找不到 CLI、非 Windows 或无法确认活跃共享服务 PID/启动时间统一归 `unknown` 并保守保持 `restartRequired=true` 且在 `restartReason` 说明；仅明确退出 0 且无 URL 判为 `not-running`。服务查询缓存 30s（失败 60s）并合并在途请求；真实 OpenCode 2.6.6 冒烟继续验证。
+- **同 ID 与目录优先级（Q2）**：live 项目视图中项目注册表若选中项目文件技能，该文件保持生效且不被探针非文件定义 shadowed；view 失败不污染全局 skill 来源状态；插件 `skillIds` 在 skill 失败/plugin 成功时从缓存回填，且只输出 `available=1`；malformed JSON/缺 data 视为来源失败。
+- **Q11 恢复阻塞范围（Q3）**：项目技能编辑、删除、移入回收站与 `createSkillWithActivation` 创建均纳入项目恢复守卫；`createSkillWithActivation` 在单次项目锁内完成守卫、创建与激活；无法解析 projectId 的损坏日志保守阻塞所有项目写；`writeProjectSidecar` 无 projectId 且存在日志时拒绝。
+- **迁移与 sync/repair（Q4）**：`sync=repair` 同义，REST/CLI/MCP 统一返回状态 + `migration` 明细；启动迁移仅发生于 GUI 启动、repair 与写入口，只读命令不迁移；`ensureInjectionSetup` 的插件安装失败持久化到 `migrationErrors`，成功 repair 后清除。
+- **诊断三端统一（Q5）**：CLI doctor / MCP get_injection_status / GUI 诊断统一最多 80 条最近错误；读取历史日志时再次脱敏；路径脱敏覆盖含空格路径、正斜杠盘符、UNC、`/root|/opt|/mnt|...` 等 POSIX 路径与短用户名；MCP 工具描述与文档补充 `lastErrors`。
+- **并发与失败路径**：固定锁顺序 project → registry → injection-state → config；`syncInjectionStateLocked` 仅供已持锁/内部调用避免队列自阻塞；config DB 写失败抛 `CONFIG_WRITE_FAILED`；`reconcileInjectionSetup`/`removePluginAndDisable` 整段注入状态锁；registry 锁内守卫立即返回恢复 409 不等待项目锁；CLI `default-skills add/remove` 使用核心原子操作；项目 post-commit 状态同步失败写 sidecar error 与持久化 `stateSync` 错误且不伪装失败/回滚已提交内容；清理在 sync 失败时只记录 warning 并删除恢复日志；大小写改名 `alreadyCommitted` 使用精确保留大小写路径比较。
+- **错误映射与隐私**：`PROJECT_RECOVERY_REQUIRED`/`PROJECT_OPERATION_RECOVERY_REQUIRED` 统一 409；恢复目标符号链接/junction、备份范围/清单/缺技能等用户错误文案映射 4xx；v3 迁移拆分 VACUUM 与 WAL checkpoint，检查 busy 并重试/显式报错。
+- **缓存、用量与实时目录**：用量查询按 `(source_id, event_key)` 分组；项目 view 查询与探针并行；探针目录词法豁免且拒绝 junction；项目文件技能在 live 视图不被探针定义反向覆盖；`createSkill` 冷缓存仍拒绝已知内置 ID，key 解析大小写不敏感且 Windows 路径 slug 统一小写。
+- **UI / watcher / 文档**：默认技能页保存携带基线校验，外部默认集变化时刷新并提示冲突，不静默覆盖；设置页订阅 `store.injection` 并显示目标/已加载版本、`restartReason`、迁移/来源/元信息错误；关闭同步时禁用并拦截项目批量操作；详情面板切换上下文重置操作态；页面共享 repair 健康判定 helper；watcher 监听新文件并抑制自身写入回环、窗口隐藏/最小化暂停并在恢复时刷新；文档同步清理 0.7.3 残留漂移；测试修正假通过/弱断言并补充 44 文件/277 用例。
+
+## 8. 0.7.5 用量统计查询与增量索引优化（2026-12-23）
+
+- **增量指纹（schema 兼容）**：`usage_sources.fingerprint` 升级为 JSON v2，记录 schema_version、源文件身份、page_count/page_size、各表上限与游标行锚点。普通 `page_count` 增长不再重置游标；仅在旧版指纹、schema_version/文件身份变化、page_count 缩小、rowid 上限下降或游标行锚点失配时重置；重置只重扫不删历史，依赖唯一事件键幂等；重建/清空仍按显式语义执行。
+- **扫描算法**：V2/V1 工具记录改为单次多路径 `json_extract`，一次性解析工具字段；缓存 prepared statements，只有实际进入 pending 的行才执行 DELETE，pending 分块批量处理；路径映射命中技能根后才做 stat 并复用目录缓存；扫描末尾只有路径区间签名变化时才运行归属校正（校正同时写入 meta 签名）；清空历史重置 source 扫描状态与 meta 签名，避免下次非强制同步被误跳过；新扫描把遗留 running 记录标为 interrupted。
+- **Worker 与并发**：GUI 的扫描、重建、API/IPC 刷新移入 `src/main/usage-worker.ts`（`worker_threads`），主进程只转发进度/取消/终态并支持退出时终止；`syncUsageDb`/`clearUsageDb` 使用跨进程 `usage` 锁（409 `USAGE_BUSY`，清空等待 30s），GUI 清空先取消扫描；退出清理半途任务留下的 running 状态由下次扫描接管。
+- **查询聚合与索引**：`getUsageOverviewFromDb`/`getSkillUsageFromDb` 不再把全部事件/文件访问/会话读入 Node，改在 SQLite 按技能/来源/项目/文件分组，移除了冗余 GROUP BY/ORDER BY；技能详情的文件访问直接在 SQL 中按 `skill_id` 过滤。新增覆盖索引 `usage_file_group_idx`、`usage_file_project_group_idx`、`usage_event_group_idx`、`usage_event_project_group_idx`（作为 schema v5 索引，先完成 v3 表迁移后创建）；查询按是否选项目使用对应索引，保留原有时间范围、项目、技能过滤与空 project_id 的会话目录/父会话回退语义，保留多来源并集与事件键去重。
+- **验证**：新增 `tests/unit/usage-optimization.test.ts` 覆盖 page_count 正常增长不重置、VACUUM/旧指纹安全重扫且不重复、清空后重建、与 raw 聚合在时间/项目/技能/多来源/空归属下的等价性；全量 45 文件 / 281 用例通过。合成 10 万事件 + 50 万文件访问基准：优化前 overview 全部约 2.0s；覆盖索引/提示后约 155ms（7 天约 40ms、项目约 12ms、技能详情约 11ms）。真实本机 1.5GB 源库全量扫描由约 30s 降到约 2.5s，强制刷新无变化数据约 0.7s，普通无变化跳过约 1ms（Worker 启动另约 130ms）；以上为诊断数据，不作为硬性通过阈值。
+
+## 9. 技能等级与分级（2026-12-24）
+
+- **概念拆分**：等级只表示单个技能累计使用量，不跨技能比较、不代表质量、不因不用而降级；分级只表示适用半径与性质，不代表高低。等级不落库，由累计调用次数（模型加载 + 用户 @，事件去重）实时派生；阈值集中在 `src/shared/skill-level.ts`，初版按本机 18 个已用技能/99 次/最高 18 次校准为 `0 / 1–4 / 5–14 / 15–49 / 50–199 / 200+`（未入门→初窥→小成→大成→圆满→化境）。状态标签（活跃/低频/沉寂/未启用）与完整五阁/筛选留后续。
+- **分级语法**：`道/法/术/器/专` 单字为纯档；双字为“首字主范围 + 次字该范围内核性质”；次字相对首字（`器道`=特定技术栈内通用基底，`器术`=平台内专项技法）。方向/领域标签 1–3 个短标签、8 个场景枚举（含“开山创制”“设备/生活折腾”）；与形态/体例体检/好用度分开。分级不自动影响启用或注入。
+- **创建时判别**：MCP `create_skill` 新增可选 `tier/domains/scenarios`；字段描述即提示词常量，不另加系统提示或模型调用；强调“只表示适用半径、不代表质量或强弱；等级另行统计”，并按实际范围从严/不确定留空。提示词常量 v1 冻结在 `src/shared/skill-classification.ts`，待老技能补录后按经验再评估 v2。
+- **存储**：schema v6 新增 `skill_classifications`，主键 `(owner_kind, owner_id, skill_id)`，字段含 `tier/domains_json/scenarios_json/origin/content_hash/rule_version/classified_at/updated_at`；不写 `SKILL.md`，不依赖 `skill_cache`；项目归属按项目 ID 解析（项目移动/改名保留），运行时技能按 owner 隔离。分类读取在扫描、缓存读取、bootstrap 合并与详情统一挂载并覆盖旧值；内容哈希只在详情读取时计算 `stale` 提示，不清空不重判。
+- **人工与补录**：`origin` 为 `creator/backfill/manual`；补录只填未分档记录，已有任何记录跳过；人工局部更新/覆盖/清除并标记 `manual`；`set_skill_classification` 只改数据库，不要求技能可写文件；未知归属不落 `global` 兜底。项目技能需要项目上下文；空更新/非法分级/超限标签/未知场景返回 `VALIDATION_ERROR`，创建时在建文件前拒绝。
+- **接口与 GUI**：core 提供校验/读写/挂载；MCP 新增 `set_skill_classification`（工具总数 45），`create_skill/list_skills/get_skill` 透出 `classification`；REST 创建技能同步接受可选字段、OpenAPI 补描述；CLI 读取表格显示分级。IPC 新增 `skills:set-classification`/`skills:clear-classification`；GUI 卡片显示套印与“境界 · 次数”，详情头部显示套印、信息页签提供分级/标签编辑（含清空/来源/更新时间/过期提示），用量页签显示境界；编辑器不因只读来源禁用、独立于文件编辑状态并带上下文守卫。
+- **验证**：新增 `tests/unit/skill-classification.test.ts`（共享校验/提示词/等级/DB v5→v6/创建/缓存/项目移动/同 ID 隔离/人工保护/只读内置分类）；扩展 `mcp.test.ts`、`api-validation.test.ts`，schema 版本断言更新为 6。全量 **46 个测试文件 / 292 个用例通过**，`typecheck`、`build` 通过。老技能全来源补录由开发代理在功能验收后执行并交用户复核。

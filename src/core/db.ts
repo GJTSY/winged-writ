@@ -7,7 +7,7 @@ import { pathKey as identityPathKey } from './path-identity.js'
 
 export const DB_DIR = path.join(APP_DATA_DIR, 'data')
 export const DB_PATH = path.join(DB_DIR, 'writ.db')
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 6
 const MISSING_PATH_KEY_PREFIX = '~missing/'
 
 /** 失效项目不占用活动路径：统一用带 id 的 tombstone 作为 path_key。 */
@@ -122,6 +122,21 @@ CREATE TABLE IF NOT EXISTS skill_cache (
 );
 CREATE INDEX IF NOT EXISTS skill_cache_scope_name ON skill_cache(scope, name);
 CREATE INDEX IF NOT EXISTS skill_cache_source ON skill_cache(source_id);
+
+CREATE TABLE IF NOT EXISTS skill_classifications (
+  owner_kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT '',
+  skill_id TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  domains_json TEXT NOT NULL DEFAULT '[]',
+  scenarios_json TEXT NOT NULL DEFAULT '[]',
+  origin TEXT NOT NULL,
+  content_hash TEXT,
+  rule_version INTEGER NOT NULL DEFAULT 1,
+  classified_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (owner_kind, owner_id, skill_id)
+);
 
 CREATE TABLE IF NOT EXISTS usage_sources (
   id INTEGER PRIMARY KEY,
@@ -366,6 +381,7 @@ export function migrateDatabase(db: DatabaseSync): void {
   }
   if (current === SCHEMA_VERSION) {
     ensureColumns(db)
+    ensureUsagePerformanceIndexes(db)
     retireMissingProjectPathKeys(db)
     return
   }
@@ -377,6 +393,10 @@ export function migrateDatabase(db: DatabaseSync): void {
     if (current < 2) backfillProjectPathRanges(db)
     if (current < 3) migrateUsageFileTouchesV3(db)
     // v4 adds registry_skill_cache / registry_plugin_cache (created by SCHEMA_SQL above).
+    // v5 adds usage_file_skill_time (created after v3 table migration so old schemas never
+    // try to index a skill_id column before it exists).
+    // v6 adds skill_classifications (created by SCHEMA_SQL above; independent of skill_cache / SKILL.md).
+    ensureUsagePerformanceIndexes(db)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     db.exec('COMMIT')
   } catch (error) {
@@ -389,13 +409,41 @@ export function migrateDatabase(db: DatabaseSync): void {
   }
   if (current < 3) {
     // v3 隐私承诺：清空旧 command/workdir 后重写数据库并截断 WAL，避免旧敏感字节留在空闲页/WAL。
+    compactLegacyUsageDatabase(db)
+  }
+}
+
+/** 供测试与迁移复用：VACUUM 与 WAL 截断分开处理，checkpoint busy/失败要重试并显式报错。 */
+export function compactLegacyUsageDatabase(db: DatabaseSync, attempts = 3): void {
+  db.exec('PRAGMA secure_delete = ON')
+  let vacuumError: unknown
+  try {
+    db.exec('VACUUM')
+  } catch (error) {
+    vacuumError = error
+  }
+  let checkpointOk = false
+  let checkpointError: unknown
+  for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
     try {
-      db.exec('PRAGMA secure_delete = ON')
-      db.exec('VACUUM')
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    } catch {
-      // VACUUM 在受限环境可能失败；逻辑删除与 pending 清理已生效。
+      const row = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy?: number } | undefined
+      if (Number(row?.busy ?? 0) === 0) {
+        checkpointOk = true
+        break
+      }
+      checkpointError = new Error('WAL checkpoint busy')
+    } catch (error) {
+      checkpointError = error
     }
+  }
+  if (!checkpointOk) {
+    const detail =
+      checkpointError instanceof Error ? checkpointError.message : String(checkpointError ?? '未知错误')
+    throw new Error(`旧用量隐私清理失败：WAL checkpoint 未完成（${detail}）`)
+  }
+  if (vacuumError) {
+    const detail = vacuumError instanceof Error ? vacuumError.message : String(vacuumError)
+    throw new Error(`旧用量隐私清理失败：VACUUM 未完成（${detail}）`)
   }
 }
 
@@ -463,8 +511,34 @@ function ensureColumns(db: DatabaseSync): void {
   }
 }
 
-function migrateUsageFileTouchesV3(db: DatabaseSync): void {
-  const table = db.prepare('PRAGMA table_info(usage_file_touches)').all() as Array<{ name?: string }>
+function ensureUsagePerformanceIndexes(db: DatabaseSync): void {
+  try {
+    const table = db.prepare('PRAGMA table_info(usage_file_touches)').all() as Array<{ name?: string }>
+    const names = new Set(table.map((column) => String(column.name)))
+    if (names.has('skill_id') && names.has('timestamp')) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS usage_file_group_idx
+          ON usage_file_touches(skill_id, file_path, kind, tool, timestamp, approximate);
+        CREATE INDEX IF NOT EXISTS usage_file_project_group_idx
+          ON usage_file_touches(project_id, skill_id, file_path, kind, tool, timestamp, approximate);
+      `)
+    }
+    const eventTable = db.prepare('PRAGMA table_info(usage_events)').all() as Array<{ name?: string }>
+    const eventNames = new Set(eventTable.map((column) => String(column.name)))
+    if (eventNames.has('skill_id') && eventNames.has('project_id') && eventNames.has('timestamp')) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS usage_event_group_idx
+          ON usage_events(skill_id, source, project_id, skill_name, timestamp);
+        CREATE INDEX IF NOT EXISTS usage_event_project_group_idx
+          ON usage_events(project_id, skill_id, source, skill_name, timestamp);
+      `)
+    }
+  } catch {
+    // 索引是查询优化；旧库/测试 fixture 缺表时不阻断打开。
+  }
+}
+
+function migrateUsageFileTouchesV3(db: DatabaseSync): void {  const table = db.prepare('PRAGMA table_info(usage_file_touches)').all() as Array<{ name?: string }>
   const names = new Set(table.map((column) => String(column.name)))
   if (names.has('skill_id') && names.has('kind') && names.has('approximate') && !names.has('command')) return
   // 旧表存有完整 shell 命令/workdir；隐私契约变更后直接重建派生表并强制重扫来源。

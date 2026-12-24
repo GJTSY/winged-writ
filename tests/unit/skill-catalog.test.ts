@@ -114,6 +114,97 @@ describe('registry catalog probe', () => {
     expect(cachedPlugins.some((plugin) => plugin.id === 'winged-writ.injection')).toBe(true)
   })
 
+  it('keeps plugin skillIds from cache when skill source fails but plugin source succeeds', async () => {
+    const pluginPath = path.join(root, 'plugins', 'demo-plugin')
+    const pluginRaw = {
+      id: 'demo-plugin',
+      source: { type: 'local', path: pluginPath },
+      features: { server: true },
+      state: { status: 'active' }
+    }
+    mocks.listRegisteredSkills.mockResolvedValue([
+      {
+        id: 'plugin-skill',
+        name: 'Plugin Skill',
+        description: 'plugin provided skill',
+        autoinvoke: true,
+        path: path.join(pluginPath, 'SKILL.md'),
+        builtin: false
+      }
+    ])
+    mocks.listOpencodePlugins.mockResolvedValue([pluginRaw])
+    mocks.listOpencodeMcpServers.mockResolvedValue([])
+    const first = await catalog.refreshRegistryCatalog()
+    expect(first.plugins.find((plugin) => plugin.id === 'demo-plugin')?.skillIds).toContain('plugin-skill')
+
+    mocks.listRegisteredSkills.mockRejectedValue(new Error('skill source offline'))
+    const failed = await catalog.refreshRegistryCatalog()
+    expect(failed.errors.skill).toContain('skill source offline')
+    expect(failed.plugins.find((plugin) => plugin.id === 'demo-plugin')?.skillIds).toEqual(['plugin-skill'])
+  })
+
+  it('does not let project view failure poison global skill source status and filters unavailable plugin skills', async () => {
+    const project = path.join(root, 'catalog-view-project')
+    await fs.mkdir(project, { recursive: true })
+    const probe = injection.injectionCatalogProbePath()
+    const basePlugin = {
+      id: 'demo-plugin',
+      source: { type: 'local', path: path.join(root, 'plugins', 'demo-plugin') },
+      features: { server: true },
+      state: { status: 'active' }
+    }
+    mocks.listRegisteredSkills.mockImplementation(async (directory: string) => {
+      const resolved = path.resolve(directory).toLowerCase()
+      if (resolved === path.resolve(probe).toLowerCase()) {
+        return [
+          {
+            id: 'opencode',
+            name: 'OpenCode',
+            description: 'builtin',
+            autoinvoke: true,
+            path: 'skill://opencode/SKILL.md',
+            builtin: true
+          },
+          {
+            id: 'plugin-skill',
+            name: 'Plugin Skill',
+            description: 'plugin provided skill',
+            autoinvoke: true,
+            path: path.join(root, 'plugins', 'demo-plugin', 'SKILL.md'),
+            builtin: false
+          }
+        ]
+      }
+      if (resolved === path.resolve(project).toLowerCase()) throw new Error('project view offline')
+      throw new Error(`unexpected location: ${directory}`)
+    })
+    mocks.listOpencodePlugins.mockResolvedValue([basePlugin])
+    mocks.listOpencodeMcpServers.mockResolvedValue([])
+    const failedView = await catalog.refreshRegistryCatalog({ viewPath: project })
+    expect(failedView.errors.skill).toContain('project view offline')
+    const statuses = await injection.readCatalogSourceStatuses()
+    expect(statuses.skill?.ok).toBe(true)
+    const fresh = await catalog.readRegistrySkillCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
+    expect(fresh.find((skill) => skill.id === 'opencode')).toMatchObject({ available: true, stale: false })
+
+    // 不可用（available=0）的同 owner 技能不应继续出现在插件 skillIds。
+    const db = await import('../../src/core/db.js')
+    const database = await db.getAppDb()
+    database
+      .prepare(
+        `INSERT OR REPLACE INTO registry_skill_cache
+           (location_key, skill_id, name, description, path, source_kind, scope, owner_id, owner_label,
+            provenance_confidence, autoinvoke, registered, fingerprint, available, first_seen_at, last_seen_at)
+         VALUES (?, 'gone-skill', 'Gone', '', ?, 'plugin', 'plugin', 'demo-plugin', 'demo-plugin',
+                 'exact', 1, 1, 'fp', 0, ?, ?)`
+      )
+      .run(catalog.GLOBAL_CATALOG_LOCATION_KEY, path.join(root, 'plugins', 'demo-plugin', 'gone'), Date.now(), Date.now())
+    const plugins = await catalog.readRegistryPluginCatalog(catalog.GLOBAL_CATALOG_LOCATION_KEY)
+    const demo = plugins.find((plugin) => plugin.id === 'demo-plugin')
+    expect(demo?.skillIds).toContain('plugin-skill')
+    expect(demo?.skillIds).not.toContain('gone-skill')
+  })
+
   it('keeps per-source caches and marks stale on skill, plugin, and MCP failures independently', async () => {
     const baseWritPlugin = {
       id: 'winged-writ.injection',

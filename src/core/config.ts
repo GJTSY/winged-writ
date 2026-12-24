@@ -102,6 +102,12 @@ const AppConfigSchema = z.object({
 
 export const DEFAULT_CONFIG: AppConfig = AppConfigSchema.parse({})
 
+let lastConfigWriteAt = 0
+
+export function getLastConfigWriteAt(): number {
+  return lastConfigWriteAt
+}
+
 const BackgroundPatchSchema = z
   .object({
     kind: z.enum(['none', 'solid', 'gradient', 'image']),
@@ -237,37 +243,45 @@ async function writeConfigToDb(config: AppConfig): Promise<void> {
       `INSERT INTO app_settings (id, data, updated_at) VALUES (1, ?, ?)
        ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
     ).run(JSON.stringify(config), Date.now())
-  } catch {
-    // JSON mirror remains the fallback.
+  } catch (error) {
+    throw new AppError(
+      'CONFIG_WRITE_FAILED',
+      `保存配置到数据库失败：${error instanceof Error ? error.message : String(error)}`,
+      500
+    )
   }
 }
 
 export async function loadAppConfig(): Promise<AppConfig> {
-  await ensureAppDirs()
-  const existing = await readConfigFromDb()
-  if (existing) {
-    let config = existing
-    let changed = false
-    if (!config.api.token) {
-      config = { ...config, api: { ...config.api, token: newToken() } }
-      changed = true
+  return withConfigLock(async () => {
+    await ensureAppDirs()
+    const existing = await readConfigFromDb()
+    if (existing) {
+      let config = existing
+      let changed = false
+      if (!config.api.token) {
+        config = { ...config, api: { ...config.api, token: newToken() } }
+        changed = true
+      }
+      if (changed) {
+        await writeConfigToDb(config)
+        await writeJsonFile(CONFIG_PATH, config)
+        lastConfigWriteAt = Date.now()
+      }
+      setDefaultMaxBackupVersions(config.backups.maxVersionsPerFile)
+      return config
     }
-    if (changed) {
-      await writeConfigToDb(config)
-      await writeJsonFile(CONFIG_PATH, config)
-    }
+
+    const raw = await readJsonFile<unknown>(CONFIG_PATH, null)
+    const parsed = AppConfigSchema.safeParse(raw ?? {})
+    let config = parsed.success ? parsed.data : DEFAULT_CONFIG
+    if (!config.api.token) config = { ...config, api: { ...config.api, token: newToken() } }
+    await writeConfigToDb(config)
+    await writeJsonFile(CONFIG_PATH, config)
+    lastConfigWriteAt = Date.now()
     setDefaultMaxBackupVersions(config.backups.maxVersionsPerFile)
     return config
-  }
-
-  const raw = await readJsonFile<unknown>(CONFIG_PATH, null)
-  const parsed = AppConfigSchema.safeParse(raw ?? {})
-  let config = parsed.success ? parsed.data : DEFAULT_CONFIG
-  if (!config.api.token) config = { ...config, api: { ...config.api, token: newToken() } }
-  await writeConfigToDb(config)
-  await writeJsonFile(CONFIG_PATH, config)
-  setDefaultMaxBackupVersions(config.backups.maxVersionsPerFile)
-  return config
+  })
 }
 
 export async function saveAppConfig(next: AppConfig): Promise<AppConfig> {
@@ -277,6 +291,7 @@ export async function saveAppConfig(next: AppConfig): Promise<AppConfig> {
     await ensureAppDirs()
     await writeConfigToDb(parsed)
     await writeJsonFile(CONFIG_PATH, parsed)
+    lastConfigWriteAt = Date.now()
     setDefaultMaxBackupVersions(parsed.backups.maxVersionsPerFile)
     return parsed
   })
@@ -339,9 +354,10 @@ export async function updateAppConfig(rawPatch: unknown): Promise<AppConfig> {
   if (patch.injection !== undefined) {
     return withInjectionStateLock(async () => {
       const saved = await applyPatch()
-      // 配置修改与状态重建同处 injection-state 临界区；动态导入避免 config -> skill-injection 循环依赖。
-      const { syncInjectionState } = await import('./skill-injection.js')
-      await syncInjectionState()
+      // 配置修改与状态重建同处 injection-state 临界区；使用不排队的内部实现，
+      // 避免与正在等待该锁的外部 syncInjectionState 队列互相等待。动态导入避免循环依赖。
+      const { syncInjectionStateLocked } = await import('./skill-injection.js')
+      await syncInjectionStateLocked()
       return saved
     })
   }

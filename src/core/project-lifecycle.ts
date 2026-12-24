@@ -1085,6 +1085,8 @@ export async function moveProject(
   input: ProjectMoveInput,
   options: { sync?: boolean; forceVolumeMode?: ProjectMoveVolumeMode } = {}
 ): Promise<ProjectMoveResult> {
+  const { ensureInjectionMigrated } = await import('./skill-injection.js')
+  await ensureInjectionMigrated()
   return withRecoveryGuardBypass(() => withOperationHooks(() => moveProjectInternal(input, options)))
 }
 
@@ -1184,7 +1186,7 @@ async function moveProjectInternal(
         throw new AppError(
           'PROJECT_RECOVERY_REQUIRED',
           `迁移中断，需要恢复：${errorMessage(error)}`,
-          500,
+          409,
           { opId }
         )
       }
@@ -1220,7 +1222,7 @@ async function moveProjectInternal(
           throw new AppError(
             'PROJECT_RECOVERY_REQUIRED',
             `${message}；临时目录未能清理，已保留恢复日志`,
-            500,
+            409,
             { opId, stagingPath }
           )
         }
@@ -1277,7 +1279,7 @@ async function moveProjectInternal(
       throw new AppError(
         'PROJECT_OPERATION_RECOVERY_REQUIRED',
         `项目目录已切换，但后续元数据/同步步骤失败，需要恢复：${errorMessage(error)}`,
-        500,
+        409,
         { opId }
       )
     }
@@ -1300,6 +1302,8 @@ export async function relocateProject(
   input: ProjectRelocateInput,
   options: { sync?: boolean } = {}
 ): Promise<ProjectRelocateResult> {
+  const { ensureInjectionMigrated } = await import('./skill-injection.js')
+  await ensureInjectionMigrated()
   return withRecoveryGuardBypass(() => withOperationHooks(() => relocateProjectInternal(input, options)))
 }
 
@@ -1377,7 +1381,7 @@ async function relocateProjectInternal(
       throw new AppError(
         'PROJECT_OPERATION_RECOVERY_REQUIRED',
         `重新定位失败，已保留恢复日志：${errorMessage(error)}`,
-        500,
+        409,
         { opId }
       )
     }
@@ -1554,8 +1558,17 @@ async function executeCleanupLocked(
       )
     }
     journal = await updateOperationJournal(journal, { phase: 'registry-removed' })
+    let syncWarning: ProjectOperationIssue | undefined
+    try {
+      await syncInjectionStateSafe()
+    } catch (error) {
+      syncWarning = {
+        code: 'PROJECT_CLEAN_STATE_SYNC_FAILED',
+        severity: 'warning',
+        message: `项目已清理，但同步注入状态失败，可稍后运行修复同步：${errorMessage(error)}`
+      }
+    }
     await deleteOperationJournal(opId)
-    await syncInjectionStateSafe()
     return {
       removed: true,
       id: entry.id,
@@ -1564,31 +1577,35 @@ async function executeCleanupLocked(
       trashPaths: metadataMoves.map((item) => item.to),
       trashPath: metadataMoves[0]?.to,
       configCleared: targetPath,
-      warnings: dedupeIssues([...preview.warnings])
+      warnings: dedupeIssues([...preview.warnings, ...(syncWarning ? [syncWarning] : [])])
     }
   } catch (error) {
     if (error instanceof AppError && error.code === 'PROJECT_CLEAN_FAILED') throw error
-    // 执行期失败：若注册表尚未移除，尝试补偿；否则保留日志等待恢复。
+    // 执行期失败：若注册表尚未移除，尝试补偿；已移除说明清理提交完成，不重建悬空恢复日志。
     const registry = await loadRegistry().catch(() => ({ schemaVersion: 1 as const, projects: [] }))
     const stillRegistered = registry.projects.some((item) => item.id === entry.id)
-    if (stillRegistered) {
-      const compensated = await compensateCleanup(journal)
-      if (compensated) {
-        await deleteOperationJournal(opId).catch(() => undefined)
-        throw new AppError('PROJECT_CLEAN_FAILED', `清理失败，已恢复改动：${errorMessage(error)}`, 500)
-      }
+    if (!stillRegistered) {
+      await deleteOperationJournal(opId).catch(() => undefined)
+      throw error
+    }
+    const compensated = await compensateCleanup(journal)
+    if (compensated) {
+      await deleteOperationJournal(opId).catch(() => undefined)
+      throw new AppError('PROJECT_CLEAN_FAILED', `清理失败，已恢复改动：${errorMessage(error)}`, 500)
     }
     await updateOperationJournal(journal, { error: errorMessage(error) }).catch(() => undefined)
     throw new AppError(
       'PROJECT_OPERATION_RECOVERY_REQUIRED',
       `清理羽书痕迹中断，已保留恢复日志：${errorMessage(error)}`,
-      500,
+      409,
       { opId }
     )
   }
 }
 
 export async function cleanProjectTraces(idOrPath: string): Promise<ProjectCleanupResult> {
+  const { ensureInjectionMigrated } = await import('./skill-injection.js')
+  await ensureInjectionMigrated()
   return withRecoveryGuardBypass(() => withOperationHooks(() => cleanProjectTracesInternal(idOrPath)))
 }
 
@@ -1626,7 +1643,7 @@ async function recoverMoveJournal(journal: ProjectOperationJournal): Promise<str
 
   if (current.type === 'relocate') {
     if (!targetManifest) throw new Error('新路径缺少匹配的项目元数据，无法完成重新定位')
-    const alreadyCommitted = isSamePath(registered.path, newPath)
+    const alreadyCommitted = path.resolve(registered.path) === path.resolve(newPath)
     let switched: Project
     if (alreadyCommitted) {
       switched = { ...targetManifest, path: newPath }
@@ -1671,7 +1688,7 @@ async function recoverMoveJournal(journal: ProjectOperationJournal): Promise<str
     if (staging && (await lstatExists(staging)) && !isSamePath(staging, newPath)) {
       await removeDirectorySafe(staging).catch(() => undefined)
     }
-    const alreadyCommitted = isSamePath(registered.path, newPath)
+    const alreadyCommitted = path.resolve(registered.path) === path.resolve(newPath)
     let switched: Project
     if (alreadyCommitted) {
       // 元数据已切到新路径（例如旧源 pending 重试）：保留 sidecar 已同步/验证状态，不重新标记 pending；
@@ -1913,7 +1930,8 @@ async function recoverPendingProjectOperationsInternal(
   }
   const damaged = await listDamagedOperationJournals()
   for (const item of damaged) {
-    if (options.projectId && item.projectId !== options.projectId) continue
+    // 无法解析 projectId 的损坏日志保守计入所有项目查询，避免被静默跳过。
+    if (options.projectId && item.projectId && item.projectId !== options.projectId) continue
     results.push({
       opId: item.opId,
       type: 'corrupt',

@@ -233,6 +233,30 @@ interface ServiceProcessCache {
 }
 
 let serviceProcessCache: ServiceProcessCache | undefined
+let serviceProcessRefresh: Promise<OpencodeServiceProcessInfo> | undefined
+const SERVICE_PROCESS_CACHE_MS = 30_000
+const SERVICE_PROCESS_FAILURE_CACHE_MS = 60_000
+
+export function parseWindowsServiceProcessOutput(stdout: string): { pid: number; startedAt: number } | null {
+  const line = stdout
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .find((item) => item.startsWith('{'))
+  if (!line) return null
+  try {
+    const parsed = JSON.parse(line) as { pid?: unknown; startedAt?: unknown }
+    const pid = Number(parsed.pid)
+    const startedAt = Number(parsed.startedAt)
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(startedAt) || startedAt <= 0) return null
+    return { pid, startedAt }
+  } catch {
+    return null
+  }
+}
+
+export function parseOpencodeServiceStatusOutput(output: string): string | undefined {
+  return output.match(/https?:\/\/[^\s]+/)?.[0]
+}
 
 async function resolveWindowsPowerShell(): Promise<string> {
   const root = process.env.SystemRoot || process.env.windir
@@ -271,18 +295,9 @@ async function queryWindowsServiceProcess(port: number | undefined): Promise<{ p
     const { stdout } = await execFileAsync(
       exe,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { windowsHide: true, timeout: 6000, maxBuffer: 1024 * 1024 }
+      { windowsHide: true, timeout: 4000, maxBuffer: 1024 * 1024 }
     )
-    const line = stdout
-      .split(/\r?\n/)
-      .map((item) => item.trim())
-      .find((item) => item.startsWith('{'))
-    if (!line) return null
-    const parsed = JSON.parse(line) as { pid?: unknown; startedAt?: unknown }
-    const pid = Number(parsed.pid)
-    const startedAt = Number(parsed.startedAt)
-    if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(startedAt) || startedAt <= 0) return null
-    return { pid, startedAt }
+    return parseWindowsServiceProcessOutput(stdout)
   } catch {
     return null
   }
@@ -290,28 +305,30 @@ async function queryWindowsServiceProcess(port: number | undefined): Promise<{ p
 
 /**
  * 查找当前活跃的 OpenCode 共享服务进程（PID/启动时间），用于判断已安装插件是否已加载。
- * 无法确认时返回 unknown，由调用方保守处理。
+ * 无法确认（找不到 CLI、命令失败/超时、平台不支持）时返回 unknown，由调用方保守处理。
  */
 export async function getOpencodeServiceProcessInfo(force = false): Promise<OpencodeServiceProcessInfo> {
-  if (!force && serviceProcessCache && Date.now() - serviceProcessCache.at < 2000) {
-    return serviceProcessCache.value
+  if (!force && serviceProcessCache) {
+    const ttl =
+      serviceProcessCache.value.kind === 'unknown'
+        ? SERVICE_PROCESS_FAILURE_CACHE_MS
+        : SERVICE_PROCESS_CACHE_MS
+    if (Date.now() - serviceProcessCache.at < ttl) return serviceProcessCache.value
   }
-  let result: OpencodeServiceProcessInfo
-  const bin = await resolveOpencodeBin()
-  if (!bin) {
-    result = { kind: 'not-running' }
-  } else {
-    let serviceUrl: string | undefined
+  if (!force && serviceProcessRefresh) return serviceProcessRefresh
+  const compute = async (): Promise<OpencodeServiceProcessInfo> => {
+    const bin = await resolveOpencodeBin(force)
+    if (!bin) return { kind: 'unknown' }
+    let output: string
     try {
-      const output = await runCommand(bin, ['service', 'status'], 8000)
-      serviceUrl = output.match(/https?:\/\/[^\s]+/)?.[0]
-    } catch (error) {
-      const stdout = (error as { stdout?: string }).stdout ?? ''
-      serviceUrl = stdout.match(/https?:\/\/[^\s]+/)?.[0]
+      output = await runCommand(bin, ['service', 'status'], 5000)
+    } catch {
+      // 命令超时/非零退出无法证明服务未运行，必须保守归为 unknown。
+      return { kind: 'unknown' }
     }
-    if (!serviceUrl) {
-      result = { kind: 'not-running' }
-    } else if (process.platform === 'win32') {
+    const serviceUrl = parseOpencodeServiceStatusOutput(output)
+    if (!serviceUrl) return { kind: 'not-running' }
+    if (process.platform === 'win32') {
       let port: number | undefined
       try {
         const parsed = new URL(serviceUrl)
@@ -322,19 +339,26 @@ export async function getOpencodeServiceProcessInfo(force = false): Promise<Open
         port = undefined
       }
       const processInfo = await queryWindowsServiceProcess(port)
-      result = processInfo
+      return processInfo
         ? { kind: 'running', pid: processInfo.pid, startedAt: processInfo.startedAt, url: serviceUrl }
         : { kind: 'unknown', url: serviceUrl }
-    } else {
-      result = { kind: 'unknown', url: serviceUrl }
     }
+    return { kind: 'unknown', url: serviceUrl }
   }
-  serviceProcessCache = { value: result, at: Date.now() }
-  return result
+  const promise = compute()
+  serviceProcessRefresh = promise
+  try {
+    const result = await promise
+    serviceProcessCache = { value: result, at: Date.now() }
+    return result
+  } finally {
+    if (serviceProcessRefresh === promise) serviceProcessRefresh = undefined
+  }
 }
 
 export function resetOpencodeServiceProcessCacheForTests(): void {
   serviceProcessCache = undefined
+  serviceProcessRefresh = undefined
 }
 
 export async function getCachedOpencodeStatus(): Promise<OpencodeStatus | null> {
@@ -371,13 +395,17 @@ export interface OpencodeMcpServerRaw {
   stale?: boolean
 }
 
-function parseOpenCodeData<T>(output: string): T[] {
+export function parseOpencodeApiData<T>(output: string): T[] {
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(output) as { data?: T[] }
-    return Array.isArray(parsed.data) ? parsed.data : []
+    parsed = JSON.parse(output)
   } catch {
-    return []
+    throw new Error('OpenCode API 返回无法解析的 JSON')
   }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as { data?: unknown }).data)) {
+    throw new Error('OpenCode API 返回格式不正确：缺少 data 数组')
+  }
+  return (parsed as { data: T[] }).data
 }
 
 export function opencodeLocationApiPath(pathname: string, directory: string): string {
@@ -390,16 +418,15 @@ export async function listRegisteredSkills(projectPath: string): Promise<Registe
     30000,
     { cwd: projectPath }
   )
-  const parsed = JSON.parse(output) as {
-    data?: Array<{
-      id?: string
-      name?: string
-      description?: string
-      autoinvoke?: boolean
-      path?: string
-    }>
+  let parsed: { data?: Array<{ id?: string; name?: string; description?: string; autoinvoke?: boolean; path?: string }> }
+  try {
+    parsed = JSON.parse(output) as typeof parsed
+  } catch {
+    throw new Error('OpenCode 技能目录返回无法解析的 JSON')
   }
-  if (!Array.isArray(parsed.data)) return []
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.data)) {
+    throw new Error('OpenCode 技能目录返回格式不正确：缺少 data 数组')
+  }
   return parsed.data
     .filter((item) => typeof item.id === 'string' && item.id)
     .map((item) => ({
@@ -418,7 +445,7 @@ export async function listOpencodePlugins(projectPath: string): Promise<Opencode
     30000,
     { cwd: projectPath }
   )
-  return parseOpenCodeData<OpencodePluginRaw>(output)
+  return parseOpencodeApiData<OpencodePluginRaw>(output)
 }
 
 export async function listOpencodeMcpServers(projectPath: string): Promise<OpencodeMcpServerRaw[]> {
@@ -427,7 +454,7 @@ export async function listOpencodeMcpServers(projectPath: string): Promise<Openc
     30000,
     { cwd: projectPath }
   )
-  return parseOpenCodeData<Record<string, unknown>>(output)
+  return parseOpencodeApiData<Record<string, unknown>>(output)
     .filter((item) => typeof item?.name === 'string')
     .map((item) => ({
       name: String(item.name),

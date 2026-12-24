@@ -61,7 +61,7 @@ afterAll(async () => {
 })
 
 describe('MCP 工具一致性', () => {
-  it('注册 recover_project_operations 与注入相关工具，工具总数为 44', async () => {
+  it('注册 recover_project_operations 与注入相关工具，工具总数为 45', async () => {
     const { tools } = await client.listTools()
     const names = tools.map((tool) => tool.name)
     expect(names).toContain('recover_project_operations')
@@ -72,8 +72,11 @@ describe('MCP 工具一致性', () => {
     expect(names).toContain('sync_injection')
     expect(names).toContain('get_default_skills')
     expect(names).toContain('set_default_skills')
+    expect(names).toContain('set_skill_classification')
     expect(names).not.toContain('remove_injection_plugin')
-    expect(names.length).toBe(44)
+    expect(names.length).toBe(45)
+    const statusTool = tools.find((tool) => tool.name === 'get_injection_status')
+    expect(statusTool?.description).toContain('lastErrors')
   })
 
   it('recover_project_operations 支持全部/按项目恢复并映射 PROJECT_NOT_FOUND', async () => {
@@ -168,9 +171,10 @@ describe('MCP 注入管理与默认技能', () => {
     expect(typeof parsed.data.pluginPath).toBe('string')
     expect(typeof parsed.data.statePath).toBe('string')
     expect(Array.isArray(parsed.data.defaultSkillIds)).toBe(true)
+    expect(Array.isArray(parsed.data.lastErrors)).toBe(true)
   })
 
-  it('sync_injection 修复插件与状态并返回最新状态', async () => {
+  it('sync_injection 修复插件与状态并返回最新状态与迁移结果', async () => {
     const result = await client.callTool({ name: 'sync_injection', arguments: {} })
     expect(result.isError).toBeFalsy()
     const parsed = parseToolResult(result) as {
@@ -182,6 +186,7 @@ describe('MCP 注入管理与默认技能', () => {
         stateValid: boolean
         pluginPath: string
         statePath: string
+        migration: { migratedProjects: number; cleanedPolicies: number; errors: unknown[] }
       }
     }
     expect(parsed.ok).toBe(true)
@@ -189,6 +194,11 @@ describe('MCP 注入管理与默认技能', () => {
     expect(parsed.data.pluginInstalled).toBe(true)
     expect(parsed.data.pluginCurrent).toBe(true)
     expect(parsed.data.stateValid).toBe(true)
+    expect(parsed.data.migration).toMatchObject({
+      migratedProjects: expect.any(Number),
+      cleanedPolicies: expect.any(Number),
+      errors: expect.any(Array)
+    })
     expect(await pathExists(parsed.data.pluginPath)).toBe(true)
     expect(await pathExists(parsed.data.statePath)).toBe(true)
   })
@@ -213,6 +223,12 @@ describe('MCP 注入管理与默认技能', () => {
       ok: true,
       data: { enabled: true, defaultSkillIds: ['alpha', 'beta'] }
     })
+
+    const blank = await client.callTool({
+      name: 'set_default_skills',
+      arguments: { defaultSkillIds: ['   '] }
+    })
+    expect(blank.isError).toBe(true)
 
     const after = await client.callTool({ name: 'get_default_skills', arguments: {} })
     expect(after.isError).toBeFalsy()
@@ -279,5 +295,109 @@ describe('MCP 注入管理与默认技能', () => {
     expect(Array.isArray(verifyParsed.data.injectedSkillIds)).toBe(true)
     expect(Array.isArray(verifyParsed.data.unexpectedVisibleSkillIds)).toBe(true)
     expect(Array.isArray(verifyParsed.data.stillVisibleInactiveSkillIds)).toBe(true)
+  })
+
+  it('create_skill 写入分级，set_skill_classification 支持更新/清除，list_skills 返回分类', async () => {
+    const created = await client.callTool({
+      name: 'create_skill',
+      arguments: {
+        id: 'mcp-classified',
+        name: 'MCP Classified',
+        description: '当需要测试 MCP 创建分类时使用。',
+        body: '# MCP Classified\n\n## 何时使用\n\n- 测试分类时',
+        tier: '器术',
+        domains: ['Android', 'android'],
+        scenarios: ['设备/生活折腾']
+      }
+    })
+    expect(created.isError).toBeFalsy()
+    const createdParsed = parseToolResult(created) as {
+      ok: boolean
+      data: {
+        key: string
+        classification?: { tier: string; domains: string[]; scenarios: string[]; origin: string }
+      }
+    }
+    expect(createdParsed.ok).toBe(true)
+    expect(createdParsed.data.classification).toMatchObject({
+      tier: '器术',
+      domains: ['Android'],
+      scenarios: ['设备/生活折腾'],
+      origin: 'creator'
+    })
+
+    const key = createdParsed.data.key
+    const listed = await client.callTool({ name: 'list_skills', arguments: { query: 'mcp-classified' } })
+    expect(listed.isError).toBeFalsy()
+    const listedParsed = parseToolResult(listed) as {
+      ok: boolean
+      data: { skills: Array<{ id: string; classification?: { tier: string } | null }> }
+    }
+    expect(listedParsed.ok).toBe(true)
+    expect(
+      listedParsed.data.skills.find((skill) => skill.id === 'mcp-classified')?.classification?.tier
+    ).toBe('器术')
+
+    const got = await client.callTool({ name: 'get_skill', arguments: { key } })
+    expect(got.isError).toBeFalsy()
+    const gotParsed = parseToolResult(got) as {
+      ok: boolean
+      data: { classification?: { tier: string; origin: string } }
+    }
+    expect(gotParsed.data.classification).toMatchObject({ tier: '器术', origin: 'creator' })
+
+    const updated = await client.callTool({
+      name: 'set_skill_classification',
+      arguments: { key, domains: ['Android', '刷机'] }
+    })
+    expect(updated.isError).toBeFalsy()
+    const updatedParsed = parseToolResult(updated) as {
+      ok: boolean
+      data: { classification: { tier: string; domains: string[]; origin: string } }
+    }
+    expect(updatedParsed.data.classification).toMatchObject({
+      tier: '器术',
+      domains: ['Android', '刷机'],
+      origin: 'manual'
+    })
+
+    const empty = await client.callTool({ name: 'set_skill_classification', arguments: { key } })
+    expect(empty.isError).toBe(true)
+    expect(parseToolResult(empty).error?.code).toBe('VALIDATION_ERROR')
+
+    const conflict = await client.callTool({
+      name: 'set_skill_classification',
+      arguments: { key, clear: true, tier: '道' }
+    })
+    expect(conflict.isError).toBe(true)
+    expect(parseToolResult(conflict).error?.code).toBe('VALIDATION_ERROR')
+
+    const cleared = await client.callTool({
+      name: 'set_skill_classification',
+      arguments: { key, clear: true }
+    })
+    expect(cleared.isError).toBeFalsy()
+    expect(parseToolResult(cleared)).toEqual({ ok: true, data: { classification: null } })
+
+    const listedAgain = await client.callTool({ name: 'list_skills', arguments: { query: 'mcp-classified' } })
+    const againParsed = parseToolResult(listedAgain) as {
+      ok: boolean
+      data: { skills: Array<{ id: string; classification?: unknown }> }
+    }
+    expect(
+      againParsed.data.skills.find((skill) => skill.id === 'mcp-classified')?.classification
+    ).toBeNull()
+
+    const invalid = await client.callTool({
+      name: 'create_skill',
+      arguments: {
+        id: 'mcp-bad-tier',
+        name: 'MCP Bad Tier',
+        description: '当需要测试非法分级时使用。',
+        tier: '道法术'
+      }
+    })
+    expect(invalid.isError).toBe(true)
+    expect(parseToolResult(invalid).error?.code).toBe('VALIDATION_ERROR')
   })
 })

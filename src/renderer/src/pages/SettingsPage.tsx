@@ -36,6 +36,7 @@ import { DEFAULT_APPEARANCE, paletteAfterBackgroundImage } from '../../../shared
 import type { SettingsUpdateOptions } from '../../../shared/ipc'
 import { APP_VERSION } from '../../../shared/version'
 import { useAppStore } from '../store'
+import { summarizeInjectionRepair } from '../../../shared/injection'
 import { Badge, Button, Callout, Field, IconButton, Modal, SectionTitle, Stat } from '../components/ui'
 import { formatDate, shortPath } from '../lib/format'
 import {
@@ -106,6 +107,7 @@ function mergeConfigAfterSave(
 
 export function SettingsPage(): ReactNode {
   const config = useAppStore((state) => state.config)
+  const storeInjection = useAppStore((state) => state.injection)
   const setConfig = useAppStore((state) => state.setConfig)
   const sources = useAppStore((state) => state.sources)
   const setView = useAppStore((state) => state.setView)
@@ -247,6 +249,10 @@ export function SettingsPage(): ReactNode {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (storeInjection) setInjectionStatus(storeInjection)
+  }, [storeInjection])
 
   if (!form) return null
 
@@ -597,19 +603,8 @@ export function SettingsPage(): ReactNode {
       const status = await window.writ.injection.repair()
       applyInjectionStatus(status)
       await refreshInjection()
-      const healthy = status.pluginInstalled && status.pluginCurrent
-      if (!status.enabled) {
-        notify('全局注入管理当前已关闭，未安装或更新注入插件', 'warning')
-      } else if (status.restartRequired) {
-        notify('注入插件已更新，需要重启 OpenCode 服务后生效', 'warning')
-      } else {
-        notify(
-          healthy
-            ? '注入插件已修复/重装'
-            : `已执行修复，但插件状态仍异常：${status.error ?? '请检查插件路径'}`,
-          healthy ? 'success' : 'warning'
-        )
-      }
+      const notice = summarizeInjectionRepair(status)
+      notify(notice.message, notice.level)
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), 'error')
     } finally {
@@ -1267,7 +1262,11 @@ export function SettingsPage(): ReactNode {
                     ) : null}
                   </div>
                   <div className="mt-1">
-                    插件版本：{injectionStatus.pluginVersion || '—'} · 最近同步：
+                    目标插件版本：{injectionStatus.pluginVersion || '—'}
+                    {injectionStatus.loadedPluginVersion
+                      ? ` · 共享服务已加载：${injectionStatus.loadedPluginVersion}`
+                      : ' · 共享服务已加载版本未确认'}
+                    {' · '}最近同步：
                     {formatDate(injectionStatus.stateUpdatedAt)}
                   </div>
                   {injectionStatus.catalogUpdatedAt ? (
@@ -1289,13 +1288,48 @@ export function SettingsPage(): ReactNode {
                   {injectionStatus.error ? (
                     <div className="mt-1 text-[var(--red)]">{injectionStatus.error}</div>
                   ) : null}
+                  {injectionStatus.migrationErrors?.length ? (
+                    <div className="mt-1 text-[var(--red)]">
+                      {injectionStatus.migrationErrors.map((item) => (
+                        <div key={item} className="break-all">
+                          迁移/初始化错误：{item}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {injectionStatus.metaErrors?.length ? (
+                    <div className="mt-1 text-[var(--amber)]">
+                      {injectionStatus.metaErrors.map((item) => (
+                        <div key={item} className="break-all">
+                          诊断元数据错误：{item}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {injectionStatus.catalogSources
+                    ? (['skill', 'plugin', 'mcp'] as const)
+                        .map((source) => {
+                          const entry = injectionStatus.catalogSources?.[source]
+                          return entry && entry.ok === false ? (
+                            <div key={source} className="mt-1 text-[var(--amber)] break-all">
+                              目录来源 {source} 读取失败：{entry.error ?? '未知错误'}
+                            </div>
+                          ) : null
+                        })
+                        .filter(Boolean)
+                    : null}
                 </div>
 
                 {injectionStatus.restartRequired ? (
                   <Callout tone="warning">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        注入插件已更新，需要重启 OpenCode 服务后才会加载新版本；重启会中断共享该服务的所有 OpenCode 会话与运行中任务。
+                        注入插件或共享服务状态变化，需要重启 OpenCode 服务后才会加载当前版本；重启会中断共享该服务的所有 OpenCode 会话与运行中任务。
+                        {injectionStatus.restartReason ? (
+                          <span className="mt-1 block text-[11px] opacity-80">
+                            原因：{injectionStatus.restartReason}
+                          </span>
+                        ) : null}
                       </span>
                       <Button
                         size="sm"

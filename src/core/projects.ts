@@ -6,6 +6,7 @@ import type {
   CreateProjectInput,
   ImportProjectInput,
   Project,
+  ProjectOperationIssue,
   ProjectSummary,
   ProjectType,
   SyncState
@@ -152,6 +153,46 @@ export async function readProjectSidecar(projectPath: string): Promise<ConfigSyn
 export async function writeProjectSidecar(projectPath: string, sidecar: ConfigSyncSidecar): Promise<void> {
   await assertProjectPathWritable(projectPath)
   await writeJsonFile(configSyncSidecarPath(projectPath), sidecar)
+}
+
+async function markSidecarError(projectPath: string, message: string): Promise<void> {
+  try {
+    const sidecar = await readProjectSidecar(projectPath).catch(() => ({} as ConfigSyncSidecar))
+    await writeJsonFile(configSyncSidecarPath(projectPath), {
+      ...sidecar,
+      state: 'error',
+      message
+    })
+  } catch {
+    // Best effort: the primary operation is already committed.
+  }
+}
+
+async function ensureInjectionMigrationBeforeWrite(): Promise<void> {
+  const { ensureInjectionMigrated } = await import('./skill-injection.js')
+  await ensureInjectionMigrated()
+}
+
+/**
+ * 项目元数据/注册表已经提交后同步注入状态。同步失败不能把已提交操作伪装成失败，
+ * 也不能吞掉：写入 sidecar error 供项目摘要/界面提示，后续修复/同步可重试。
+ */
+async function syncInjectionStateAfterProjectCommit(projectPath?: string): Promise<string | undefined> {
+  try {
+    const { syncInjectionState } = await import('./skill-injection.js')
+    await syncInjectionState()
+    return undefined
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (projectPath) await markSidecarError(projectPath, `项目已保存，但同步注入状态失败：${message}`)
+    try {
+      const { recordInjectionStateSyncError } = await import('./skill-injection.js')
+      await recordInjectionStateSyncError(message)
+    } catch {
+      // Meta error reporting is best effort; the operation remains committed.
+    }
+    return message
+  }
 }
 
 async function loadRegistryFromDb(): Promise<Registry> {
@@ -380,15 +421,25 @@ export async function readProjectManifest(projectPath: string): Promise<Project 
   }
   return {
     ...parsed.data,
-    activeSkillIds: parsed.data.activeSkillIds.map(migrateSkillId)
+    activeSkillIds: normalizeManifestSkillIds(parsed.data.activeSkillIds),
+    ...(parsed.data.presetSkillIds !== undefined
+      ? { presetSkillIds: normalizeManifestSkillIds(parsed.data.presetSkillIds) }
+      : {})
   }
+}
+
+function normalizeManifestSkillIds(ids: string[]): string[] {
+  return [...new Set(ids.map((id) => migrateSkillId(id.trim())).filter(Boolean))]
 }
 
 export async function writeProjectManifest(project: Project): Promise<Project> {
   await assertProjectWritable(project.id)
   const next = {
     ...project,
-    activeSkillIds: project.activeSkillIds.map(migrateSkillId)
+    activeSkillIds: normalizeManifestSkillIds(project.activeSkillIds),
+    ...(project.presetSkillIds !== undefined
+      ? { presetSkillIds: normalizeManifestSkillIds(project.presetSkillIds) }
+      : {})
   }
   const checked = ProjectManifestSchema.safeParse(next)
   if (!checked.success) {
@@ -520,6 +571,7 @@ function readRootFileNames(projectPath: string): Promise<string[]> {
 }
 
 export async function importProject(input: ImportProjectInput): Promise<Project> {
+  await ensureInjectionMigrationBeforeWrite()
   return withRegistryLock(async () => {
     const resolved = path.resolve(input.path)
     if (!(await pathExists(resolved))) throw new Error(`项目路径不存在：${resolved}`)
@@ -581,8 +633,7 @@ export async function importProject(input: ImportProjectInput): Promise<Project>
     }
 
     await upsertRegistry(project)
-    const { syncInjectionState } = await import('./skill-injection.js')
-    await syncInjectionState()
+    await syncInjectionStateAfterProjectCommit(resolved)
     return project
   })
 }
@@ -655,6 +706,7 @@ async function resolveDefaultProjectRoot(): Promise<string> {
 }
 
 export async function createProject(input: CreateProjectInput): Promise<Project> {
+  await ensureInjectionMigrationBeforeWrite()
   return withRegistryLock(async () => {
   const name = validateProjectFolderName(input.name)
   if (input.projectType !== undefined && !ProjectTypeSchema.safeParse(input.projectType).success) {
@@ -699,8 +751,7 @@ export async function createProject(input: CreateProjectInput): Promise<Project>
     const next = { ...project, introUpdatedAt: saved.updatedAt, updatedAt: now() }
     await writeProjectManifest(next)
     await upsertRegistry(next)
-    const { syncInjectionState } = await import('./skill-injection.js')
-    await syncInjectionState()
+    await syncInjectionStateAfterProjectCommit(projectPath)
     return next
   } catch (error) {
     // 仅清理本次新建且尚未完成登记的目录，失败不留下半创建项目。
@@ -897,6 +948,7 @@ export function parseProjectSettingsPatch(raw: unknown): ParsedProjectSettingsPa
 }
 
 export async function updateProject(idOrPath: string, patch: ProjectUpdate): Promise<Project> {
+  await ensureInjectionMigrationBeforeWrite()
   if (patch.projectType !== undefined && !ProjectTypeSchema.safeParse(patch.projectType).success) {
     throw new AppError('INVALID_PROJECT_PATCH', '项目类型不合法，应为 real / coursework / experiment / other', 400)
   }
@@ -932,8 +984,7 @@ export async function updateProject(idOrPath: string, patch: ProjectUpdate): Pro
     }
     await writeProjectManifest(next)
     await upsertRegistry(next)
-    const { syncInjectionState } = await import('./skill-injection.js')
-    await syncInjectionState()
+    await syncInjectionStateAfterProjectCommit(next.path)
     return next
   })
 }
@@ -961,6 +1012,7 @@ async function restoreTrashedDirectories(moved: Array<{ from: string; to: string
 export async function removeProject(idOrPath: string, deleteMetadata = false): Promise<ProjectRemoveResult> {
   const raw = String(idOrPath ?? '').trim()
   if (!raw) return { removed: false }
+  await ensureInjectionMigrationBeforeWrite()
   const previewRegistry = await loadRegistry()
   const normalized = normalizeForCompare(raw)
   const preEntry = previewRegistry.projects.find(
@@ -977,7 +1029,8 @@ export async function removeProject(idOrPath: string, deleteMetadata = false): P
         name: result.name,
         path: result.path,
         trashPath: result.trashPaths?.[0],
-        trashPaths: result.trashPaths
+        trashPaths: result.trashPaths,
+        ...(result.warnings?.length ? { warnings: result.warnings } : {})
       }
     }
     return removeProjectRegistration(preEntry.id)
@@ -985,6 +1038,7 @@ export async function removeProject(idOrPath: string, deleteMetadata = false): P
 }
 
 export async function removeProjectRegistration(projectId: string): Promise<ProjectRemoveResult> {
+  await ensureInjectionMigrationBeforeWrite()
   return withProjectLock(projectId, async () => {
   await assertProjectWritable(projectId)
   return withRegistryLock(async () => {
@@ -1030,13 +1084,27 @@ export async function removeProjectRegistration(projectId: string): Promise<Proj
     )
   }
 
-  const { syncInjectionState } = await import('./skill-injection.js')
-  await syncInjectionState()
+  let warnings: ProjectOperationIssue[] | undefined
+  try {
+    const { syncInjectionState } = await import('./skill-injection.js')
+    await syncInjectionState()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await markSidecarError(entry.path, `项目已从列表移除，但同步注入状态失败：${message}`)
+    warnings = [
+      {
+        code: 'PROJECT_STATE_SYNC_FAILED',
+        severity: 'warning',
+        message: `项目已从列表移除，但同步注入状态失败，可稍后修复同步：${message}`
+      }
+    ]
+  }
   return {
     removed: true,
     id: entry.id,
     name: entry.name,
-    path: entry.path
+    path: entry.path,
+    ...(warnings ? { warnings } : {})
   }
   })
   })

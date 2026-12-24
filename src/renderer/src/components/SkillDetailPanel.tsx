@@ -18,11 +18,14 @@ import {
   X
 } from 'lucide-react'
 import type { SkillDetail, SkillFileInfo, SkillUsageResult } from '../../../shared/types'
+import { deriveSkillUsageLevel } from '../../../shared/skill-level'
 import { cn, formatBytes, relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, EmptyState, Field, IconButton, Modal, Spinner, Stat, Tabs } from './ui'
 import { CodeEditor } from './CodeEditor'
 import { MarkdownPreview } from './MarkdownPreview'
+import { SkillClassificationEditor } from './SkillClassificationEditor'
+import { SkillTierSeal } from './SkillTierSeal'
 
 type DetailTab = 'prompt' | 'code' | 'references' | 'info' | 'usage'
 
@@ -119,6 +122,7 @@ export function SkillDetailPanel({
   const dirty = metaDirty || bodyDirty || rawDirty || fileDirty
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
+  const usageLevel = usage?.skill ? deriveSkillUsageLevel(usage.skill.calls) : null
 
   const isCurrentContext = (context: { skillKey: string; projectPath?: string }): boolean =>
     contextRef.current.skillKey === context.skillKey &&
@@ -162,6 +166,11 @@ export function SkillDetailPanel({
     setFileNewline('lf')
     setFileDirty(false)
     setFileLoading(false)
+    setSaving(false)
+    setDeleting(false)
+    setTrashOpen(false)
+    setNewFileOpen(false)
+    setNewFilePath('')
     setTab(initialTab ?? 'prompt')
     setPreview(false)
     setPromptMode('editor')
@@ -585,6 +594,7 @@ export function SkillDetailPanel({
         <div className="min-w-0">
           {backButton ? <div className="mb-3">{backButton}</div> : null}
           <div className="flex items-center gap-2 flex-wrap">
+            {detail.classification ? <SkillTierSeal tier={detail.classification.tier} size="md" /> : null}
             <h2 className="m-0 text-[20px] font-[760] tracking-[-0.03em]">{detail.name}</h2>
             <Badge tone={detailScopeTone(detail.scope)}>{detailScopeLabel(detail.scope)}</Badge>
             {readOnly ? <Badge tone="slate">只读</Badge> : null}
@@ -1121,6 +1131,19 @@ export function SkillDetailPanel({
 
         {tab === 'info' ? (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="lg:col-span-2">
+              <SkillClassificationEditor
+                skillKey={skillKey}
+                projectPath={projectPath}
+                classification={detail.classification}
+                onUpdated={(classification) => {
+                  setDetail((current) =>
+                    current ? { ...current, classification: classification ?? undefined } : current
+                  )
+                  onChanged?.()
+                }}
+              />
+            </div>
             <div className="panel">
               <div className="panel-header">
                 <div className="panel-title">frontmatter</div>
@@ -1241,6 +1264,7 @@ export function SkillDetailPanel({
             {usage?.skill ? (
               <>
                 <div className="stat-grid">
+                  <Stat label="等级境界" value={usageLevel?.label ?? '—'} />
                   <Stat label="总调用" value={usage.skill.calls} />
                   <Stat label="模型加载" value={usage.skill.modelCalls} />
                   <Stat label="用户 @ 提及" value={usage.skill.userMentions} />

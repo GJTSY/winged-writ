@@ -2,7 +2,7 @@ export { INJECTION_PLUGIN_ID, INJECTION_PLUGIN_FILENAME } from '../shared/inject
 export const INJECTION_STATE_FILENAME = 'opencode-injection.json'
 export const INJECTION_RUNTIME_FILENAME = 'opencode-injection-runtime.json'
 export const INJECTION_STATE_SCHEMA_VERSION = 1
-export const INJECTION_PLUGIN_VERSION = '0.7.3'
+export const INJECTION_PLUGIN_VERSION = '0.8.0'
 export const INJECTION_CATALOG_PROBE_DIRNAME = 'injection-catalog-probe'
 
 export const INJECTION_PLUGIN_SOURCE = String.raw`// Winged Writ (羽书) OpenCode skill injection plugin.
@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const PLUGIN_ID = 'winged-writ.injection'
-const PLUGIN_VERSION = '0.7.3'
+const PLUGIN_VERSION = '0.8.0'
 const SCHEMA_VERSION = 1
 const STATE_FILE = 'opencode-injection.json'
 const RUNTIME_FILE = 'opencode-injection-runtime.json'
@@ -117,6 +117,22 @@ function isInside(candidate, root) {
   return candidate.startsWith(root + separator)
 }
 
+function lexicalPath(value) {
+  if (!value || typeof value !== 'string') return ''
+  let resolved
+  try {
+    resolved = path.resolve(value)
+  } catch {
+    return ''
+  }
+  if (process.platform === 'win32') {
+    resolved = resolved.toLowerCase()
+    if (/^[a-z]:\\?$/.test(resolved)) return resolved.replace(/\\?$/, '\\')
+    return resolved.replace(/[\\/]+$/, '')
+  }
+  return resolved.replace(/\/+$/, '') || '/'
+}
+
 function allowedForLocation(state, location, catalogProbeRaw) {
   if (!state || state.valid !== true || state.enabled !== true) return null
   const rawCandidates = [
@@ -124,14 +140,14 @@ function allowedForLocation(state, location, catalogProbeRaw) {
     location && location.project && location.project.directory,
     location && location.project && location.project.canonical
   ]
+  // 探测目录只按词法路径等值豁免目录本身；不能因 probe 被替换为指向真实项目的链接而豁免该项目。
+  const probeLexical = lexicalPath(catalogProbeRaw)
+  if (probeLexical && rawCandidates.some((value) => lexicalPath(value) === probeLexical)) return null
   const candidates = []
   for (const value of rawCandidates) {
     const normalized = canonical(value)
     if (normalized && !candidates.includes(normalized)) candidates.push(normalized)
   }
-  // 探测目录只豁免目录本身，不接受其后代（否则位于 probe 子树的项目会完全失去过滤）。
-  const catalogProbe = canonical(catalogProbeRaw)
-  if (catalogProbe && candidates.some((candidate) => candidate === catalogProbe)) return null
   let matched
   let matchedLength = -1
   const roots = Array.isArray(state.projectRoots) ? state.projectRoots : []

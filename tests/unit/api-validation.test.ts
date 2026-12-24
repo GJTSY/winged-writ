@@ -20,7 +20,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../src/main/usage-service.js', () => ({
   getUsageScanState: () => ({ running: false }),
-  startUsageScan: mocks.startUsageScan
+  startUsageScan: mocks.startUsageScan,
+  refreshUsageWorker: async () => ({ available: true })
 }))
 
 vi.mock('../../src/core/services.js', async (importOriginal) => {
@@ -142,6 +143,10 @@ describe('REST API 请求校验与错误语义', () => {
       { scope: 'global', id: 'ok-id', name: 'Name', description: '' },
       { scope: 'other', id: 'ok-id', name: 'Name', description: 'desc' },
       { scope: 'global', id: 'ok-id', name: 'Name', description: 'desc', template: 'nope' },
+      { scope: 'global', id: 'ok-id', name: 'Name', description: 'desc', tier: 1 },
+      { scope: 'global', id: 'ok-id', name: 'Name', description: 'desc', domains: 'Android' },
+      { scope: 'global', id: 'ok-id', name: 'Name', description: 'desc', domains: ['a', 'b', 'c', 'd'] },
+      { scope: 'global', id: 'ok-id', name: 'Name', description: 'desc', scenarios: ['未知场景'] },
       { scope: 'global', id: 'ok-id', name: 'Name', description: 'desc', extra: true }
     ]
     for (const body of invalidBodies) {
@@ -156,14 +161,24 @@ describe('REST API 请求校验与错误语义', () => {
       name: 'API Demo',
       description: '当需要测试 REST API 创建全局技能时使用，覆盖基本校验与写入',
       body: '# API Demo\n\nUse this skill for API smoke checks.',
-      template: 'blank'
+      template: 'blank',
+      tier: '器术',
+      domains: ['Android'],
+      scenarios: ['设备/生活折腾']
     })
     expect(created.status, await created.clone().text()).toBe(200)
     const createdBody = await readJson(created)
     expect(createdBody.id).toBe('api-demo-skill')
     expect(createdBody.scope).toBe('global')
+    expect(createdBody.classification).toMatchObject({
+      tier: '器术',
+      domains: ['Android'],
+      scenarios: ['设备/生活折腾'],
+      origin: 'creator'
+    })
     const skillFile = path.join(root, 'xdg', 'opencode', 'skills', 'api-demo-skill', 'SKILL.md')
     expect((await fs.stat(skillFile)).isFile()).toBe(true)
+    expect(await fs.readFile(skillFile, 'utf8')).not.toContain('器术')
   })
 
   it('POST /usage/scan 不再吞掉坏 JSON，并校验字段类型', async () => {

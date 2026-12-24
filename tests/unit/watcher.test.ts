@@ -149,6 +149,38 @@ describe('watcher lifecycle', () => {
     await waitFor(() => calls > beforeMissing, 6000)
   })
 
+  it('notifies registry/config/injection/plugin file events and pauses when hidden', async () => {
+    const events: Array<{ source: string; file?: string }> = []
+    await watcher.startWatcher(() => undefined)
+    await waitFor(() => watcher.getWatcherStatus().active)
+    watcher.startRegistryWatch((event) => {
+      events.push(event)
+    })
+    await delay(400)
+    const appData = process.env.WRIT_HOME!
+    await fs.mkdir(appData, { recursive: true })
+    await fs.writeFile(path.join(appData, 'config.json'), '{"updated":1}\n', 'utf8')
+    await waitFor(() => events.some((event) => event.file === 'config.json'), 4000)
+
+    const pluginDir = path.join(process.env.XDG_CONFIG_HOME!, 'opencode', 'plugins')
+    await fs.mkdir(pluginDir, { recursive: true })
+    await delay(300)
+    await fs.writeFile(path.join(pluginDir, 'winged-writ-injection.js'), '// plugin\n', 'utf8')
+    await waitFor(() => events.some((event) => event.source === 'plugin'), 4000)
+
+    events.length = 0
+    watcher.setWatcherWindowHidden(true)
+    expect(watcher.getWatcherStatus()).toMatchObject({ active: false, suspended: true })
+    await fs.writeFile(path.join(appData, 'config.json'), '{"updated":2}\n', 'utf8')
+    await delay(900)
+    expect(events).toEqual([])
+
+    watcher.setWatcherWindowHidden(false)
+    await waitFor(() => watcher.getWatcherStatus().active, 4000)
+    await fs.writeFile(path.join(appData, 'config.json'), '{"updated":3}\n', 'utf8')
+    await waitFor(() => events.some((event) => event.file === 'config.json'), 4000)
+  })
+
   it('serializes refresh/suspend/resume and ignores refresh while suspended without leaking watchers', async () => {
     let calls = 0
     await watcher.startWatcher(() => {

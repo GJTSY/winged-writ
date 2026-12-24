@@ -8,6 +8,7 @@ import type {
   DiagnosticsInfo,
   ImportProjectInput,
   SetActiveSkillsInput,
+  SkillClassificationPatch,
   UpdateSkillMetaInput,
   UsageQuery
 } from '../shared/types.js'
@@ -37,9 +38,11 @@ import { repairInjectionSetup, restartOpencodeForInjection } from '../core/injec
 import { MAX_BACKGROUND_SOURCE_BYTES, pruneBackgrounds, saveBackgroundImage } from './appearance-service.js'
 import { getSkillDetail } from '../core/scanner.js'
 import {
+  clearSkillClassification,
   createSkillTextFile,
   deleteSkillTextFile,
   readSkillTextFile,
+  setSkillClassification,
   trashSkill,
   updateSkillBody,
   updateSkillMeta,
@@ -81,7 +84,6 @@ import {
   importSkillBackup,
   listProjects,
   listSkillBackups,
-  refreshUsage,
   restoreSkillBackup,
   scanAllSkills,
   scanProjectSkills,
@@ -94,11 +96,13 @@ import {
   verifyProject,
   touchProjectById
 } from '../core/services.js'
-import { cancelUsageScan, getUsageScanState, startUsageScan } from './usage-service.js'
+import { cancelUsageScan, getUsageScanState, refreshUsageWorker, startUsageScan } from './usage-service.js'
 import { detectProjectIntro, validateIntro } from '../core/intro.js'
 import { toApiError } from '../core/errors.js'
 import { installCli, installMcp } from './cli-install.js'
 import { getRecentErrors, logError, readRecentErrorsFromLog } from './logger.js'
+import { DIAGNOSTIC_ERROR_LIMIT } from '../shared/diagnostics.js'
+import { assertSafeLocalOpenTarget } from '../core/path-identity.js'
 import { getApiServerInfo, restartApiServer } from './api-server.js'
 import { openInOpencode } from './opencode-launch.js'
 import { requestWatcherRefresh } from './watcher.js'
@@ -172,9 +176,9 @@ async function buildDiagnostics(): Promise<DiagnosticsInfo> {
     loadAppConfig(),
     getOpencodeStatus(true),
     getInjectionStatus().catch(() => undefined),
-    readRecentErrorsFromLog({ maxLines: 80 }).catch(() => [])
+    readRecentErrorsFromLog({ maxLines: DIAGNOSTIC_ERROR_LIMIT }).catch(() => [])
   ])
-  const lastErrors = [...new Set([...historicalErrors, ...getRecentErrors()])].slice(-80)
+  const lastErrors = [...new Set([...historicalErrors, ...getRecentErrors()])].slice(-DIAGNOSTIC_ERROR_LIMIT)
   return {
     appVersion: app.getVersion(),
     platform: process.platform,
@@ -260,6 +264,14 @@ export function registerIpc(): void {
   )
   handle(IPC.skillsCreate, (input: CreateSkillInput) => createSkillWithActivation(input))
   handle(IPC.skillsTrash, (key: string, projectPath?: string) => trashSkill(key, { projectPath }))
+  handle(
+    IPC.skillsSetClassification,
+    (key: string, input: SkillClassificationPatch, projectPath?: string) =>
+      setSkillClassification(key, input, { projectPath })
+  )
+  handle(IPC.skillsClearClassification, async (key: string, projectPath?: string) => {
+    await clearSkillClassification(key, { projectPath })
+  })
 
   handle(IPC.projectsList, () => listProjects())
   handle(IPC.projectsSummary, (idOrPath: string) => getProjectSummary(idOrPath))
@@ -345,21 +357,7 @@ export function registerIpc(): void {
     verifyProject(idOrPath, options)
   )
   handle(IPC.projectsOpenFolder, async (target: string) => {
-    const resolved = path.resolve(String(target ?? ''))
-    const stat = await fs.lstat(resolved).catch(() => null)
-    if (!stat) throw new AppError('FILE_NOT_FOUND', '目标不存在', 404)
-    if (stat.isSymbolicLink()) throw new AppError('PATH_UNSAFE', '不允许直接打开符号链接路径', 400)
-    if (stat.isFile()) {
-      const ext = path.extname(resolved).toLowerCase()
-      if (
-        [
-          '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
-          '.wsf', '.wsh', '.scr', '.lnk', '.reg', '.dll', '.cpl', '.hta', '.pif'
-        ].includes(ext)
-      ) {
-        throw new AppError('PATH_UNSAFE', '出于安全考虑，不能直接打开可执行或脚本文件', 400)
-      }
-    }
+    const resolved = await assertSafeLocalOpenTarget(target)
     const result = await shell.openPath(resolved)
     if (result) throw new Error(result)
   })
@@ -457,7 +455,9 @@ export function registerIpc(): void {
     }
     return removePluginAndDisable()
   })
-  handle(IPC.injectionSetDefaults, (ids: string[]) => setDefaultSkillIds(ids))
+  handle(IPC.injectionSetDefaults, (ids: string[], expectedDefaultSkillIds?: string[]) =>
+    setDefaultSkillIds(ids, expectedDefaultSkillIds ? { expectedDefaultSkillIds } : {})
+  )
   handle(IPC.injectionSetEnabled, (enabled: boolean) => setInjectionEnabled(enabled))
   handle(IPC.settingsRotateToken, () =>
     enqueueSettingsWrite(async () => {
@@ -479,7 +479,7 @@ export function registerIpc(): void {
 
   handle(IPC.usageOverview, (query?: UsageQuery) => getUsageOverview(query ?? {}))
   handle(IPC.usageSkill, (skillId: string, query?: UsageQuery) => getSkillUsage(skillId, query ?? {}))
-  handle(IPC.usageRefresh, () => refreshUsage())
+  handle(IPC.usageRefresh, () => refreshUsageWorker())
   handle(IPC.usageScan, (options?: { force?: boolean; rebuild?: boolean; dbPath?: string }) =>
     startUsageScan(options ?? {})
   )
@@ -505,7 +505,10 @@ export function registerIpc(): void {
   handle(IPC.dataBackup, () => backupDatabase())
   handle(IPC.dataCheck, () => checkDatabase())
   handle(IPC.dataVacuum, () => vacuumDatabase())
-  handle(IPC.dataClearUsage, () => clearUsageHistory())
+  handle(IPC.dataClearUsage, async () => {
+    cancelUsageScan()
+    return clearUsageHistory()
+  })
   handle(IPC.dataChooseBackupFile, async () => {
     const result = await dialog.showOpenDialog({
       title: '选择技能备份',

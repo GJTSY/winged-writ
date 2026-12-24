@@ -18,13 +18,14 @@ import { loadAppConfig } from './config.js'
 import { getCachedOpencodeStatus } from './opencode.js'
 import { APP_DATA_DIR } from './paths.js'
 import { discoverSources, scanSkills } from './scanner.js'
+import { attachSkillClassifications } from './skill-classification.js'
 import { readSkillCache } from './skill-cache.js'
 import {
   catalogLocationKey,
   readRegistryPluginCatalog,
   readRegistrySkillCatalog
 } from './skill-catalog.js'
-import { getInjectionStatus, syncInjectionState } from './skill-injection.js'
+import { ensureInjectionMigrated, getInjectionStatus, syncInjectionState } from './skill-injection.js'
 import { KNOWN_BUILTIN_SKILL_IDS } from './builtin-skills.js'
 import { APP_VERSION } from '../shared/version.js'
 import {
@@ -155,11 +156,12 @@ export async function getBootstrap(): Promise<AppBootstrap> {
       existingIds.add(skill.id)
     }
   }
+  const classifiedSkills = await attachSkillClassifications(mergedSkills)
   return {
     appVersion: process.env.WRIT_VERSION || APP_VERSION,
     config,
     projects,
-    skills: withActiveProjects(mergedSkills, projects),
+    skills: withActiveProjects(classifiedSkills, projects),
     sources: scan.sources,
     registryPlugins,
     injection,
@@ -192,6 +194,7 @@ async function choosePresetSkills(project: Project, projectType: ProjectType): P
 }
 
 export async function applyProjectTypePreset(idOrPath: string): Promise<Project> {
+  await ensureInjectionMigrated()
   const initial = await getProject(idOrPath)
   if (!initial) throw new Error('项目不存在')
   return withProjectLock(initial.id, async () => {
@@ -280,6 +283,7 @@ export async function getProjectOverview(idOrPath: string): Promise<ProjectOverv
 }
 
 export async function setProjectIntro(idOrPath: string, input: unknown): Promise<ProjectIntro> {
+  await ensureInjectionMigrated()
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
@@ -307,6 +311,7 @@ export async function setProjectActiveSkills(
   idOrPath: string,
   input: SetActiveSkillsInput
 ): Promise<Project> {
+  await ensureInjectionMigrated()
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
@@ -319,6 +324,7 @@ export async function setProjectActiveSkills(
 
 export async function setProjectSettings(idOrPath: string, rawPatch: unknown): Promise<Project> {
   const patch = parseProjectSettingsPatch(rawPatch)
+  await ensureInjectionMigrated()
   const initial = await getProject(idOrPath)
   if (!initial) throw new AppError('PROJECT_NOT_FOUND', '项目不存在', 404)
   return withProjectLock(initial.id, async () => {
@@ -406,6 +412,7 @@ export async function setProjectSettings(idOrPath: string, rawPatch: unknown): P
 }
 
 export async function syncProject(idOrPath: string) {
+  await ensureInjectionMigrated()
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {
@@ -423,6 +430,7 @@ export async function previewProject(idOrPath: string) {
 }
 
 export async function verifyProject(idOrPath: string, options: VerifyProjectOptions = {}) {
+  await ensureInjectionMigrated()
   const project = await getProject(idOrPath)
   if (!project) throw new Error('项目不存在')
   return withProjectLock(project.id, async () => {

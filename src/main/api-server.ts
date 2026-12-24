@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import type { Server } from 'node:http'
 import { z } from 'zod'
 import { loadAppConfig, updateAppConfig } from '../core/config.js'
+import { SKILL_SCENARIOS } from '../shared/skill-classification.js'
 import { AppError, errorMessage, resolveApiError } from '../core/errors.js'
 import { emptyIntro, validateIntro } from '../core/intro.js'
 import {
@@ -36,7 +37,6 @@ import {
   previewProjectMove,
   previewProjectRelocate,
   recoverPendingProjectOperations,
-  refreshUsage,
   relocateProject,
   restoreSkillBackup,
   scanAllSkills,
@@ -48,7 +48,7 @@ import {
   vacuumDatabase,
   verifyProject
 } from '../core/services.js'
-import { getUsageScanState, startUsageScan } from './usage-service.js'
+import { getUsageScanState, refreshUsageWorker, startUsageScan } from './usage-service.js'
 import { findProjectRegistration, getProject, removeProject } from '../core/projects.js'
 import {
   createSkillTextFile,
@@ -230,7 +230,10 @@ const CreateSkillBodySchema = z
     body: z.string().optional(),
     files: z.array(SkillFileDraftSchema).max(40).optional(),
     activate: z.boolean().optional(),
-    template: z.enum(['blank', 'code-review', 'docs', 'data']).optional()
+    template: z.enum(['blank', 'code-review', 'docs', 'data']).optional(),
+    tier: z.string().optional(),
+    domains: z.array(z.string()).max(3).optional(),
+    scenarios: z.array(z.enum(SKILL_SCENARIOS)).optional()
   })
   .strict()
 
@@ -818,7 +821,7 @@ export async function createApp(): Promise<Hono> {
     )
   })
 
-  app.post('/api/v1/usage/refresh', async (c) => c.json(await refreshUsage()))
+  app.post('/api/v1/usage/refresh', async (c) => c.json(await refreshUsageWorker()))
 
   app.get('/api/v1/usage/status', async (c) => {
     const persisted = await getUsageStatus()
@@ -911,14 +914,14 @@ export async function createApp(): Promise<Hono> {
   app.get('/api/v1/injection/status', async (c) => c.json(await getInjectionStatus()))
 
   app.post('/api/v1/injection/repair', async (c) => {
-    await repairInjectionSetup()
+    const result = await repairInjectionSetup()
     requestWatcherRefresh()
-    return c.json(await getInjectionStatus())
+    return c.json({ ...(await getInjectionStatus()), migration: result.migration })
   })
 
   app.post('/api/v1/injection/sync', async (c) => {
-    await repairInjectionSetup()
-    return c.json(await getInjectionStatus())
+    const result = await repairInjectionSetup()
+    return c.json({ ...(await getInjectionStatus()), migration: result.migration })
   })
 
   app.post('/api/v1/injection/restart-opencode', async (c) => {
@@ -1611,13 +1614,13 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
     '/api/v1/injection/repair': {
       post: protectedOperation({
         summary: '完整修复注入管理：幂等迁移项目、强制重建状态文件并安装/更新插件',
-        responses: { '200': ok('注入状态', ref('InjectionStatus')) }
+        responses: { '200': ok('注入状态与迁移结果', ref('InjectionSyncResult')) }
       })
     },
     '/api/v1/injection/sync': {
       post: protectedOperation({
         summary: '同步并修复注入管理（与 repair 同义：幂等迁移、强制重建状态并安装/更新插件，可能置 restartRequired）',
-        responses: { '200': ok('注入状态（含 migrationErrors/restartRequired）', ref('InjectionStatus')) }
+        responses: { '200': ok('注入状态（含 migrationErrors/restartRequired）与 migration 明细', ref('InjectionSyncResult')) }
       })
     },
     '/api/v1/injection/restart-opencode': {
@@ -1763,7 +1766,10 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
             body: str,
             files: { type: 'array', maxItems: 40, items: obj({ path: { type: 'string', minLength: 1 }, content: str }, ['path', 'content'], { additionalProperties: false }) },
             activate: bool,
-            template: { type: 'string', enum: ['blank', 'code-review', 'docs', 'data'] }
+            template: { type: 'string', enum: ['blank', 'code-review', 'docs', 'data'] },
+            tier: { type: 'string', description: '1–2 字技能分级（可选）' },
+            domains: { type: 'array', maxItems: 3, items: { type: 'string' } },
+            scenarios: { type: 'array', items: { type: 'string', enum: [...SKILL_SCENARIOS] } }
           },
           ['scope', 'id', 'name', 'description'],
           { additionalProperties: false }
@@ -1958,7 +1964,20 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
             available: bool,
             stale: bool,
             autoinvoke: bool,
-            registered: bool
+            registered: bool,
+            classification: {
+              type: ['object', 'null'],
+              properties: {
+                tier: str,
+                domains: arr(str),
+                scenarios: arr(str),
+                origin: { type: 'string', enum: ['creator', 'backfill', 'manual'] },
+                ruleVersion: { type: 'integer' },
+                updatedAt: { type: 'integer' },
+                stale: bool
+              },
+              additionalProperties: true
+            }
           },
           ['key', 'id', 'name'],
           { additionalProperties: true }
@@ -1988,6 +2007,7 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
             pluginCurrent: bool,
             pluginPath: str,
             pluginVersion: str,
+            loadedPluginVersion: str,
             statePath: str,
             stateValid: bool,
             stateUpdatedAt: str,
@@ -2007,11 +2027,43 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
             restartReason: str,
             migrationErrors: arr(str),
             catalogSources: { type: 'object', additionalProperties: true },
+            metaErrors: arr(str),
             error: str
           },
           ['enabled', 'pluginInstalled', 'pluginCurrent', 'pluginPath', 'pluginVersion', 'statePath', 'stateValid', 'defaultSkillIds', 'restartRequired'],
           { additionalProperties: true }
         ),
+        InjectionMigration: obj(
+          {
+            migratedProjects: { type: 'number', minimum: 0 },
+            cleanedPolicies: { type: 'number', minimum: 0 },
+            errors: arr(
+              obj(
+                {
+                  projectId: str,
+                  projectName: str,
+                  error: str
+                },
+                ['projectId', 'projectName', 'error'],
+                { additionalProperties: false }
+              )
+            )
+          },
+          ['migratedProjects', 'cleanedPolicies', 'errors'],
+          { additionalProperties: false }
+        ),
+        InjectionSyncResult: {
+          allOf: [
+            ref('InjectionStatus'),
+            obj(
+              {
+                migration: ref('InjectionMigration')
+              },
+              ['migration'],
+              { additionalProperties: true }
+            )
+          ]
+        },
         DefaultSkills: obj(
           { enabled: bool, defaultSkillIds: arr(str) },
           ['enabled', 'defaultSkillIds'],
@@ -2051,7 +2103,20 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
           { additionalProperties: true }
         ),
         ProjectConfigPreview: obj({ targetPath: str, before: str, after: str, plan: { type: 'object', additionalProperties: true } }, ['targetPath', 'before', 'after'], { additionalProperties: true }),
-        CreateSkillResult: obj({ id: str, path: str, key: str, scope: str, files: arr(str), activation: str, active: bool }, ['id', 'path', 'activation'], { additionalProperties: true }),
+        CreateSkillResult: obj(
+          {
+            id: str,
+            path: str,
+            key: str,
+            scope: str,
+            files: arr(str),
+            activation: str,
+            active: bool,
+            classification: { type: ['object', 'null'], additionalProperties: true }
+          },
+          ['id', 'path', 'activation'],
+          { additionalProperties: true }
+        ),
         UsageOverview: obj({ available: bool, dbPath: str, totals: { type: 'object', additionalProperties: true }, skills: arr(obj({})) }, ['available'], { additionalProperties: true }),
         SkillUsageResult: obj({ available: bool, dbPath: str, skill: {} }, ['available'], { additionalProperties: true }),
         UsageDbStatus: obj({ available: bool, appDbPath: str, events: { type: 'integer' }, fileTouches: { type: 'integer' }, skills: { type: 'integer' }, running: bool }, ['available', 'running'], { additionalProperties: true }),

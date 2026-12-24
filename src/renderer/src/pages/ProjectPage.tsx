@@ -417,6 +417,10 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
   }
 
   const setAll = (all: boolean) => {
+    if (!overviewRef.current?.project.syncEnabled) {
+      notify('项目注入管理已关闭：请先在项目设置中启用后再批量切换技能', 'warning')
+      return
+    }
     applyActiveIds(
       all
         ? [
@@ -820,10 +824,20 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
                 <Button size="sm" variant="ghost" onClick={() => void applyPreset()}>
                   <Sparkles /> 应用项目类型预设
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!overview.project.syncEnabled}
+                  onClick={() => setAll(true)}
+                >
                   全部注入
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setAll(false)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!overview.project.syncEnabled}
+                  onClick={() => setAll(false)}
+                >
                   清空注入
                 </Button>
                 <span className="spacer" />

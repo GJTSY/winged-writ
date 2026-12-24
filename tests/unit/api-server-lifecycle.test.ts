@@ -20,7 +20,8 @@ vi.mock('../../src/core/config.js', async (importOriginal) => {
 
 vi.mock('../../src/main/usage-service.js', () => ({
   getUsageScanState: () => ({ running: false }),
-  startUsageScan: async (options: Record<string, unknown>) => ({ running: true, ...options })
+  startUsageScan: async (options: Record<string, unknown>) => ({ running: true, ...options }),
+  refreshUsageWorker: async () => ({ available: true })
 }))
 
 const root = path.join(os.tmpdir(), `writ-api-lifecycle-${randomUUID()}`)

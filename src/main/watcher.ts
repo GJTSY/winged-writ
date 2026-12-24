@@ -37,16 +37,23 @@ const IGNORED_WATCH_SEGMENTS = new Set([
 let watcher: FSWatcher | undefined
 let debounceTimer: NodeJS.Timeout | undefined
 let currentOnChange: (() => void) | undefined
-let registryCallback: (() => void) | undefined
+let registryCallback: ((event: RegistryWatchEvent) => void) | undefined
 let registryWatcher: fs.FSWatcher | undefined
 let pluginWatcher: fs.FSWatcher | undefined
 let registryDebounce: NodeJS.Timeout | undefined
+let pendingRegistryEvent: RegistryWatchEvent | undefined
 let suspended = false
+let windowPaused = false
 let watchedTargetCount = 0
 let lastWatcherError: string | undefined
 let activeRefresh: Promise<void> | undefined
 let refreshAgain = false
 let operationTail: Promise<void> = Promise.resolve()
+
+export interface RegistryWatchEvent {
+  source: 'registry' | 'plugin'
+  file?: string
+}
 
 export interface WatcherStatus {
   active: boolean
@@ -57,8 +64,8 @@ export interface WatcherStatus {
 
 export function getWatcherStatus(): WatcherStatus {
   return {
-    active: Boolean(watcher && !suspended),
-    suspended,
+    active: Boolean(watcher && !suspended && !windowPaused),
+    suspended: suspended || windowPaused,
     targetCount: watchedTargetCount,
     ...(lastWatcherError ? { lastError: lastWatcherError } : {})
   }
@@ -177,7 +184,7 @@ async function buildWatcher(onChange: () => void): Promise<void> {
     awaitWriteFinish: { stabilityThreshold: 250, pollInterval: 50 }
   })
   next.on('all', () => {
-    if (suspended || watcher !== next) return
+    if (suspended || windowPaused || watcher !== next) return
     debounce(onChange)
   })
   next.on('error', (error) => {
@@ -204,7 +211,7 @@ export async function startWatcher(onChange: () => void): Promise<void> {
 }
 
 export async function refreshWatcher(): Promise<void> {
-  if (!currentOnChange || suspended) return
+  if (!currentOnChange || suspended || windowPaused) return
   if (activeRefresh) {
     refreshAgain = true
     return activeRefresh
@@ -226,11 +233,18 @@ export async function refreshWatcher(): Promise<void> {
   return activeRefresh
 }
 
-function scheduleRegistryChange(onChange: () => void): void {
+function scheduleRegistryChange(
+  onChange: (event: RegistryWatchEvent) => void,
+  event: RegistryWatchEvent
+): void {
+  if (windowPaused) return
+  pendingRegistryEvent = { source: event.source, ...(event.file ? { file: event.file } : {}) }
   if (registryDebounce) clearTimeout(registryDebounce)
   registryDebounce = setTimeout(() => {
     registryDebounce = undefined
-    onChange()
+    const next = pendingRegistryEvent
+    pendingRegistryEvent = undefined
+    if (next && !windowPaused) onChange(next)
   }, 300)
 }
 
@@ -245,7 +259,7 @@ function buildRegistryWatch(): void {
     registryWatcher = fs.watch(APP_DATA_DIR, (_event, filename) => {
       const name = filename ? String(filename).toLowerCase() : ''
       if (name && !REGISTRY_WATCH_FILES.has(name)) return
-      scheduleRegistryChange(onChange)
+      scheduleRegistryChange(onChange, { source: 'registry', ...(name ? { file: name } : {}) })
     })
     registryWatcher.on('error', (error) => logError('项目注册表监听失败', error))
   } catch (error) {
@@ -264,7 +278,7 @@ function buildPluginWatch(): void {
     const next = fs.watch(pluginDir, (_event, filename) => {
       const name = filename ? String(filename).toLowerCase() : ''
       if (name && name !== targetName) return
-      scheduleRegistryChange(onChange)
+      scheduleRegistryChange(onChange, { source: 'plugin', ...(name ? { file: name } : {}) })
     })
     next.on('error', (error) => logError('注入插件监听失败', error))
     pluginWatcher = next
@@ -279,7 +293,7 @@ function buildPluginWatch(): void {
           closePluginWatch()
           buildPluginWatch()
         }
-        scheduleRegistryChange(onChange)
+        scheduleRegistryChange(onChange, { source: 'plugin', ...(name ? { file: name } : {}) })
       })
       next.on('error', (error) => logError('注入插件目录监听失败', error))
       pluginWatcher = next
@@ -300,12 +314,33 @@ function closePluginWatch(): void {
   }
 }
 
-export function startRegistryWatch(onChange: () => void): void {
+export function startRegistryWatch(onChange: (event: RegistryWatchEvent) => void): void {
   registryCallback = onChange
   stopRegistryWatch()
-  if (!suspended) {
+  if (!suspended && !windowPaused) {
     buildRegistryWatch()
     buildPluginWatch()
+  }
+}
+
+/** 窗口隐藏/最小化时暂停文件事件触发，恢复时整体刷新监听并补一次刷新由调用方触发。 */
+export function setWatcherWindowHidden(hidden: boolean): void {
+  if (windowPaused === hidden) return
+  windowPaused = hidden
+  if (hidden) {
+    clearDebounce()
+    if (registryDebounce) {
+      clearTimeout(registryDebounce)
+      registryDebounce = undefined
+    }
+    pendingRegistryEvent = undefined
+    return
+  }
+  if (!suspended && currentOnChange) {
+    void refreshWatcher().catch((error) => {
+      lastWatcherError = '文件监听刷新失败'
+      logError('刷新文件监听失败', error)
+    })
   }
 }
 
@@ -314,6 +349,7 @@ export function stopRegistryWatch(): void {
     clearTimeout(registryDebounce)
     registryDebounce = undefined
   }
+  pendingRegistryEvent = undefined
   if (registryWatcher) {
     try {
       registryWatcher.close()
@@ -355,7 +391,7 @@ export async function resumeWatcher(): Promise<void> {
         await buildWatcher(onChange)
       }
     }
-    if (registryCallback && !suspended) {
+    if (registryCallback && !suspended && !windowPaused) {
       buildRegistryWatch()
       buildPluginWatch()
     }
@@ -363,6 +399,7 @@ export async function resumeWatcher(): Promise<void> {
 }
 
 export function requestWatcherRefresh(): void {
+  if (windowPaused) return
   void refreshWatcher().catch((error) => {
     lastWatcherError = '文件监听刷新失败'
     logError('刷新文件监听失败', error)

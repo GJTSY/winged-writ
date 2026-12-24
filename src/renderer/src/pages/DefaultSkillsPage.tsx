@@ -25,7 +25,7 @@ import type {
   SkillProvenanceConfidence,
   SkillSummary
 } from '../../../shared/types'
-import { INJECTION_PLUGIN_FILENAME, INJECTION_PLUGIN_ID } from '../../../shared/injection'
+import { INJECTION_PLUGIN_FILENAME, INJECTION_PLUGIN_ID, summarizeInjectionRepair } from '../../../shared/injection'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, EmptyState, Modal, Spinner } from '../components/ui'
 import { formatDate, relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
@@ -241,20 +241,26 @@ export function DefaultSkillsPage(): ReactNode {
     if (storeInjection) setStatus(storeInjection)
   }, [storeInjection])
 
-  const remoteDefaultsKey = (
-    config?.injection.defaultSkillIds ??
-    status?.defaultSkillIds ??
-    []
-  ).join('\u0000')
+  const remoteDefaultIds = useMemo(
+    () =>
+      normalizeSkillIds(
+        storeInjection?.defaultSkillIds ??
+          config?.injection.defaultSkillIds ??
+          status?.defaultSkillIds ??
+          []
+      ),
+    [storeInjection, config, status]
+  )
+  const remoteDefaultsKey = remoteDefaultIds.join('\u0000')
 
-  // 外部（如 bootstrap / 设置页 / 刷新）更新配置时同步选中集合；未保存的本地修改优先。
+  // 外部（如 bootstrap / 设置页 / watcher）更新默认集合时同步选中集合；未保存的本地修改优先，
+  // 保存时通过 expected baseline 校验检测外部冲突，不静默覆盖。
   useEffect(() => {
-    const ids = normalizeSkillIds(config?.injection.defaultSkillIds ?? status?.defaultSkillIds ?? [])
     if (savingRef.current || dirtyRef.current || saveTimerRef.current != null) return
-    persistedRef.current = ids
-    if (sameSkillIds(selectedRef.current, ids)) return
-    selectedRef.current = ids
-    setSelectedIds(ids)
+    persistedRef.current = remoteDefaultIds
+    if (sameSkillIds(selectedRef.current, remoteDefaultIds)) return
+    selectedRef.current = remoteDefaultIds
+    setSelectedIds(remoteDefaultIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteDefaultsKey])
 
@@ -263,7 +269,7 @@ export function DefaultSkillsPage(): ReactNode {
     setLoading(true)
     setLoadError(null)
     try {
-      await refreshSkills()
+      await Promise.all([refreshSkills(), useAppStore.getState().refreshConfig()])
       if (!mountedRef.current || seq !== loadSeqRef.current) return
       const nextStatus = await window.writ.injection.status()
       if (!mountedRef.current || seq !== loadSeqRef.current) return
@@ -286,7 +292,26 @@ export function DefaultSkillsPage(): ReactNode {
         dirtyRef.current = false
         const target = selectedRef.current
         if (sameSkillIds(target, persistedRef.current)) break
-        const nextConfig = await window.writ.injection.setDefaults(target)
+        let nextConfig: Awaited<ReturnType<typeof window.writ.injection.setDefaults>>
+        try {
+          nextConfig = await window.writ.injection.setDefaults(target, persistedRef.current)
+        } catch (error) {
+          if ((error as { code?: string }).code === 'DEFAULT_SKILLS_CONFLICT') {
+            const latest = await window.writ.injection.status().catch(() => null)
+            if (latest && mountedRef.current) {
+              const ids = normalizeSkillIds(latest.defaultSkillIds ?? [])
+              persistedRef.current = ids
+              selectedRef.current = ids
+              applyStatus(latest)
+              setSelectedIds(ids)
+            }
+            if (mountedRef.current) {
+              notify('默认技能集合已被其他入口修改，已刷新为最新值，请重新调整后保存', 'warning')
+            }
+            break
+          }
+          throw error
+        }
         persistedRef.current = normalizeSkillIds(nextConfig.injection.defaultSkillIds)
         setConfig(nextConfig)
         if (!sameSkillIds(selectedRef.current, persistedRef.current)) {
@@ -431,19 +456,8 @@ export function DefaultSkillsPage(): ReactNode {
       } catch {
         // 修复后的目录刷新失败不影响已经完成的修复结果。
       }
-      const healthy = nextStatus.pluginInstalled && nextStatus.pluginCurrent
-      if (!nextStatus.enabled) {
-        notify('全局注入管理当前已关闭，未安装或更新注入插件', 'warning')
-      } else if (nextStatus.restartRequired) {
-        notify('注入插件已更新，需要重启 OpenCode 服务后生效', 'warning')
-      } else {
-        notify(
-          healthy
-            ? '注入插件已修复/重装'
-            : `已执行修复，但插件状态仍异常：${nextStatus.error ?? '请检查插件路径'}`,
-          healthy ? 'success' : 'warning'
-        )
-      }
+      const notice = summarizeInjectionRepair(nextStatus)
+      notify(notice.message, notice.level)
     } catch (caught) {
       if (mountedRef.current) notify(`修复注入插件失败：${errorMessage(caught)}`, 'error')
     } finally {
@@ -690,11 +704,34 @@ export function DefaultSkillsPage(): ReactNode {
               </label>
 
               {status.error ? <Callout tone="error">{status.error}</Callout> : null}
+              {status.migrationErrors?.length ? (
+                <Callout tone="error">
+                  <div>迁移/初始化存在错误，请修复后重试：</div>
+                  {status.migrationErrors.map((item) => (
+                    <div key={item} className="break-all">
+                      · {item}
+                    </div>
+                  ))}
+                </Callout>
+              ) : null}
+              {status.metaErrors?.length ? (
+                <Callout tone="warning">
+                  <div>诊断元数据写入/读取失败：</div>
+                  {status.metaErrors.map((item) => (
+                    <div key={item} className="break-all">
+                      · {item}
+                    </div>
+                  ))}
+                </Callout>
+              ) : null}
               {status.restartRequired ? (
                 <Callout tone="warning">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span>
                       注入插件已更新，需要重启 OpenCode 服务后才会加载新版本；重启会中断共享该服务的所有 OpenCode 会话与运行中任务。
+                      {status.restartReason ? (
+                        <span className="mt-1 block text-[11px] opacity-80">原因：{status.restartReason}</span>
+                      ) : null}
                     </span>
                     <Button
                       size="sm"
@@ -728,6 +765,11 @@ export function DefaultSkillsPage(): ReactNode {
                   </div>
                   <div className="mt-1.5 text-[11px] text-[var(--muted)]">
                     目标版本：<span className="mono">{status.pluginVersion || '—'}</span>
+                    {status.loadedPluginVersion ? (
+                      <>
+                        {' · '}已加载：<span className="mono">{status.loadedPluginVersion}</span>
+                      </>
+                    ) : null}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--muted)] break-all">
                     路径：

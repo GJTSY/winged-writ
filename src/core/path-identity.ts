@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { isSubPath } from './paths.js'
+import { AppError } from './errors.js'
 
 /** 统一用于比较与数据库区间匹配的路径 key（posix + Windows 小写）。 */
 export function pathKey(value: string): string {
@@ -41,6 +42,31 @@ export async function isCanonicalDirectory(target: string): Promise<boolean> {
   const real = await realpathOrNull(resolved)
   if (!real) return false
   return isSamePath(real, resolved)
+}
+
+export const UNSAFE_OPEN_FILE_EXTENSIONS = new Set([
+  '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
+  '.wsf', '.wsh', '.scr', '.lnk', '.reg', '.dll', '.cpl', '.hta', '.pif',
+  '.py', '.pyw', '.sh', '.bash', '.zsh', '.jar', '.msc', '.psm1', '.psd1'
+])
+
+export function isUnsafeOpenFileExtension(filePath: string): boolean {
+  return UNSAFE_OPEN_FILE_EXTENSIONS.has(path.extname(filePath).toLowerCase())
+}
+
+/** 安全解析本地打开目标：拒绝不存在、符号链接/junction 父链与可执行/脚本文件。 */
+export async function assertSafeLocalOpenTarget(target: string): Promise<string> {
+  const resolved = path.resolve(String(target ?? ''))
+  const stat = await fs.lstat(resolved).catch(() => null)
+  if (!stat) throw new AppError('FILE_NOT_FOUND', '目标不存在', 404)
+  if (stat.isSymbolicLink()) throw new AppError('PATH_UNSAFE', '不允许直接打开符号链接路径', 400)
+  if (!(await isPathComponentChainCanonical(resolved))) {
+    throw new AppError('PATH_UNSAFE', '目标路径经过符号链接或 junction，无法安全打开', 400)
+  }
+  if (stat.isFile() && isUnsafeOpenFileExtension(resolved)) {
+    throw new AppError('PATH_UNSAFE', '出于安全考虑，不能直接打开可执行或脚本文件', 400)
+  }
+  return resolved
 }
 
 /**

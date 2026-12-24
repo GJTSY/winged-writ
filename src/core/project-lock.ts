@@ -116,7 +116,8 @@ async function acquireFileLock(
   lockPath: string,
   name: string,
   label: string,
-  timeoutMs: number
+  timeoutMs: number,
+  busy: { code: string; message: string }
 ): Promise<{ nonce: string; release: () => Promise<void> }> {
   await fs.mkdir(path.dirname(lockPath), { recursive: true })
   const nonce = randomUUID()
@@ -143,12 +144,7 @@ async function acquireFileLock(
         if (reclaimed) continue
       }
       if (Date.now() - started >= timeoutMs) {
-        throw new AppError(
-          'PROJECT_BUSY',
-          '另一个项目操作正在进行，请稍后重试（如另一个羽书窗口、CLI 或 MCP 正在修改项目）',
-          409,
-          { lock: name }
-        )
+        throw new AppError(busy.code, busy.message, 409, { lock: name })
       }
       await sleep(80 + Math.floor(Math.random() * 60))
     }
@@ -159,7 +155,11 @@ async function withNamedLock<T>(
   name: string,
   label: string,
   fn: () => Promise<T>,
-  timeoutMs: number
+  timeoutMs: number,
+  busy: { code: string; message: string } = {
+    code: 'PROJECT_BUSY',
+    message: '另一个项目操作正在进行，请稍后重试（如另一个羽书窗口、CLI 或 MCP 正在修改项目）'
+  }
 ): Promise<T> {
   await fs.mkdir(LOCKS_DIR, { recursive: true })
   const lockPath = path.join(LOCKS_DIR, `${name}.lock`)
@@ -176,7 +176,7 @@ async function withNamedLock<T>(
   queues.set(lockPath, nextTail)
   await previousTail.catch(() => undefined)
   try {
-    const lock = await acquireFileLock(lockPath, name, label, timeoutMs)
+    const lock = await acquireFileLock(lockPath, name, label, timeoutMs, busy)
     const timer = setInterval(() => {
       void refreshOwnLock(lockPath, lock.nonce).then((owned) => {
         if (!owned) clearInterval(timer)
@@ -238,8 +238,38 @@ export async function withConfigLock<T>(
   return withNamedLock('config', 'config', fn, options.timeoutMs ?? 10_000)
 }
 
+/** 跨进程用量索引锁：扫描/重建/清空不得同时写本地用量表。 */
+export async function withUsageLock<T>(
+  fn: () => Promise<T>,
+  options: WithLockOptions = {}
+): Promise<T> {
+  return withNamedLock('usage', 'usage', fn, options.timeoutMs ?? 10_000, {
+    code: 'USAGE_BUSY',
+    message: '用量扫描或历史清空正在进行，请稍后重试（另一个羽书窗口、CLI 或后台扫描可能正在使用本地索引）'
+  })
+}
+
+function lockPathForName(name: string): string {
+  return path.join(LOCKS_DIR, `${name}.lock`)
+}
+
 /** 测试/诊断：当前调用链是否持有某个项目锁。 */
 export function isProjectLockHeldByCurrentProcess(projectId: string): boolean {
   const sanitized = projectId.replace(/[^a-zA-Z0-9._-]/g, '_')
-  return Boolean(lockContext.getStore()?.has(path.join(LOCKS_DIR, `project-${sanitized}.lock`)))
+  return Boolean(lockContext.getStore()?.has(lockPathForName(`project-${sanitized}`)))
+}
+
+/** 当前调用链是否持有注册表锁；持锁期间不得等待项目锁（避免 ABBA）。 */
+export function isRegistryLockHeldByCurrentProcess(): boolean {
+  return Boolean(lockContext.getStore()?.has(lockPathForName('registry')))
+}
+
+/** 当前调用链是否持有注入状态锁。 */
+export function isInjectionStateLockHeldByCurrentProcess(): boolean {
+  return Boolean(lockContext.getStore()?.has(lockPathForName('injection-state')))
+}
+
+/** 当前调用链是否持有配置锁。 */
+export function isConfigLockHeldByCurrentProcess(): boolean {
+  return Boolean(lockContext.getStore()?.has(lockPathForName('config')))
 }

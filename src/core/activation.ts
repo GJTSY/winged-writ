@@ -592,7 +592,7 @@ async function staticInjectionCheck(
       issues.push('注入状态文件尚未包含当前项目，请同步项目')
     } else {
       if (!entry.injectionEnabled) issues.push('注入状态文件中当前项目未启用注入')
-      const expected = [...new Set(project.activeSkillIds)].sort()
+      const expected = [...new Set(project.activeSkillIds.map((id) => id.trim()).filter(Boolean))].sort()
       const actual = [...entry.activeSkillIds].sort()
       if (JSON.stringify(expected) !== JSON.stringify(actual)) {
         issues.push('注入状态文件与当前激活技能不一致，请重新同步项目')

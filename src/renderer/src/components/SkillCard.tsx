@@ -14,9 +14,11 @@ import {
   Sparkles
 } from 'lucide-react'
 import type { SkillSummary } from '../../../shared/types'
+import { deriveSkillUsageLevel } from '../../../shared/skill-level'
 import type { CardDirection } from '../lib/card-nav'
 import { formatBytes, relativeTime, scopeLabel, scopeTone, truncate } from '../lib/format'
 import { Badge, IconButton } from './ui'
+import { SkillTierSeal } from './SkillTierSeal'
 
 function cardScopeLabel(scope: string): string {
   if (scope === 'mcp') return 'MCP'
@@ -79,6 +81,7 @@ function SkillCardComponent({
   onShowDetail?: (skill: SkillSummary) => void
   onMove?: (skill: SkillSummary, direction: CardDirection) => void
 }): ReactNode {
+  const usageLevel = deriveSkillUsageLevel(usageCount)
   const primaryAction = () => {
     if (mode === 'library') onOpen?.(skill)
     else onToggle?.(skill)
@@ -154,6 +157,7 @@ function SkillCardComponent({
           </div>
         </div>
         <div className="flex flex-col items-end gap-1">
+          {skill.classification ? <SkillTierSeal tier={skill.classification.tier} size="sm" /> : null}
           <Badge tone={cardScopeTone(skill.scope)}>{cardScopeLabel(skill.scope)}</Badge>
           {mode === 'activation' ? (
             <span className="skill-toggle" data-on={active} aria-hidden="true" />
@@ -178,9 +182,13 @@ function SkillCardComponent({
         <span>{formatBytes(skill.size)}</span>
         <span className="spacer" />
         {usageCount > 0 ? (
-          <span className="badge" data-tone="cyan" title={`累计调用 ${usageCount} 次`}>
+          <span
+            className="badge"
+            data-tone="cyan"
+            title={`等级：${usageLevel.label}（按累计调用 ${usageCount} 次计算，只代表使用量，不代表质量）`}
+          >
             <BarChart3 size={10} />
-            {usageCount}
+            {usageLevel.label} · {usageCount}
           </span>
         ) : null}
         {skill.sourceKind ? (

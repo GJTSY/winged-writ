@@ -54,13 +54,29 @@ describe('backup and trash safety', () => {
     ).rejects.toThrow()
   })
 
-  it('maps residual validation and backup skill errors to stable API codes', async () => {
+  it('maps residual validation and backup skill errors to stable API codes with status', async () => {
     const { resolveApiError } = await import('../../src/core/errors')
-    expect(resolveApiError(new Error('项目介绍格式不正确：summary')).error.code).toBe('VALIDATION_ERROR')
-    expect(resolveApiError(new Error('不能删除技能根目录，请使用删除技能')).error.code).toBe('VALIDATION_ERROR')
-    expect(resolveApiError(new Error('文件路径不合法')).error.code).toBe('VALIDATION_ERROR')
-    expect(resolveApiError(new Error('备份技能清单路径重复：a')).error.code).toBe('BACKUP_INVALID')
-    expect(resolveApiError(new Error('项目恢复日志损坏')).error.code).toBe('INTERNAL_ERROR')
+    const validation = resolveApiError(new Error('项目介绍格式不正确：summary'))
+    expect(validation.status).toBe(400)
+    expect(validation.error.code).toBe('VALIDATION_ERROR')
+    expect(resolveApiError(new Error('不能删除技能根目录，请使用删除技能')).status).toBe(400)
+    expect(resolveApiError(new Error('文件路径不合法')).status).toBe(400)
+    const backup = resolveApiError(new Error('备份技能清单路径重复：a'))
+    expect(backup.status).toBe(409)
+    expect(backup.error.code).toBe('BACKUP_INVALID')
+    expect(resolveApiError(new Error('项目恢复日志损坏')).status).toBe(500)
+    for (const message of [
+      '恢复目标经过符号链接或 junction：x',
+      '恢复目标不是真实目录或经过符号链接/junction',
+      '备份范围不正确',
+      '备份里没有技能',
+      '备份 manifest.json 无法解析'
+    ]) {
+      const mapped = resolveApiError(new Error(message))
+      expect(mapped.status, message).toBeGreaterThanOrEqual(400)
+      expect(mapped.status, message).toBeLessThan(500)
+      expect(mapped.error.code, message).not.toBe('INTERNAL_ERROR')
+    }
   })
 
   it('creates unique database backup file names even when called repeatedly in the same second', async () => {
@@ -75,15 +91,27 @@ describe('backup and trash safety', () => {
     await fs.rm(second.path, { force: true })
   })
 
-  it('keeps a category directory even when the category mtime is old but its versions are new', async () => {
-    const category = path.join(process.env.WRIT_HOME!, 'backups', 'config', 'old-category')
-    const versionDir = path.join(category, '2026-01-01T00-00-00-000Z-new')
-    await fs.mkdir(versionDir, { recursive: true })
-    await fs.writeFile(path.join(versionDir, 'new.json'), '{"new":true}\n', 'utf8')
+  it('prunes old version directories by mtime without deleting old category/key directories', async () => {
+    const category = path.join(process.env.WRIT_HOME!, 'backups', 'config-category-old')
+    const keyDir = path.join(category, 'some-key')
+    const oldVersion = path.join(keyDir, '2020-01-01T00-00-00-000Z-old')
+    const newVersion = path.join(keyDir, '2026-01-01T00-00-00-000Z-new')
+    await fs.mkdir(oldVersion, { recursive: true })
+    await fs.mkdir(newVersion, { recursive: true })
+    await fs.writeFile(path.join(oldVersion, 'old.json'), '{"old":true}\n', 'utf8')
+    await fs.writeFile(path.join(newVersion, 'new.json'), '{"new":true}\n', 'utf8')
     const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    await fs.utimes(oldVersion, old, old)
+    await fs.utimes(path.join(oldVersion, 'old.json'), old, old)
+    // 分类目录与 key 目录本身 mtime 很旧也不能被整目录删除（旧实现会从这里误删）。
+    await fs.utimes(keyDir, old, old)
     await fs.utimes(category, old, old)
     await fsUtils.cleanupBackups(1, 30)
-    expect(await fs.stat(versionDir)).toBeTruthy()
+    expect(await fs.stat(category)).toBeTruthy()
+    expect(await fs.stat(keyDir)).toBeTruthy()
+    expect(await fs.stat(newVersion)).toBeTruthy()
+    expect(await fs.stat(path.join(newVersion, 'new.json'))).toBeTruthy()
+    expect(await fs.stat(oldVersion).catch(() => null)).toBeNull()
   })
 
   it('keeps all concurrent same-name trash items without overwriting', async () => {
@@ -255,7 +283,7 @@ describe('backup and trash safety', () => {
     old.close()
     const migrated = await db.openDatabase(oldDbPath)
     const version = Number((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-    expect(version).toBe(4)
+    expect(version).toBe(6)
     const columns = (migrated.prepare('PRAGMA table_info(usage_file_touches)').all() as Array<{ name: string }>).map(
       (row) => row.name
     )
@@ -265,13 +293,26 @@ describe('backup and trash safety', () => {
     expect((migrated.prepare('SELECT COUNT(*) AS count FROM usage_file_touches').get() as { count: number }).count).toBe(0)
     expect((migrated.prepare('SELECT COUNT(*) AS count FROM usage_cursors').get() as { count: number }).count).toBe(0)
     expect((migrated.prepare('SELECT COUNT(*) AS count FROM usage_pending_rows').get() as { count: number }).count).toBe(0)
-    migrated.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    // 不手工 checkpoint：迁移函数自身必须已截断 WAL 且不残留旧敏感字节。
     migrated.close()
     for (const suffix of ['', '-wal', '-shm']) {
       const bytes = await fs.readFile(`${oldDbPath}${suffix}`).catch(() => Buffer.alloc(0))
       expect(bytes.includes(Buffer.from('TOP-SECRET-OLD-COMMAND', 'utf8'))).toBe(false)
       expect(bytes.includes(Buffer.from('TOP-SECRET-PENDING', 'utf8'))).toBe(false)
     }
+
+    const fakeVacuumFail = {
+      exec: (sql: string) => {
+        if (sql === 'VACUUM') throw new Error('vacuum failed')
+      },
+      prepare: () => ({ get: () => ({ busy: 0 }) })
+    }
+    expect(() => db.compactLegacyUsageDatabase(fakeVacuumFail as never)).toThrow(/VACUUM/)
+    const fakeCheckpointBusy = {
+      exec: () => undefined,
+      prepare: () => ({ get: () => ({ busy: 1 }) })
+    }
+    expect(() => db.compactLegacyUsageDatabase(fakeCheckpointBusy as never, 2)).toThrow(/checkpoint/i)
   })
 
   it('removes disappeared skills from the global skill cache', async () => {

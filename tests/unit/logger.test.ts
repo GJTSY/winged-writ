@@ -77,6 +77,15 @@ describe('logger redaction and serialization', () => {
     expect(logger.redactLogText(`Authorization: Basic ${secret}`)).not.toContain(secret)
     expect(logger.redactLogText(`{"token":"${secret}"}`)).not.toContain(secret)
     expect(logger.redactLogText(`token=${secret}&x=1`)).toBe('token=***&x=1')
+    const pathRedacted = logger.redactLogText(
+      '路径 D:\\Users\\Alice Smith\\project name\\x.txt 与 C:/Users/Bob Lee/y 与 /home/alice/project 与 /root/private 与 /opt/app 与 /mnt/data'
+    )
+    for (const leaked of ['Alice', 'Smith', 'Bob', 'alice', 'project', 'private', '/opt', '/mnt']) {
+      expect(pathRedacted).not.toContain(leaked)
+    }
+    expect(pathRedacted).toContain('<path>')
+    expect(logger.redactLogText('\\\\nas\\share name\\private\\file.txt')).not.toContain('private')
+    expect(logger.redactLogText('account bob opened', 'bob')).toContain('<user>')
     expect(logger.redactLogText('路径 D:\\Users\\alice\\secret\\x.txt 与 /home/alice/project')).not.toContain('alice')
     expect(logger.redactLogText('\\\\nas\\share\\private\\file.txt')).not.toContain('private')
   })
@@ -119,22 +128,46 @@ describe('logger files and recent errors', () => {
     expect(fromDisk[0]).not.toContain(secret)
   })
 
-  it('rotates oversized app.log files and still reads historical error lines', async () => {
+  it('rotates oversized app.log files and re-redacts historical error lines from rotated file', async () => {
     await fs.rm(LOGS_DIR, { recursive: true, force: true })
     const logFile = path.join(LOGS_DIR, 'app.log')
     await fs.mkdir(LOGS_DIR, { recursive: true })
-    await fs.writeFile(logFile, 'x'.repeat(2 * 1024 * 1024 + 10), 'utf8')
-    logger.logError('轮转后的错误-ROTATE-SENTINEL')
+    const oversized = `${'x'.repeat(2 * 1024 * 1024 + 10)}\n[ERROR] 旧轮转错误 D:\\Users\\Old User\\secret\\x.txt token=OLD-ROTATE-TOKEN\n`
+    await fs.writeFile(logFile, oversized, 'utf8')
+    logger.logError('新错误-NEW-ROTATE-SENTINEL')
     await logger.flushLogs()
     expect(await fs.stat(`${logFile}.1`).then((s) => s.isFile())).toBe(true)
+    const rotatedRaw = await fs.readFile(`${logFile}.1`, 'utf8')
+    expect(rotatedRaw).toContain('旧轮转错误')
     const current = await fs.readFile(logFile, 'utf8')
-    expect(current).toContain('轮转后的错误-ROTATE-SENTINEL')
+    expect(current).toContain('新错误-NEW-ROTATE-SENTINEL')
     expect(current.length).toBeLessThan(1024 * 1024)
     const historical = await logger.readRecentErrorsFromLog({ maxLines: 10 })
-    expect(historical.some((line) => line.includes('轮转后的错误-ROTATE-SENTINEL'))).toBe(true)
+    expect(historical.some((line) => line.includes('新错误-NEW-ROTATE-SENTINEL'))).toBe(true)
+    const oldLine = historical.find((line) => line.includes('旧轮转错误'))
+    expect(oldLine).toBeTruthy()
+    expect(oldLine).toContain('<path>')
+    expect(oldLine).not.toContain('Old User')
+    expect(oldLine).not.toContain('OLD-ROTATE-TOKEN')
     for (const suffix of ['', '.1', '.2', '.3', '.4', '.5', '.6']) {
       await fs.rm(`${logFile}${suffix}`, { force: true })
     }
+  })
+
+  it('re-redacts legacy log lines with sensitive paths and tokens when read for diagnostics', async () => {
+    await fs.rm(LOGS_DIR, { recursive: true, force: true })
+    const logFile = path.join(LOGS_DIR, 'app.log')
+    await fs.mkdir(LOGS_DIR, { recursive: true })
+    await fs.writeFile(
+      logFile,
+      '[ERROR] 旧日志 D:\\Users\\Legacy User\\secret\\x token=LEGACY-TOKEN\n',
+      'utf8'
+    )
+    const lines = await logger.readRecentErrorsFromLog({ maxLines: 5 })
+    expect(lines.length).toBe(1)
+    expect(lines[0]).toContain('<path>')
+    expect(lines[0]).not.toContain('Legacy User')
+    expect(lines[0]).not.toContain('LEGACY-TOKEN')
   })
 
   it('does not throw when the log directory cannot be written', async () => {

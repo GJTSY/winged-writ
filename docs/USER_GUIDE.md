@@ -1,10 +1,10 @@
 # 羽书使用指南
 
-羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.7.3。
+羽书是一个 Windows 桌面应用（Electron + React），用于统一管理本机 OpenCode 技能与项目。它本地优先、无遥测；技能与核心逻辑共用一套代码，应用、CLI 和 MCP 调用的是同一份实现。当前版本 0.8.0。
 
 > 安全边界：**扫描技能和用量统计不会调用模型**，只读本地技能目录、本机 OpenCode API 和 OpenCode 会话库；只有手动点击“深度验证”时会调用免费模型，并在项目目录创建 OpenCode 会话。技能可见性由羽书安装的 OpenCode 全局注入插件按默认/项目注入集合控制；该机制不是安全沙箱，隐藏技能不等于阻止模型通过 shell/read 访问磁盘文件。完整的敏感操作、联网/模型调用范围和自动化说明见项目根目录 `README.md` 的“敏感操作与自动化边界”章节。
 
-> 从旧版本升级：新版使用独立安装标识，请先卸载旧版；首次启动会把旧数据目录复制到 `%APPDATA%\羽书`，旧目录保留。旧项目里的 `.skilldeck` 仍可读取，首次保存或同步后生成 `.writ`。旧 `skilldeck` 命令不再提供，统一使用 `writ`。从 0.6 升级到 0.7 时，启动会自动把旧项目托管的 `skill.use` deny/allow 策略清理（备份后只移除羽书托管项，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 并入 `activeSkillIds`，并安装 `winged-writ-injection` 全局注入插件；旧“严格模式”开关被忽略。0.7.1 起插件会从普通 location 注册表移除未注入技能，使 TUI `@` 补全也只显示当前注入集合；0.7.2 修复插件 transform 与 OpenCode 内置 `config.skill` transform 的注册顺序竞争，所有项目 location 启动后都稳定只显示注入集合；升级后首次启动会自动更新已安装插件，并提示重启 OpenCode 共享服务后加载新版本（只绑定正在运行的共享服务 PID/启动时间，无法确认时保守提示）；统一目录通过 `injection-catalog-probe` 保留完整技能清单。0.7.3 修复复核问题：状态文件严格 fail-open 与转换 reload；重启检测绑定活跃共享服务 PID/启动时间，无法确认时保守提示；注入状态/配置写操作跨进程串行；CLI/MCP 首次写入前自动迁移；离线/部分失败按来源保留缓存并标记过期；验证负向结果持久化；移除插件需确认；日志轮转并脱敏路径；GUI/MCP 诊断读取历史错误；项目恢复失败时阻塞同项目写操作。
+> 从旧版本升级：新版使用独立安装标识，请先卸载旧版；首次启动会把旧数据目录复制到 `%APPDATA%\羽书`，旧目录保留。旧项目里的 `.skilldeck` 仍可读取，首次保存或同步后生成 `.writ`。旧 `skilldeck` 命令不再提供，统一使用 `writ`。从 0.6 升级到 0.7 时，启动会自动把旧项目托管的 `skill.use` deny/allow 策略清理（备份后只移除羽书托管项，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 并入 `activeSkillIds`，并安装 `winged-writ-injection` 全局注入插件；旧“严格模式”开关被忽略。0.7.1 起插件会从普通 location 注册表移除未注入技能，使 TUI `@` 补全也只显示当前注入集合；0.7.2 修复插件 transform 与 OpenCode 内置 `config.skill` transform 的注册顺序竞争，所有项目 location 启动后都稳定只显示注入集合；升级后首次启动会自动更新已安装插件，并提示重启 OpenCode 共享服务后加载新版本（只绑定正在运行的共享服务 PID/启动时间，无法确认时保守提示）；统一目录通过 `injection-catalog-probe` 保留完整技能清单。0.7.3 修复复核问题：状态文件严格 fail-open 与转换 reload；重启检测绑定活跃共享服务 PID/启动时间，无法确认时保守提示；注入状态/配置写操作跨进程串行；CLI/MCP 首次写入前自动迁移；离线/部分失败按来源保留缓存并标记过期；验证负向结果持久化；移除插件需确认；日志轮转并脱敏路径；GUI/MCP 诊断读取历史错误；项目恢复失败时阻塞同项目写操作。0.7.4 按复核收口：CLI 默认技能原子并发更新，跨进程配置/注入状态锁与插件安装移除原子化，项目写后状态同步失败保留已提交状态并记录 sidecar/元信息错误；只读 CLI/MCP 不触发迁移，写入口/repair/GUI 启动执行幂等迁移；错误码补齐 4xx 与恢复阻塞 409；缓存按来源保留并修复 view 失败、malformed JSON、插件 skillIds 回填；日志含空格路径/历史日志二次脱敏；三端诊断统一 80 条；默认技能页外部变更冲突保护，设置页同步注入状态，窗口隐藏暂停文件监听。0.7.5 优化用量统计：增量指纹仅对 schema/文件身份/行锚点/page_count 缩小等异常保守重扫，普通源库增长不再误触发全量重扫；扫描页与重建交给后台 Worker，查询使用覆盖索引 SQL 聚合，清空历史后也会重置源状态以便下次同步恢复索引。0.8.0 新增技能等级与分级：等级只看累计调用次数、只升不降；`道/法/术/器/专` 单/双字分级表示适用半径，可配方向/场景并在详情或 MCP 人工修改；分类存本地 `writ.db`（schema v6），不写技能文件、不影响注入。
 
 ## 1. 首次启动
 
@@ -32,13 +32,20 @@
 
 技能标题（frontmatter `name`）只影响显示，目录名和技能 ID 不变；标题可以用中文，调用和管理仍按 ID。内置技能由羽书映射中文标题，不改 OpenCode 自带文件。统一目录会标出每个技能的来源类型（文件/内置/MCP/插件）、归属与置信度；第三方插件/运行时技能无法精确匹配本地插件路径时标为推断，MCP 离线时保留缓存并标不可用/过期。非文件来源只读展示，不能编辑内容，但仍可在默认技能与项目页统一开关注入。
 
-卡片上的标记含义：`被覆盖`（shadowed）、`未注册`、`不自动展示`、`警告数`、`累计调用次数`。单击卡片选中，双击进入独立技能详情页；左上角“技能矩阵”可返回，搜索、筛选和滚动位置会保留。详情页包含五个标签页：
+卡片上的标记含义：`被覆盖`（shadowed）、`未注册`、`不自动展示`、`警告数`、分级套印、`境界 · 累计调用次数`。单击卡片选中，双击进入独立技能详情页；左上角“技能矩阵”可返回，搜索、筛选和滚动位置会保留。详情页包含五个标签页：
 
 - **提示词**：编辑 frontmatter（技能标题、description、是否自动展示给模型、license、compatibility），编辑 SKILL.md 正文；正文有“提示词”/“原文”模式和 Markdown 预览；
 - **代码工具**：列出 `scripts/` 等代码文件，可新建、查看、编辑、删除（移入回收站）；
 - **参考与资源**：查看 `references/`、`examples/`、`assets/` 等文件；
-- **技能信息**：查看 frontmatter JSON、文件清单、来源类型/归属/置信度与可用状态；非文件来源为只读。
-- **用量**：查看该技能的总调用、模型加载、用户 @ 提及、技能内文件访问和项目分布。
+- **技能信息**：编辑“分级与标签”、查看 frontmatter JSON、文件清单、来源类型/归属/置信度与可用状态；非文件来源技能内容只读，但仍可编辑分级元数据。
+- **用量**：查看该技能的等级境界、总调用、模型加载、用户 @ 提及、技能内文件访问和项目分布。
+
+### 技能等级与分级
+
+- **等级**只按该技能累计调用次数计算（模型加载与用户 `@` 各一次、事件去重），不排名、不代表质量，也不因一段时间不用而降级。显示为境界：未入门（0）→ 初窥（1–4）→ 小成（5–14）→ 大成（15–49）→ 圆满（50–199）→ 化境（200+），阈值集中在代码中，可按真实用量调整。技能详情用量页签显示当前境界。
+- **分级**用道/法/术/器/专表示适用半径，和等级是两个独立维度；不是高低贵贱。单字表示纯档（如 `道`=跨领域通用基底、`器`=某个技术栈/平台/工具/设备、`专`=只对单个项目/流程成立）；双字为“首字主范围 + 次字范围内核性质”（如 `器术`=平台内专项技法，如 Android OTA 降级与 Root；`器道`=某个技术栈内的通用基底，如 Spring 框架通用基础）。
+- 可在技能详情“技能信息”页编辑：主范围（五选一）、可选内核性质、1–3 个方向/技术栈标签、适用场景多选（学习/作业、个人/兴趣、生产/团队、开源/协作、开山创制、研究/实验、竞赛/面试、设备/生活折腾），或清除分级。分级只写羽书本地数据库，**不修改 SKILL.md**，不影响模型可见性或技能注入；只读的内置/MCP/插件技能也可标注。
+- 来源会标为“创建时判定 / 旧技能补录 / 人工修改”。创建技能时如通过 MCP/模型创建，模型可依工具参数顺带填写分级；不确定可留空（未分档），之后再手动补。人工修改保留，不会被重新扫描、项目移动或补录覆盖；技能正文变化后在详情提示“内容已变更，建议复核”，但不自动改分级。编辑技能文件时不会触发模型判别。
 
 所有写入都会先备份原文件，备份失败会中止写入；删除类操作会把文件或整个技能移入羽书回收站（删除前备份失败会中止删除），而不是立即永久删除。技能文件接口不能通过空路径、`.`、`..` 或 Windows 大小写变体绕过 `SKILL.md` 保护删除整个技能目录。应用不执行技能里的脚本，二进制文件也不在应用内预览（可“打开目录”在系统里查看）。静态检查同时覆盖正文与附属文本文件（有上限、不执行脚本）。嵌入项目页“技能”标签的详情在切标签/离开前同样会拦截未保存修改。
 
@@ -142,7 +149,7 @@
 - **筛选**：全部 / 7 天 / 30 天 / 90 天；按项目过滤；按调用次数、文件数或最近使用排序。
 - **项目分布**：每个技能主要被哪些项目使用。
 
-用量统计开启时，应用启动约 3.5 秒后会在后台检查并增量扫描；首次扫描建立本地索引，界面显示扫描阶段、已处理行数、百分比和预计剩余时间；之后按 `rowid` 增量扫描新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。扫描分页执行，窗口保持可操作；可以取消，下次从最后提交的位置继续。源库 rowid 下降或 `page_count` 变化时只重置游标重扫，不会自动清空本地历史。手动“重建索引”才清空并重建。
+用量统计开启时，应用启动约 3.5 秒后会在后台检查并增量扫描；首次扫描建立本地索引，界面显示扫描阶段、已处理行数、百分比和预计剩余时间；之后按 `rowid` 增量扫描新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。GUI 的扫描/重建/API刷新在 `worker_threads` Worker 中执行，窗口保持可操作；可以取消，下次从最后提交的位置继续。普通源库 `page_count` 增长不会重置游标；只有 schema_version/文件身份变化、page_count 缩小、rowid 下降或游标行锚点失配时才保守重扫，依赖事件键幂等且不会自动清空本地历史。手动“重建索引”才清空并重建；清空历史会重置源状态，下次同步会重新建立索引。查询在本地 SQLite 中按技能/来源/项目/文件聚合，并走覆盖索引。
 
 技能详情页的“用量”标签展示单个技能的总调用、来源、文件明细和最近使用时间；打开过用量统计后，技能卡片会显示累计调用次数徽标。
 
@@ -170,6 +177,7 @@
 - 覆盖前按实际恢复目标范围创建“恢复前”备份，备份失败会中止恢复；删除技能前创建“删除前”备份，备份失败中止删除。
 - 恢复前可先“预览”，只显示将新增/覆盖/跳过的技能，不写文件；修改恢复目标/冲突策略会清空旧预览，恢复/预览期间不能关闭弹窗；预览与写入共享互斥锁，避免手动操作与后台预览参数不一致。
 - 备份保留设置中的“每个文件最大版本数”与保留天数共同生效；清理过期备份会同时裁剪超出版本数的文件。
+- 技能等级与分级保存在 `data/writ.db`（schema v6）中，随数据库备份/恢复一起保留；技能 zip 备份只含技能文件，不含分级标签。
 
 ## 8.2 背景与主题
 
@@ -222,8 +230,8 @@
 ```sh
 writ skills list [project]            # 列出技能
 writ skills show <key>                # 查看技能详情
-writ skills create <id> --name ... --description ... [--scope global|project] [--project <path>] [--body-file <file>] [--files <json>] [--no-activate]
-writ skills validate <key> [--project <project>]  # 静态检查，不执行脚本
+writ skills create <id> --name ... --description ... [--scope global|project] [--project <idOrPath>] [--body-file <file>] [--files <json>] [--no-activate]
+writ skills validate <key> [--project <idOrPath>]  # 静态检查，不执行脚本
 writ skills update <key> --body-file <file> [--name ...] [--description ...]
 writ skills trash <key> --confirm       # 移入回收站
 writ injection status [--json]
@@ -260,18 +268,18 @@ writ sync [project]
 writ verify [project] [--deep] [--model <模型>]
 writ usage [--days 30] [--project <idOrPath>] [--skill <id>] [--refresh] [--rebuild] [--json]
 writ usage-status [--json]
-writ backup create [--scope global|project] [--project <idOrPath>] [--include-compat]
+writ backup create [--scope global|project] [--project <idOrPath>] [--include-compat] [--json]
 writ backup list [--json]
-writ backup restore <id> [--target global|project|original] [--conflict skip|overwrite|rename] [--dry-run] [--yes]
+writ backup restore <id> [--target global|project|original] [--conflict skip|overwrite|rename] [--dry-run] [--yes] [--json]
 writ backup export <id> <path> [--overwrite]
-writ backup import <path>
+writ backup import <path> [--json]
 writ backup delete <id> --yes
 writ db info|backup|check|vacuum|clear-usage
 writ doctor                           # 环境诊断（含注入状态 injection 与最近错误 lastErrors）
 writ mcp                              # 启动 MCP stdio 服务器
 ```
 
-MCP 提供的主要工具（共 44 个）：技能类 `list_skills` / `get_skill` / `validate_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`；项目类 `list_projects` / `get_project` / `create_project`（`parentDir` 可省略以使用默认根目录）/ `import_project` / `update_project_settings`（支持 `syncIntroTitle`）/ `remove_project`（需 `confirm: true`，只移除注册、保留源码与 `.writ`）/ `preview_project_move` / `move_project`（需 `confirm: true`）/ `preview_project_relocate` / `relocate_project`（需 `confirm: true`）/ `preview_project_cleanup` / `clean_project_traces`（需 `confirm: true`，清理托管配置与元数据但保留源码）/ `list_project_operations` / `recover_project_operations` / `list_project_leftovers`（只读，MCP 不提供删除保留副本）/ `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；注入类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills` / `get_injection_status` / `sync_injection` / `get_default_skills` / `set_default_skills`；用量与数据类 `get_skill_usage` / `get_usage_status` / `scan_usage` / `get_database_info` / `list_skill_backups` / `create_skill_backup` / `restore_skill_backup` / `export_skill_backup` / `import_skill_backup` / `delete_skill_backup`。破坏性操作（删除/移入回收站/恢复覆盖）需要用户明确确认；MCP 不提供移除注入插件能力（需在桌面应用、CLI 或 REST 显式确认）。CLI 所有项目参数支持 ID/登记路径/向上发现；`validate`/`verify` 等未通过会以非 0 退出（含 `--json`）。
+MCP 提供的主要工具（共 45 个）：技能类 `list_skills` / `get_skill` / `validate_skill` / `update_skill` / `read_skill_file` / `write_skill_file` / `create_skill`（可选 `tier`、`domains`、`scenarios`，由创建模型顺带判定）/ `set_skill_classification`（人工局部更新或 `clear: true` 清除，返回 `classification`）；项目类 `list_projects` / `get_project` / `create_project`（`parentDir` 可省略以使用默认根目录）/ `import_project` / `update_project_settings`（支持 `syncIntroTitle`）/ `remove_project`（需 `confirm: true`，只移除注册、保留源码与 `.writ`）/ `preview_project_move` / `move_project`（需 `confirm: true`）/ `preview_project_relocate` / `relocate_project`（需 `confirm: true`）/ `preview_project_cleanup` / `clean_project_traces`（需 `confirm: true`，清理托管配置与元数据但保留源码）/ `list_project_operations` / `recover_project_operations` / `list_project_leftovers`（只读，MCP 不提供删除保留副本）/ `get_current_project`；介绍类 `get_project_intro` / `set_project_intro` / `validate_project_intro`；注入类 `get_project_skills` / `set_project_skills` / `sync_project_skills` / `verify_project_skills` / `get_injection_status` / `sync_injection` / `get_default_skills` / `set_default_skills`；用量与数据类 `get_skill_usage` / `get_usage_status` / `scan_usage` / `get_database_info` / `list_skill_backups` / `create_skill_backup` / `restore_skill_backup` / `export_skill_backup` / `import_skill_backup` / `delete_skill_backup`。破坏性操作（删除/移入回收站/恢复覆盖）需要用户明确确认；MCP 不提供移除注入插件能力（需在桌面应用、CLI 或 REST 显式确认）。`get_injection_status` 返回 `lastErrors`（与 GUI/CLI 统一最多 80 条，历史日志读取时再次脱敏）以及 `restartReason`/`migrationErrors`/`catalogSources`/`metaErrors`；`sync_injection` 返回 `migration` 迁移明细。CLI 所有项目参数支持 ID/登记路径/向上发现；`validate`/`verify` 等未通过会以非 0 退出（含 `--json`）。
 
 ## 10. 备份与恢复
 
@@ -296,7 +304,7 @@ MCP 提供的主要工具（共 44 个）：技能类 `list_skills` / `get_skill
 - **数据库异常**：在“数据管理 → 数据库维护”先备份数据库，再点“检查”。需要压缩空间时用 VACUUM；不要直接删除 `data/writ.db`，否则会丢失本地用量索引和备份索引（技能文件仍在原目录）。
 - **API 连不上**：确认 API 已启用，查看“实际监听”地址；请求 `/api/v1/*` 必须带 `Authorization: Bearer <token>`，且不能带 `Origin` 头。轮换 token 后旧 token 立即失效。
 - **配置写入失败 / 解析错误**：目标 `opencode.json(c)` 若格式有误会报解析失败并给出偏移；先修正 JSON/JSONC 再重试同步。清理旧托管策略时若备份失败会中止并保留原配置；路径经过 junction/符号链接或配置目标越界会被拒绝。可用“预览同步 diff”确认改动内容。
-- **日志与诊断**：`logs/app.log` 按大小轮转（最多保留 5 份历史）并保留错误；日志对 token、Authorization、密码、secret、cookie 等字段与 Bearer 串脱敏，同时将项目绝对路径、用户目录/用户名与 UNC 路径替换为 `<path>`；Error 保留名称/消息/栈/错误码并截断。`writ doctor`、GUI 设置页诊断与 MCP `get_injection_status.lastErrors` 均可查看注入状态与跨重启最近错误。
+- **日志与诊断**：`logs/app.log` 按大小轮转（最多保留 5 份历史）并保留错误；日志对 token、Authorization、密码、secret、cookie 等字段与 Bearer 串脱敏，同时将项目绝对路径、用户目录/用户名与 UNC 路径替换为 `<path>`；Error 保留名称/消息/栈/错误码并截断。`writ doctor`、GUI 设置页诊断与 MCP `get_injection_status.lastErrors` 均可查看注入状态与跨重启最近错误；三端历史错误统一最多保留 80 条，读取历史日志时再次脱敏。
 - **路径丢失**：项目源码目录被移动或删除。若目录只是被移动/改名，在项目详情页点“重新定位…”选择新目录（需包含同一项目 ID 的 `.writ/project.json`）；也可从详情页或列表“更多”菜单“从列表移除”（不删除源码，也不会改动任何文件）。项目目录存在但 `.writ` 缺失/损坏时显示“元数据异常”，请先修复元数据或移除后重新导入。
 - **移动失败 / 目录被占用**：关闭占用该目录的终端、OpenCode、编辑器后重试；若提示“需要恢复”，在项目页点击“重试恢复”或重启应用。不要手工删除 `data/` 下的 `project-ops` 日志目录；其中记录了跨盘临时目录与旧源隔离位置。
 - **跨盘迁移后磁盘占用变大**：旧盘保留了同盘隔离副本；确认新位置项目正常后，到“数据管理 → 迁移保留副本”永久删除即可。

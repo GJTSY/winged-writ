@@ -151,6 +151,39 @@ describe('phase 2 project lifecycle', () => {
     }
   })
 
+  it('recovers a case-only rename that crashed after the second rename before clearing stagingPath', async () => {
+    const project = await createSample('case-crash-second')
+    const oldPath = project.path
+    const parent = path.dirname(oldPath)
+    const targetName = process.platform === 'win32' ? 'CASE-CRASH-SECOND' : 'case-crash-second'
+    const newPath = path.join(parent, targetName)
+    const opId = journal.newOperationId()
+    const stagingPath = path.join(parent, `.writ-case-rename-${opId}`)
+    await fs.rename(oldPath, stagingPath)
+    await fs.rename(stagingPath, newPath)
+    const now = new Date().toISOString()
+    await journal.writeOperationJournal({
+      schemaVersion: 1,
+      opId,
+      type: 'move',
+      projectId: project.id,
+      projectName: project.name,
+      oldPath,
+      newPath,
+      volumeMode: 'same',
+      phase: 'source-moved',
+      createdAt: now,
+      updatedAt: now,
+      data: { targetParent: parent, folderName: targetName, stagingPath, sync: false }
+    })
+
+    const results = await lifecycle.recoverPendingProjectOperations({ projectId: project.id })
+    expect(results.every((item) => item.ok)).toBe(true)
+    expect((await readManifest(newPath)).path).toBe(newPath)
+    expect((await projects.findProjectRegistration(project.id))?.path).toBe(newPath)
+    expect(await journal.listOperationJournals()).toEqual([])
+  })
+
   it('blocks project writes while a damaged operation log exists', async () => {
     const project = await createSample('damaged-log-block')
     const incompleteOpId = journal.newOperationId()
@@ -168,6 +201,23 @@ describe('phase 2 project lifecycle', () => {
     ).rejects.toMatchObject({ code: 'PROJECT_RECOVERY_REQUIRED', status: 409 })
     expect((await readManifest(project.path)).name).not.toBe('should-block')
     await fs.rm(journal.operationJournalPath(incompleteOpId), { force: true })
+
+    // 截断到无法解析 projectId 的坏日志也必须保守阻塞项目写。
+    const unattributedId = journal.newOperationId()
+    await fs.writeFile(
+      journal.operationJournalPath(unattributedId),
+      '{"schemaVersion":1,"opId":"broken"',
+      'utf8'
+    )
+    await expect(
+      projects.updateProject(project.id, { name: 'blocked-by-unattributed' })
+    ).rejects.toMatchObject({ code: 'PROJECT_RECOVERY_REQUIRED', status: 409 })
+    expect((await readManifest(project.path)).name).not.toBe('blocked-by-unattributed')
+    await expect(projects.writeProjectSidecar(project.path, { state: 'error', message: 'x' })).rejects.toMatchObject({
+      code: 'PROJECT_RECOVERY_REQUIRED',
+      status: 409
+    })
+    await fs.rm(journal.operationJournalPath(unattributedId), { force: true })
   })
 
   it('blocks moving a parent of nested projects but allows moving a child out first', async () => {
@@ -348,6 +398,19 @@ describe('phase 2 project lifecycle', () => {
     )
     expect(overviewA.totals.calls).toBe(1)
     expect(overviewB.totals.calls).toBe(1)
+
+    // 两个来源使用相同 event_key 时都必须计入（唯一约束是 source_id + event_key）。
+    const insertSame = database.prepare(
+      `INSERT INTO usage_events (source_id, event_key, session_id, project_id, skill_id, source, timestamp)
+       VALUES (?, ?, 'shared-session', ?, 'same-key-skill', 'model', ?)`
+    )
+    insertSame.run(sourceA, 'shared-event-key', first.id, Date.now() + 30)
+    insertSame.run(sourceB, 'shared-event-key', second.id, Date.now() + 40)
+    const sameKeyOverview = await usage.getUsageOverviewFromDb(
+      { skillId: 'same-key-skill', days: 0 },
+      { enabled: true, skills: [], projects: [] }
+    )
+    expect(sameKeyOverview.totals.calls).toBe(2)
   })
 
   it('cleans managed OpenCode config entries, trashes metadata, keeps source and user config', async () => {

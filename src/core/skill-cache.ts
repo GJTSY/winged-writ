@@ -2,6 +2,7 @@ import path from 'node:path'
 import type { SkillSummary } from '../shared/types.js'
 import { getAppDb, transaction } from './db.js'
 import { isSubPath, toPosix } from './paths.js'
+import { attachSkillClassifications } from './skill-classification.js'
 
 function skillFileKey(skill: SkillSummary): string {
   return toPosix(skill.skillFilePath).toLowerCase()
@@ -112,7 +113,7 @@ export async function readSkillCache(maxAgeMs = 10 * 60_000): Promise<SkillSumma
         // Ignore a single corrupt row.
       }
     }
-    return skills
+    return await attachSkillClassifications(skills)
   } catch {
     return []
   }

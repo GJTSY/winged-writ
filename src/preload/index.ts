@@ -8,6 +8,7 @@ import {
   type WritApi
 } from '../shared/ipc.js'
 import type { AppearanceConfig } from '../shared/appearance.js'
+import type { SkillClassificationPatch } from '../shared/skill-classification.js'
 import type { ProjectDiskUsage, ResourceWatchState } from '../shared/resources.js'
 import type {
   AppBootstrap,
@@ -117,7 +118,11 @@ const api: WritApi = {
     deleteFile: (key: string, relativePath: string, projectPath?: string) =>
       invoke(IPC.skillsDeleteFile, key, relativePath, projectPath),
     create: (input: CreateSkillInput) => invoke<CreateSkillResult>(IPC.skillsCreate, input),
-    trash: (key: string, projectPath?: string) => invoke(IPC.skillsTrash, key, projectPath)
+    trash: (key: string, projectPath?: string) => invoke(IPC.skillsTrash, key, projectPath),
+    setClassification: (key: string, input: SkillClassificationPatch, projectPath?: string) =>
+      invoke(IPC.skillsSetClassification, key, input, projectPath),
+    clearClassification: (key: string, projectPath?: string) =>
+      invoke(IPC.skillsClearClassification, key, projectPath)
   },
   projects: {
     list: () => invoke<ProjectSummary[]>(IPC.projectsList),
@@ -186,7 +191,8 @@ const api: WritApi = {
     repair: () => invoke<InjectionStatus>(IPC.injectionRepair),
     restartOpencode: () => invoke<InjectionStatus>(IPC.injectionRestartOpencode, true),
     removePlugin: (confirm: boolean) => invoke<InjectionStatus>(IPC.injectionRemovePlugin, confirm),
-    setDefaults: (ids: string[]) => invoke<AppConfig>(IPC.injectionSetDefaults, ids),
+    setDefaults: (ids: string[], expectedDefaultSkillIds?: string[]) =>
+      invoke<AppConfig>(IPC.injectionSetDefaults, ids, expectedDefaultSkillIds),
     setEnabled: (enabled: boolean) => invoke<AppConfig>(IPC.injectionSetEnabled, enabled)
   },
   usage: {

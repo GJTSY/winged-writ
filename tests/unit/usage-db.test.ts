@@ -1,10 +1,16 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { closeAppDb, getAppDb } from '../../src/core/db.js'
-import { getUsageOverviewFromDb, syncUsageDb } from '../../src/core/usage-db.js'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+const lockHome = fs.mkdtempSync(path.join(os.tmpdir(), 'writ-usage-db-home-'))
+process.env.WRIT_HOME = lockHome
+process.env.WRIT_TEST_TMP = path.join(lockHome, 'tmp')
+fs.mkdirSync(process.env.WRIT_TEST_TMP, { recursive: true })
+const { closeAppDb, getAppDb } = await import('../../src/core/db.js')
+const { getUsageOverviewFromDb, syncUsageDb } = await import('../../src/core/usage-db.js')
 
 function createOpencodeDb(file: string): DatabaseSync {
   const db = new DatabaseSync(file)
@@ -88,6 +94,11 @@ describe('usage database', () => {
     if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = previousXdg
     fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  afterAll(() => {
+    closeAppDb()
+    fs.rmSync(lockHome, { recursive: true, force: true })
   })
 
   it('imports skill calls and user mentions incrementally', async () => {

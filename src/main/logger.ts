@@ -3,9 +3,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { LOGS_DIR } from '../core/paths.js'
 import { ensureDir } from '../core/fs-utils.js'
+import { DIAGNOSTIC_ERROR_LIMIT } from '../shared/diagnostics.js'
 
 const LOG_FILE = path.join(LOGS_DIR, 'app.log')
-const MAX_RECENT_ERRORS = 80
+const MAX_RECENT_ERRORS = DIAGNOSTIC_ERROR_LIMIT
 const MAX_MESSAGE_CHARS = 1000
 const MAX_STRING_CHARS = 2000
 const MAX_STACK_CHARS = 4000
@@ -20,31 +21,49 @@ const recentErrors: string[] = []
 
 const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|pwd|authorization|cookie|api[-_]?key)/i
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
-const WINDOWS_ABSOLUTE_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`<>|:*?]+\\)*[^\\\s"'`<>|:*?]*/g
-const UNC_ABSOLUTE_PATH_RE = /\\\\[^\\\s"'`<>|:*?]+\\[^\\\s"'`<>|:*?]+(?:\\[^\s"'`<>|:*?]*)*/g
-const POSIX_USER_PATH_RE = /(?:\/Users\/|\/home\/)[^\s"'`<>|]+/g
+const NEXT_PATH_BOUNDARY = String.raw`(?![A-Za-z]:[\\/]|\/(?:Users|home|root|opt|mnt|var|tmp|private|Volumes|srv|etc|usr|bin|sbin|dev)\/)`
+const WINDOWS_ABSOLUTE_PATH_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:${NEXT_PATH_BOUNDARY}[^\r\n"\x27\`<>|?*\u3000-\u303f\uff01-\uff5e])+`,
+  'g'
+)
+const UNC_ABSOLUTE_PATH_RE = new RegExp(
+  String.raw`(?<![\\A-Za-z0-9_])\\\\[^\\/\r\n"\x27\`<>|?*\u3000-\u303f\uff01-\uff5e]+[\\/](?:${NEXT_PATH_BOUNDARY}[^\r\n"\x27\`<>|?*\u3000-\u303f\uff01-\uff5e])*`,
+  'g'
+)
+const POSIX_USER_PATH_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9_:/])\/(?:Users|home|root|opt|mnt|var|tmp|private|Volumes|srv|etc|usr|bin|sbin|dev)\/(?:(?![A-Za-z]:[\\/])[^\r\n"\x27\`<>|?*\u3000-\u303f\uff01-\uff5e])*`,
+  'g'
+)
 const KEY_VALUE_RE =
   /\b(authorization|proxy-authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|token|client[_-]?secret|secret|password|passwd|pwd|cookie|set-cookie|api[_-]?key)\b(["']?\s*[:=]\s*)((?:(?:Bearer|Basic)\s+\S+)|"[^"]*"|'[^']*'|[^\s,;&"']+)/gi
 
+function currentUsername(): string | null {
+  try {
+    return os.userInfo().username || null
+  } catch {
+    return null
+  }
+}
+
 /**
  * 脱敏自由文本（日志消息、Error message/stack 等）：过滤 Bearer token 与
- * token/secret/password/cookie/authorization 之类的 key=value 片段。
+ * token/secret/password/cookie/authorization 之类的 key=value 片段，并替换路径/用户名。
  */
-export function redactLogText(value: string): string {
+export function redactLogText(value: string, usernameOverride?: string | null): string {
   let next = value
     .replace(BEARER_RE, 'Bearer ***')
     .replace(KEY_VALUE_RE, '$1$2***')
     .replace(WINDOWS_ABSOLUTE_PATH_RE, '<path>')
     .replace(UNC_ABSOLUTE_PATH_RE, '<path>')
     .replace(POSIX_USER_PATH_RE, '<path>')
-  try {
-    const username = os.userInfo().username
-    if (username && username.length >= 4) {
+  const username = usernameOverride === undefined ? currentUsername() : usernameOverride
+  if (username && username.length >= 2) {
+    try {
       const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       next = next.replace(new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'gi'), '<user>')
+    } catch {
+      // Invalid/unsupported username characters are ignored safely.
     }
-  } catch {
-    // User lookup may be unavailable in restricted environments.
   }
   return next
 }
@@ -313,6 +332,7 @@ export async function readRecentErrorsFromLog(
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter((line) => line.includes('[ERROR]'))
+          .map((line) => redactLogText(line))
         lines.unshift(...errorLines)
       } finally {
         await handle.close()

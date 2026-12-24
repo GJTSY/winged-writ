@@ -5,7 +5,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import type {
   SkillSummary,
   SkillUsageResult,
+  SkillUsageStats,
   UsageDbStatus,
+  UsageFileStats,
   UsageFileTool,
   UsageOverview,
   UsageQuery,
@@ -19,25 +21,24 @@ import { scanSkills } from './scanner.js'
 import { listProjects } from './projects.js'
 import {
   findOpencodeDb,
-  getUsageOverviewFromRaw,
   validateOpencodeSchema,
-  type RawActivation,
-  type RawFileTouch,
-  type RawSession,
-  type RawUsageData,
   type ResolvedFileTouch
 } from './opencode-usage.js'
 import {
   createRangeMatcher,
   loadProjectPathRefs,
+  projectPathRangesSignature,
+  readUsagePathRangesReconcileSignature,
   reconcileUsageAttribution,
   type RangeMatcher
 } from './project-path-history.js'
+import { withUsageLock } from './project-lock.js'
 
 type Row = Record<string, unknown>
 
 const FILE_TOOLS = new Set<UsageFileTool>(['read', 'edit', 'write', 'grep', 'glob', 'shell'])
 const SCAN_PAGE_SIZE = 500
+const PENDING_PAGE_SIZE = 200
 
 export interface UsageSyncOptions {
   dbPath?: string
@@ -74,7 +75,31 @@ interface SourceRow {
 interface SkillRoots {
   baseDirs: Array<{ key: string; dir: string; skillId: string }>
   flatFiles: Map<string, string>
+  directoryCache: Map<string, boolean>
   hasSkills: boolean
+}
+
+type PreparedStatement = ReturnType<DatabaseSync['prepare']>
+
+interface ScanStatements {
+  upsertSession: PreparedStatement
+  insertEvent: PreparedStatement
+  updateEvent: PreparedStatement
+  insertFileTouch: PreparedStatement
+  updateFileTouch: PreparedStatement
+  upsertPending: PreparedStatement
+  deletePending: PreparedStatement
+  upsertCursor: PreparedStatement
+}
+
+interface SourceFingerprintV2 {
+  version: 2
+  schemaVersion: number
+  fileIdentity: string
+  pageCount: number
+  pageSize: number
+  tables: Record<string, { upper: number; anchor?: string | null }>
+  counts?: { events: number; fileTouches: number }
 }
 
 interface SessionRef {
@@ -97,8 +122,26 @@ interface ScanContext {
   processedRows: number
   totalRows: number
   eventsFound: number
+  statements: ScanStatements
   onProgress?: (progress: UsageScanProgress) => void
   shouldCancel?: () => boolean
+}
+
+interface ParsedToolRow {
+  rowId: number
+  sessionId?: string
+  callId?: string
+  timestamp: number
+  tool?: string
+  status?: string
+  inputId?: string
+  inputName?: string
+  metadataName?: string
+  directory?: string
+  inputPath?: string
+  inputFilePath?: string
+  workdir?: string
+  command?: string
 }
 
 class ScanCancelled extends Error {
@@ -193,16 +236,91 @@ function tableMaxRowid(db: DatabaseSync, table: string): number {
   }
 }
 
-function sourcePageSignature(db: DatabaseSync): string {
+function sourceSchemaVersion(db: DatabaseSync): number {
+  try {
+    const row = db.prepare('PRAGMA schema_version').get() as Row | undefined
+    return num(Object.values(row ?? {})[0]) ?? 0
+  } catch {
+    return 0
+  }
+}
+
+function sourcePageInfo(db: DatabaseSync): { pageCount: number; pageSize: number } {
   try {
     const count = db.prepare('PRAGMA page_count').get() as Row | undefined
     const size = db.prepare('PRAGMA page_size').get() as Row | undefined
-    const pages = num(Object.values(count ?? {})[0]) ?? 0
-    const pageSize = num(Object.values(size ?? {})[0]) ?? 0
-    return `pg:${pages}:${pageSize}`
+    return {
+      pageCount: num(Object.values(count ?? {})[0]) ?? 0,
+      pageSize: num(Object.values(size ?? {})[0]) ?? 0
+    }
   } catch {
-    return 'pg:0:0'
+    return { pageCount: 0, pageSize: 0 }
   }
+}
+
+function sourceFileIdentity(filePath: string): string {
+  try {
+    const info = fs.statSync(filePath)
+    return `${Number(info.dev)}:${Number(info.ino)}`
+  } catch {
+    return ''
+  }
+}
+
+function parseSourceFingerprint(value: string | null | undefined): SourceFingerprintV2 | undefined {
+  if (!value) return undefined
+  try {
+    const parsed = JSON.parse(value) as Partial<SourceFingerprintV2>
+    if (
+      parsed.version !== 2 ||
+      typeof parsed.schemaVersion !== 'number' ||
+      typeof parsed.fileIdentity !== 'string' ||
+      typeof parsed.pageCount !== 'number' ||
+      !parsed.tables ||
+      typeof parsed.tables !== 'object'
+    ) {
+      return undefined
+    }
+    return parsed as SourceFingerprintV2
+  } catch {
+    // 旧版 fingerprint 不是 JSON；调用方会做一次安全重扫。
+    return undefined
+  }
+}
+
+function tableAnchor(db: DatabaseSync, table: string, rowid: number, tables: Set<string>): string | null {
+  if (!tables.has(table) || rowid <= 0) return null
+  try {
+    const row = db.prepare(`SELECT rowid FROM ${table} WHERE rowid = ?`).get(rowid) as Row | undefined
+    if (!row) return null
+    if (table === 'session_part') {
+      const hit = db
+        .prepare('SELECT message_id, ordinal FROM session_part WHERE rowid = ?')
+        .get(rowid) as Row | undefined
+      return hit ? JSON.stringify([hit.message_id ?? null, hit.ordinal ?? null]) : null
+    }
+    if (table === 'part' || table === 'session_message') {
+      const hit = db.prepare(`SELECT id FROM ${table} WHERE rowid = ?`).get(rowid) as Row | undefined
+      return hit ? JSON.stringify([hit.id ?? null]) : null
+    }
+    return JSON.stringify([row.rowid ?? rowid])
+  } catch {
+    return null
+  }
+}
+
+function sourceFingerprintChanged(
+  previous: SourceFingerprintV2 | undefined,
+  current: { schemaVersion: number; fileIdentity: string; pageCount: number },
+  hadScan: boolean
+): boolean {
+  if (!hadScan) return false
+  if (!previous) return true
+  if (previous.schemaVersion !== current.schemaVersion) return true
+  if (previous.fileIdentity && current.fileIdentity && previous.fileIdentity !== current.fileIdentity) return true
+  // 正常写入会让 page_count 增长；只有缩小才可能表示 VACUUM/收缩，作为辅助重置信号。
+  if (current.pageCount > 0 && previous.pageCount > 0 && current.pageCount < previous.pageCount) return true
+  return false
 }
 
 function readCursor(db: DatabaseSync, sourceId: number, table: string): number {
@@ -212,15 +330,79 @@ function readCursor(db: DatabaseSync, sourceId: number, table: string): number {
   return num(row?.last_rowid) ?? 0
 }
 
-function writeCursor(db: DatabaseSync, sourceId: number, table: string, rowid: number, timeUpdated = 0): void {
-  db.prepare(
-    `INSERT INTO usage_cursors (source_id, table_name, last_rowid, last_time_updated, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(source_id, table_name) DO UPDATE SET
-       last_rowid = excluded.last_rowid,
-       last_time_updated = excluded.last_time_updated,
-       updated_at = excluded.updated_at`
-  ).run(sourceId, table, rowid, timeUpdated, Date.now())
+function writeCursor(
+  db: DatabaseSync,
+  sourceId: number,
+  table: string,
+  rowid: number,
+  timeUpdated = 0,
+  statement?: PreparedStatement
+): void {
+  const stmt =
+    statement ??
+    db.prepare(
+      `INSERT INTO usage_cursors (source_id, table_name, last_rowid, last_time_updated, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, table_name) DO UPDATE SET
+         last_rowid = excluded.last_rowid,
+         last_time_updated = excluded.last_time_updated,
+         updated_at = excluded.updated_at`
+    )
+  stmt.run(sourceId, table, rowid, timeUpdated, Date.now())
+}
+
+function createScanStatements(db: DatabaseSync): ScanStatements {
+  return {
+    upsertSession: db.prepare(
+      `INSERT INTO usage_sessions (source_id, session_id, parent_id, directory, directory_key, project_id)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, session_id) DO UPDATE SET
+         parent_id = excluded.parent_id,
+         directory = excluded.directory,
+         directory_key = excluded.directory_key,
+         project_id = excluded.project_id`
+    ),
+    insertEvent: db.prepare(
+      `INSERT INTO usage_events
+         (source_id, event_key, session_id, project_id, skill_id, skill_name, source, call_id, directory_key, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, event_key) DO NOTHING`
+    ),
+    updateEvent: db.prepare(
+      `UPDATE usage_events SET
+         project_id = ?,
+         skill_name = COALESCE(?, skill_name),
+         directory_key = COALESCE(?, directory_key),
+         timestamp = ?
+       WHERE source_id = ? AND event_key = ?`
+    ),
+    insertFileTouch: db.prepare(
+      `INSERT INTO usage_file_touches
+         (source_id, event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, event_key) DO NOTHING`
+    ),
+    updateFileTouch: db.prepare(
+      `UPDATE usage_file_touches SET project_id = ?, timestamp = ?
+       WHERE source_id = ? AND event_key = ?`
+    ),
+    upsertPending: db.prepare(
+      `INSERT INTO usage_pending_rows (source_id, table_name, row_id, session_id, call_id, first_seen_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, table_name, row_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`
+    ),
+    deletePending: db.prepare(
+      'DELETE FROM usage_pending_rows WHERE source_id = ? AND table_name = ? AND row_id = ?'
+    ),
+    upsertCursor: db.prepare(
+      `INSERT INTO usage_cursors (source_id, table_name, last_rowid, last_time_updated, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, table_name) DO UPDATE SET
+         last_rowid = excluded.last_rowid,
+         last_time_updated = excluded.last_time_updated,
+         updated_at = excluded.updated_at`
+    )
+  }
 }
 
 function ensureSource(db: DatabaseSync, sourcePath: string, stat: { size: number; mtime: number } | undefined, wal: { size: number; mtime: number } | undefined): SourceRow {
@@ -357,18 +539,31 @@ async function loadSkillRoots(): Promise<SkillRoots> {
       }
     }
     baseDirs.sort((a, b) => b.key.length - a.key.length)
-    return { baseDirs, flatFiles, hasSkills: baseDirs.length > 0 || flatFiles.size > 0 }
+    return {
+      baseDirs,
+      flatFiles,
+      directoryCache: new Map(),
+      hasSkills: baseDirs.length > 0 || flatFiles.size > 0
+    }
   } catch {
-    return { baseDirs: [], flatFiles: new Map(), hasSkills: false }
+    return { baseDirs: [], flatFiles: new Map(), directoryCache: new Map(), hasSkills: false }
   }
 }
 
-function isDirectorySafe(target: string): boolean {
-  try {
-    return fs.statSync(target).isDirectory()
-  } catch {
-    return false
+function isDirectorySafe(target: string, roots?: SkillRoots): boolean {
+  const key = roots ? pathKey(target) : undefined
+  if (roots && key !== undefined) {
+    const cached = roots.directoryCache.get(key)
+    if (cached !== undefined) return cached
   }
+  let value = false
+  try {
+    value = fs.statSync(target).isDirectory()
+  } catch {
+    value = false
+  }
+  if (roots && key !== undefined) roots.directoryCache.set(key, value)
+  return value
 }
 
 function mapPathToSkill(
@@ -384,7 +579,7 @@ function mapPathToSkill(
   for (const base of roots.baseDirs) {
     if (key !== base.key && !key.startsWith(`${base.key}/`)) continue
     const relative = displayPath(path.relative(base.dir, target)) || '.'
-    const directory = isDirectorySafe(target)
+    const directory = isDirectorySafe(target, roots)
     return {
       skillId: base.skillId,
       filePath: directory && relative !== '.' ? `${relative}/` : relative,
@@ -435,9 +630,10 @@ function resolveFileTouches(
         continue
       }
       const target = path.isAbsolute(cleaned) ? path.normalize(cleaned) : base ? path.resolve(base, cleaned) : cleaned
-      if (isDirectorySafe(target)) continue
       const mapped = mapPathToSkill(target, roots, true)
       if (!mapped) continue
+      // shell 命令本身是近似引用；目录不算被访问的文件。
+      if (isDirectorySafe(target, roots)) continue
       const key = `${mapped.skillId}:${mapped.filePath}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -473,16 +669,14 @@ function sessionProject(
   return undefined
 }
 
-function upsertSession(db: DatabaseSync, sourceId: number, session: SessionRef, projectId?: string): void {
-  db.prepare(
-    `INSERT INTO usage_sessions (source_id, session_id, parent_id, directory, directory_key, project_id)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(source_id, session_id) DO UPDATE SET
-       parent_id = excluded.parent_id,
-       directory = excluded.directory,
-       directory_key = excluded.directory_key,
-       project_id = excluded.project_id`
-  ).run(
+function upsertSession(
+  db: DatabaseSync,
+  statement: PreparedStatement,
+  sourceId: number,
+  session: SessionRef,
+  projectId?: string
+): void {
+  statement.run(
     sourceId,
     session.id,
     session.parentId ?? null,
@@ -493,8 +687,7 @@ function upsertSession(db: DatabaseSync, sourceId: number, session: SessionRef, 
 }
 
 function upsertEvent(
-  db: DatabaseSync,
-  sourceId: number,
+  ctx: ScanContext,
   item: {
     key: string
     sessionId: string
@@ -507,35 +700,33 @@ function upsertEvent(
     timestamp: number
   }
 ): boolean {
-  const result = db
-    .prepare(
-      `INSERT INTO usage_events
-         (source_id, event_key, session_id, project_id, skill_id, skill_name, source, call_id, directory_key, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(source_id, event_key) DO UPDATE SET
-         project_id = excluded.project_id,
-         skill_name = COALESCE(excluded.skill_name, usage_events.skill_name),
-         directory_key = COALESCE(excluded.directory_key, usage_events.directory_key),
-         timestamp = excluded.timestamp`
-    )
-    .run(
-      sourceId,
-      hashKey(item.key),
-      item.sessionId,
-      item.projectId ?? null,
-      item.skillId,
-      item.skillName ?? null,
-      item.source,
-      item.callId ?? null,
-      item.directory ? pathKey(item.directory) : null,
-      item.timestamp
-    )
-  return Number(result.changes) > 0
+  const eventKey = hashKey(item.key)
+  const inserted = ctx.statements.insertEvent.run(
+    ctx.source.id,
+    eventKey,
+    item.sessionId,
+    item.projectId ?? null,
+    item.skillId,
+    item.skillName ?? null,
+    item.source,
+    item.callId ?? null,
+    item.directory ? pathKey(item.directory) : null,
+    item.timestamp
+  )
+  if (Number(inserted.changes) > 0) return true
+  ctx.statements.updateEvent.run(
+    item.projectId ?? null,
+    item.skillName ?? null,
+    item.directory ? pathKey(item.directory) : null,
+    item.timestamp,
+    ctx.source.id,
+    eventKey
+  )
+  return false
 }
 
 function upsertFileTouch(
-  db: DatabaseSync,
-  sourceId: number,
+  ctx: ScanContext,
   item: {
     key: string
     sessionId: string
@@ -548,45 +739,42 @@ function upsertFileTouch(
     timestamp: number
   }
 ): boolean {
-  const result = db
-    .prepare(
-      `INSERT INTO usage_file_touches
-         (source_id, event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(source_id, event_key) DO UPDATE SET
-         project_id = excluded.project_id,
-         timestamp = excluded.timestamp`
-    )
-    .run(
-      sourceId,
-      hashKey(item.key),
-      item.sessionId,
-      item.projectId ?? null,
-      item.tool,
-      item.skillId,
-      item.filePath,
-      item.kind,
-      item.approximate ? 1 : 0,
-      item.timestamp
-    )
-  return Number(result.changes) > 0
-}
-
-function addPending(db: DatabaseSync, sourceId: number, table: string, rowid: number, sessionId?: string, callId?: string): void {
-  const now = Date.now()
-  db.prepare(
-    `INSERT INTO usage_pending_rows (source_id, table_name, row_id, session_id, call_id, first_seen_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(source_id, table_name, row_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`
-  ).run(sourceId, table, rowid, sessionId ?? null, callId ?? null, now, now)
-}
-
-function removePending(db: DatabaseSync, sourceId: number, table: string, rowid: number): void {
-  db.prepare('DELETE FROM usage_pending_rows WHERE source_id = ? AND table_name = ? AND row_id = ?').run(
-    sourceId,
-    table,
-    rowid
+  const eventKey = hashKey(item.key)
+  const inserted = ctx.statements.insertFileTouch.run(
+    ctx.source.id,
+    eventKey,
+    item.sessionId,
+    item.projectId ?? null,
+    item.tool,
+    item.skillId,
+    item.filePath,
+    item.kind,
+    item.approximate ? 1 : 0,
+    item.timestamp
   )
+  if (Number(inserted.changes) > 0) return true
+  ctx.statements.updateFileTouch.run(item.projectId ?? null, item.timestamp, ctx.source.id, eventKey)
+  return false
+}
+
+function addPending(
+  ctx: ScanContext,
+  pendingSet: Set<number>,
+  table: string,
+  rowid: number,
+  sessionId?: string,
+  callId?: string
+): void {
+  const now = Date.now()
+  ctx.statements.upsertPending.run(ctx.source.id, table, rowid, sessionId ?? null, callId ?? null, now, now)
+  pendingSet.add(rowid)
+}
+
+function removePending(ctx: ScanContext, pendingSet: Set<number>, table: string, rowid: number): void {
+  // 绝大多数新行从未进入 pending，避免为每条完成记录都准备并执行 DELETE。
+  if (!pendingSet.has(rowid)) return
+  ctx.statements.deletePending.run(ctx.source.id, table, rowid)
+  pendingSet.delete(rowid)
 }
 
 function report(ctx: ScanContext, phase: UsageScanPhase, message?: string): void {
@@ -623,43 +811,75 @@ async function yieldToEventLoop(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
+function parsePayload(raw: unknown): unknown[] | undefined {
+  if (typeof raw !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function normalizeToolRow(row: Row, table: 'session_part' | 'part'): ParsedToolRow | null {
+  const rowId = num(row.row_id)
+  if (!rowId) return null
+  const values = parsePayload(row.payload)
+  if (!values) return null
+  const base = table === 'part' ? 1 : 0
+  return {
+    rowId,
+    sessionId: str(row.session_id),
+    callId: table === 'part' ? str(values[0]) : str(row.call_id),
+    timestamp: num(row.time_created) ?? Date.now(),
+    tool: str(values[base]),
+    status: str(values[base + 1]),
+    inputId: str(values[base + 2]),
+    inputName: str(values[base + 3]),
+    metadataName: str(values[base + 4]),
+    directory: str(values[base + 5]),
+    inputPath: str(values[base + 6]),
+    inputFilePath: str(values[base + 7]),
+    workdir: str(values[base + 8]),
+    command: str(values[base + 9])
+  }
+}
+
 function processToolRow(
   ctx: ScanContext,
   table: string,
-  row: Row
+  row: ParsedToolRow,
+  pendingSet: Set<number>
 ): void {
-  const rowid = num(row.row_id)
-  if (!rowid) return
   ctx.processedRows += 1
-  const sessionId = str(row.session_id)
+  const sessionId = row.sessionId
   if (!sessionId) return
-  const tool = str(row.tool)
+  const tool = row.tool
   if (!tool) return
-  const callId = str(row.call_id) ?? `row:${rowid}`
-  const status = str(row.status)
-  const timestamp = num(row.time_created) ?? Date.now()
+  const callId = row.callId ?? `row:${row.rowId}`
+  const timestamp = row.timestamp
   const session = ctx.sessions.get(sessionId)
-  const directory = str(row.directory) ?? session?.directory
+  const directory = row.directory ?? session?.directory
   const projectId = sessionProject(session, ctx, timestamp)
 
   if (tool === 'skill') {
-    if (isFailed(status)) {
-      removePending(ctx.appDb, ctx.source.id, table, rowid)
+    if (isFailed(row.status)) {
+      removePending(ctx, pendingSet, table, row.rowId)
       return
     }
-    if (!isCompletedStatus(status)) {
-      addPending(ctx.appDb, ctx.source.id, table, rowid, sessionId, callId)
+    if (!isCompletedStatus(row.status)) {
+      addPending(ctx, pendingSet, table, row.rowId, sessionId, callId)
       return
     }
-    removePending(ctx.appDb, ctx.source.id, table, rowid)
-    const skillId = str(row.input_id) ?? str(row.input_name)
+    removePending(ctx, pendingSet, table, row.rowId)
+    const skillId = row.inputId ?? row.inputName
     if (!skillId) return
-    const inserted = upsertEvent(ctx.appDb, ctx.source.id, {
+    const inserted = upsertEvent(ctx, {
       key: `model:${callId}`,
       sessionId,
       projectId,
       skillId,
-      skillName: str(row.metadata_name) ?? str(row.input_name),
+      skillName: row.metadataName ?? row.inputName,
       source: 'model',
       callId,
       directory,
@@ -671,28 +891,26 @@ function processToolRow(
 
   const fileTool = normalizeTool(tool)
   if (!fileTool) return
-  if (isFailed(status)) {
-    removePending(ctx.appDb, ctx.source.id, table, rowid)
+  if (isFailed(row.status)) {
+    removePending(ctx, pendingSet, table, row.rowId)
     return
   }
-  if (!isCompletedStatus(status)) {
-    addPending(ctx.appDb, ctx.source.id, table, rowid, sessionId, callId)
+  if (!isCompletedStatus(row.status)) {
+    addPending(ctx, pendingSet, table, row.rowId, sessionId, callId)
     return
   }
-  removePending(ctx.appDb, ctx.source.id, table, rowid)
-  const filePath = str(row.input_path) ?? str(row.input_file_path)
-  const workdir = str(row.workdir)
-  const command = str(row.command)
+  removePending(ctx, pendingSet, table, row.rowId)
+  const filePath = row.inputPath ?? row.inputFilePath
   const resolvedTouches = resolveFileTouches(
     fileTool,
     filePath,
-    workdir,
-    command,
+    row.workdir,
+    row.command,
     session?.directory,
     ctx.skillRoots
   )
   for (const resolved of resolvedTouches) {
-    const inserted = upsertFileTouch(ctx.appDb, ctx.source.id, {
+    const inserted = upsertFileTouch(ctx, {
       key: `file:${callId}:${fileTool}:${resolved.skillId}:${resolved.filePath}:${resolved.kind}`,
       sessionId,
       projectId,
@@ -714,35 +932,41 @@ SELECT
   call_id AS call_id,
   time_created AS time_created,
   time_updated AS time_updated,
-  json_extract(data, '$.name') AS tool,
-  json_extract(data, '$.state.status') AS status,
-  json_extract(data, '$.state.input.id') AS input_id,
-  json_extract(data, '$.state.input.name') AS input_name,
-  json_extract(data, '$.state.metadata.name') AS metadata_name,
-  json_extract(data, '$.state.metadata.directory') AS directory,
-  json_extract(data, '$.state.input.path') AS input_path,
-  json_extract(data, '$.state.input.filePath') AS input_file_path,
-  json_extract(data, '$.state.input.workdir') AS workdir,
-  json_extract(data, '$.state.input.command') AS command
+  json_extract(
+    data,
+    '$.name',
+    '$.state.status',
+    '$.state.input.id',
+    '$.state.input.name',
+    '$.state.metadata.name',
+    '$.state.metadata.directory',
+    '$.state.input.path',
+    '$.state.input.filePath',
+    '$.state.input.workdir',
+    '$.state.input.command'
+  ) AS payload
 FROM session_part`
 
 const V1_TOOL_SELECT = `
 SELECT
   rowid AS row_id,
   session_id AS session_id,
-  json_extract(data, '$.callID') AS call_id,
   time_created AS time_created,
   time_updated AS time_updated,
-  json_extract(data, '$.tool') AS tool,
-  json_extract(data, '$.state.status') AS status,
-  json_extract(data, '$.state.input.id') AS input_id,
-  json_extract(data, '$.state.input.name') AS input_name,
-  json_extract(data, '$.state.metadata.name') AS metadata_name,
-  json_extract(data, '$.state.metadata.directory') AS directory,
-  json_extract(data, '$.state.input.path') AS input_path,
-  json_extract(data, '$.state.input.filePath') AS input_file_path,
-  json_extract(data, '$.state.input.workdir') AS workdir,
-  json_extract(data, '$.state.input.command') AS command
+  json_extract(
+    data,
+    '$.callID',
+    '$.tool',
+    '$.state.status',
+    '$.state.input.id',
+    '$.state.input.name',
+    '$.state.metadata.name',
+    '$.state.metadata.directory',
+    '$.state.input.path',
+    '$.state.input.filePath',
+    '$.state.input.workdir',
+    '$.state.input.command'
+  ) AS payload
 FROM part`
 
 const V2_TOOL_SQL = `${V2_TOOL_SELECT}
@@ -779,40 +1003,71 @@ async function scanToolTable(
     cursor = 0
   }
 
+  const pageStmt = openDb.prepare(pageSql)
+  const rowStmt = openDb.prepare(rowSql)
   const pending = ctx.appDb
     .prepare('SELECT row_id FROM usage_pending_rows WHERE source_id = ? AND table_name = ? ORDER BY row_id')
     .all(ctx.source.id, table) as Row[]
+  const pendingSet = new Set<number>()
+  for (const item of pending) {
+    const rowid = num(item.row_id)
+    if (rowid) pendingSet.add(rowid)
+  }
+
+  let pendingChunk: Array<{ rowid: number; row: Row | undefined }> = []
+  const flushPending = (): void => {
+    if (!pendingChunk.length) return
+    const chunk = pendingChunk
+    pendingChunk = []
+    transaction(ctx.appDb, () => {
+      for (const item of chunk) {
+        if (!item.row) {
+          ctx.statements.deletePending.run(ctx.source.id, table, item.rowid)
+          pendingSet.delete(item.rowid)
+          continue
+        }
+        const parsed = normalizeToolRow(item.row, table)
+        if (!parsed) {
+          ctx.statements.deletePending.run(ctx.source.id, table, item.rowid)
+          pendingSet.delete(item.rowid)
+          continue
+        }
+        processToolRow(ctx, table, parsed, pendingSet)
+      }
+    })
+  }
   for (const item of pending) {
     checkCancelled(ctx)
     const rowid = num(item.row_id)
     if (!rowid) continue
-    const row = openDb.prepare(rowSql).get(rowid) as Row | undefined
-    if (!row) {
-      removePending(ctx.appDb, ctx.source.id, table, rowid)
-      continue
-    }
-    transaction(ctx.appDb, () => processToolRow(ctx, table, row))
+    pendingChunk.push({ rowid, row: rowStmt.get(rowid) as Row | undefined })
+    if (pendingChunk.length >= PENDING_PAGE_SIZE) flushPending()
   }
+  flushPending()
 
   while (cursor < upper) {
     checkCancelled(ctx)
-    const rows = openDb.prepare(pageSql).all(cursor, upper, SCAN_PAGE_SIZE) as Row[]
+    const rows = pageStmt.all(cursor, upper, SCAN_PAGE_SIZE) as Row[]
     if (!rows.length) {
-      transaction(ctx.appDb, () => writeCursor(ctx.appDb, ctx.source.id, table, upper))
+      transaction(ctx.appDb, () => writeCursor(ctx.appDb, ctx.source.id, table, upper, 0, ctx.statements.upsertCursor))
       cursor = upper
       break
     }
     const next = num(rows[rows.length - 1]?.row_id) ?? upper
+    const parsedRows: ParsedToolRow[] = []
+    for (const row of rows) {
+      const parsed = normalizeToolRow(row, table)
+      if (parsed) parsedRows.push(parsed)
+    }
     transaction(ctx.appDb, () => {
-      for (const row of rows) processToolRow(ctx, table, row)
-      writeCursor(ctx.appDb, ctx.source.id, table, next)
+      for (const row of parsedRows) processToolRow(ctx, table, row, pendingSet)
+      writeCursor(ctx.appDb, ctx.source.id, table, next, 0, ctx.statements.upsertCursor)
     })
     cursor = next
     report(ctx, 'parts', table === 'part' ? '读取旧版会话记录' : '读取 V2 工具调用')
     await yieldToEventLoop()
   }
 }
-
 async function scanMessages(ctx: ScanContext, openDb: DatabaseSync, upper: number): Promise<void> {
   const table = 'session_message'
   let cursor = readCursor(ctx.appDb, ctx.source.id, table)
@@ -842,11 +1097,12 @@ async function scanMessages(ctx: ScanContext, openDb: DatabaseSync, upper: numbe
     ORDER BY rowid
     LIMIT ?`
 
+  const pageStmt = openDb.prepare(sql)
   while (cursor < upper) {
     checkCancelled(ctx)
-    const rows = openDb.prepare(sql).all(cursor, upper, SCAN_PAGE_SIZE) as Row[]
+    const rows = pageStmt.all(cursor, upper, SCAN_PAGE_SIZE) as Row[]
     if (!rows.length) {
-      transaction(ctx.appDb, () => writeCursor(ctx.appDb, ctx.source.id, table, upper))
+      transaction(ctx.appDb, () => writeCursor(ctx.appDb, ctx.source.id, table, upper, 0, ctx.statements.upsertCursor))
       cursor = upper
       break
     }
@@ -866,7 +1122,7 @@ async function scanMessages(ctx: ScanContext, openDb: DatabaseSync, upper: numbe
         if (!payload) continue
         if (messageType === 'skill') {
           const skillId = payload
-          const inserted = upsertEvent(ctx.appDb, ctx.source.id, {
+          const inserted = upsertEvent(ctx, {
             key: `message:${skillId}:${timestamp}`,
             sessionId,
             projectId,
@@ -891,7 +1147,7 @@ async function scanMessages(ctx: ScanContext, openDb: DatabaseSync, upper: numbe
           const record = item as Record<string, unknown>
           const skillId = str(record.id) ?? str(record.name)
           if (!skillId) continue
-          const inserted = upsertEvent(ctx.appDb, ctx.source.id, {
+          const inserted = upsertEvent(ctx, {
             key: `user:${skillId}:${timestamp}`,
             sessionId,
             projectId,
@@ -904,7 +1160,7 @@ async function scanMessages(ctx: ScanContext, openDb: DatabaseSync, upper: numbe
           if (inserted) ctx.eventsFound += 1
         }
       }
-      writeCursor(ctx.appDb, ctx.source.id, table, next)
+      writeCursor(ctx.appDb, ctx.source.id, table, next, 0, ctx.statements.upsertCursor)
     })
     cursor = next
     report(ctx, 'messages', '读取用户 @ 技能记录')
@@ -918,9 +1174,12 @@ function refreshSessions(ctx: ScanContext, openDb: DatabaseSync): void {
     ctx.appDb.prepare('DELETE FROM usage_sessions WHERE source_id = ?').run(ctx.source.id)
     ctx.sessions.clear()
     for (const session of sessions.values()) {
-      const projectId = sessionProject(session, { ...ctx, sessions }, Date.now())
+      ctx.sessions.set(session.id, { ...session })
+    }
+    for (const session of sessions.values()) {
+      const projectId = sessionProject(session, ctx, Date.now())
       ctx.sessions.set(session.id, { ...session, projectId })
-      upsertSession(ctx.appDb, ctx.source.id, { ...session, projectId }, projectId)
+      upsertSession(ctx.appDb, ctx.statements.upsertSession, ctx.source.id, { ...session, projectId }, projectId)
     }
   })
 }
@@ -940,7 +1199,7 @@ function countRows(db: DatabaseSync, sourceId: number): { events: number; fileTo
   return { events: num(events.count) ?? 0, fileTouches: num(touches.count) ?? 0 }
 }
 
-export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<UsageSyncResult> {
+async function syncUsageDbUnlocked(options: UsageSyncOptions = {}): Promise<UsageSyncResult> {
   const startedAt = Date.now()
   const dbInfo = await findOpencodeDb(options.dbPath)
   if (!dbInfo.path) {
@@ -977,6 +1236,14 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
   if (options.rebuild) clearSourceData(appDb, source.id)
 
   const openDb = await openOpencodeDb(dbInfo.path)
+  // 使用锁后仍可能看到上次进程被强杀留下的 running 记录；启动新扫描前标记为中断。
+  appDb
+    .prepare(
+      `UPDATE usage_scan_runs
+       SET status = 'interrupted', finished_at = ?, error = COALESCE(error, '上次扫描未完成')
+       WHERE source_id = ? AND status = 'running'`
+    )
+    .run(startedAt, source.id)
   const runRow = appDb
     .prepare(
       `INSERT INTO usage_scan_runs (source_id, mode, status, started_at)
@@ -1012,6 +1279,7 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
       processedRows: 0,
       totalRows: 0,
       eventsFound: 0,
+      statements: createScanStatements(appDb),
       onProgress: options.onProgress,
       shouldCancel: options.shouldCancel
     }
@@ -1026,14 +1294,42 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
     const cursorV2 = readCursor(appDb, source.id, 'session_part')
     const cursorV1 = readCursor(appDb, source.id, 'part')
     const cursorMessages = readCursor(appDb, source.id, 'session_message')
-    const pageSignature = sourcePageSignature(openDb)
-    const previousPageSignature = source.fingerprint?.split('|')[0]
-    const pageChanged = Boolean(previousPageSignature && previousPageSignature !== pageSignature)
+    const sourceSchema = sourceSchemaVersion(openDb)
+    const sourcePages = sourcePageInfo(openDb)
+    const fileIdentity = sourceFileIdentity(dbInfo.path)
+    const previousFingerprint = parseSourceFingerprint(source.fingerprint)
+    const fingerprintChanged = sourceFingerprintChanged(
+      previousFingerprint,
+      { schemaVersion: sourceSchema, fileIdentity, pageCount: sourcePages.pageCount },
+      Boolean(source.last_scan_finished_at)
+    )
+    const cursorTableChecks: Array<[string, number]> = [
+      ['session_part', cursorV2],
+      ['part', cursorV1],
+      ['session_message', cursorMessages]
+    ]
+    let anchorChanged = false
+    if (!fingerprintChanged && previousFingerprint) {
+      for (const [table, cursor] of cursorTableChecks) {
+        if (cursor <= 0) continue
+        const previousTable = previousFingerprint.tables?.[table]
+        if (!previousTable || !Object.prototype.hasOwnProperty.call(previousTable, 'anchor')) {
+          anchorChanged = true
+          break
+        }
+        const currentAnchor = tableAnchor(openDb, table, cursor, tables)
+        if ((previousTable.anchor ?? null) !== currentAnchor) {
+          anchorChanged = true
+          break
+        }
+      }
+    }
     const cursorInvalid =
+      fingerprintChanged ||
+      anchorChanged ||
       upperV2 < cursorV2 ||
       upperV1 < cursorV1 ||
-      upperMessages < cursorMessages ||
-      pageChanged
+      upperMessages < cursorMessages
 
     if (cursorInvalid) {
       // 不删除已索引历史：只重置游标并安全重扫，依靠 event_key 去重保持幂等。
@@ -1061,14 +1357,39 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
       await scanMessages(ctx, openDb, upperMessages)
     }
 
-    // 路径区间可能在扫描期间被迁移/重定位更新，扫描末尾做一次幂等归属校正。
+    // 路径区间可能在扫描期间被迁移/重定位更新；区间未变时跳过全量归属校正。
     try {
-      reconcileUsageAttribution(appDb)
+      const currentRanges = projectPathRangesSignature(appDb)
+      if (readUsagePathRangesReconcileSignature(appDb) !== currentRanges) {
+        reconcileUsageAttribution(appDb)
+      }
     } catch {
       // 归属校正失败不应破坏已建立的索引；下次迁移或扫描会重试。
     }
 
     const counts = countRows(appDb, source.id)
+    const tablesFingerprint: Record<string, { upper: number; anchor: string | null }> = {}
+    if (tables.has('session_part')) {
+      tablesFingerprint.session_part = { upper: upperV2, anchor: tableAnchor(openDb, 'session_part', upperV2, tables) }
+    }
+    if (tables.has('part')) {
+      tablesFingerprint.part = { upper: upperV1, anchor: tableAnchor(openDb, 'part', upperV1, tables) }
+    }
+    if (tables.has('session_message')) {
+      tablesFingerprint.session_message = {
+        upper: upperMessages,
+        anchor: tableAnchor(openDb, 'session_message', upperMessages, tables)
+      }
+    }
+    const fingerprint: SourceFingerprintV2 = {
+      version: 2,
+      schemaVersion: sourceSchema,
+      fileIdentity,
+      pageCount: sourcePages.pageCount,
+      pageSize: sourcePages.pageSize,
+      tables: tablesFingerprint,
+      counts
+    }
     const finishedAt = Date.now()
     appDb
       .prepare(
@@ -1084,7 +1405,7 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
         stat?.mtime ?? null,
         wal?.size ?? null,
         wal?.mtime ?? null,
-        `${pageSignature}|${upperV2}:${upperV1}:${upperMessages}:${counts.events}:${counts.fileTouches}`,
+        JSON.stringify(fingerprint),
         source.id
       )
     appDb
@@ -1130,6 +1451,26 @@ export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<Usage
   }
 }
 
+export async function syncUsageDb(options: UsageSyncOptions = {}): Promise<UsageSyncResult> {
+  return withUsageLock(() => syncUsageDbUnlocked(options))
+}
+
+function emptyRange(days: number): UsageOverview['range'] {
+  const to = Date.now()
+  return { days, to, ...(days > 0 ? { from: to - days * 86_400_000 } : {}) }
+}
+
+function emptyTotals(): UsageOverview['totals'] {
+  return {
+    calls: 0,
+    modelCalls: 0,
+    userMentions: 0,
+    otherCalls: 0,
+    fileTouches: 0,
+    skillsUsed: 0
+  }
+}
+
 function emptyOverview(days: number, dbPath?: string, scannedAt = 0): UsageOverview {
   const to = Date.now()
   return {
@@ -1171,9 +1512,376 @@ function primarySource(db: DatabaseSync): SourceSummary | undefined {
     .get() as SourceSummary | undefined
 }
 
+interface UsageProjectRef {
+  id: string
+  name: string
+  path: string
+}
+
+interface UsageSkillMeta {
+  name: string
+  key?: string
+  scope?: SkillSummary['scope']
+  matched: boolean
+}
+
+export interface UsageOverviewContext {
+  enabled?: boolean
+  skills?: SkillSummary[]
+  projects?: UsageProjectRef[]
+}
+
+async function loadUsageSkillMetadata(context: UsageOverviewContext): Promise<Map<string, UsageSkillMeta>> {
+  const map = new Map<string, UsageSkillMeta>()
+  let skills = context.skills
+  if (!skills) {
+    try {
+      skills = (await scanSkills({ includeBuiltins: true, queryOpencode: false })).skills
+    } catch {
+      skills = []
+    }
+  }
+  const ordered = [...skills].sort((a, b) => Number(a.shadowed) - Number(b.shadowed))
+  for (const skill of ordered) {
+    if (map.get(skill.id)?.matched) continue
+    map.set(skill.id, {
+      name: skill.name || skill.id,
+      key: skill.key,
+      scope: skill.scope,
+      matched: true
+    })
+  }
+  return map
+}
+
+async function loadUsageProjects(context: UsageOverviewContext): Promise<UsageProjectRef[]> {
+  if (context.projects) return context.projects
+  try {
+    return (await listProjects()).map((project) => ({ id: project.id, name: project.name, path: project.path }))
+  } catch {
+    return []
+  }
+}
+
+interface DbSessionRef {
+  sourceId: number
+  sessionId: string
+  parentId?: string
+  directory?: string
+  storedProjectId?: string
+}
+
+function loadDbSessions(db: DatabaseSync): Map<string, DbSessionRef> {
+  const rows = db
+    .prepare('SELECT source_id, session_id, parent_id, directory, project_id FROM usage_sessions')
+    .all() as Row[]
+  const sessions = new Map<string, DbSessionRef>()
+  for (const row of rows) {
+    const sourceId = num(row.source_id)
+    const sessionId = str(row.session_id)
+    if (sourceId === undefined || !sessionId) continue
+    sessions.set(`${sourceId}\u0000${sessionId}`, {
+      sourceId,
+      sessionId,
+      parentId: str(row.parent_id),
+      directory: str(row.directory),
+      storedProjectId: str(row.project_id)
+    })
+  }
+  return sessions
+}
+
+function resolveDbSessionProject(
+  sourceId: number | undefined,
+  sessionId: string | undefined,
+  sessions: Map<string, DbSessionRef>,
+  projectPrefixes: Array<{ id: string; key: string }>,
+  seen = new Set<string>()
+): string | undefined {
+  if (sourceId === undefined || !sessionId) return undefined
+  const key = `${sourceId}\u0000${sessionId}`
+  if (seen.has(key)) return undefined
+  seen.add(key)
+  const session = sessions.get(key)
+  if (!session) return undefined
+  if (session.storedProjectId) return session.storedProjectId
+  if (session.directory) {
+    const directoryKey = pathKey(session.directory)
+    for (const project of projectPrefixes) {
+      if (directoryKey === project.key || directoryKey.startsWith(`${project.key}/`)) return project.id
+    }
+  }
+  if (session.parentId) {
+    return resolveDbSessionProject(sourceId, session.parentId, sessions, projectPrefixes, seen)
+  }
+  return undefined
+}
+
+interface EventGroupRecord {
+  skillId: string
+  skillName?: string
+  source: string
+  projectKey?: string
+  calls: number
+  lastTs: number
+  firstTs: number
+}
+
+async function queryUsageFromDb(
+  db: DatabaseSync,
+  source: SourceSummary,
+  query: UsageQuery,
+  context: UsageOverviewContext
+): Promise<UsageOverview> {
+  const days = Math.max(0, Math.floor(query.days ?? 0))
+  const range = emptyRange(days)
+  const from = range.from ?? 0
+  const [skillMeta, projects] = await Promise.all([
+    loadUsageSkillMetadata(context),
+    loadUsageProjects(context)
+  ])
+  const projectNames = new Map(projects.map((project) => [project.id, project.name]))
+  const projectPrefixes = projects
+    .map((project) => ({ id: project.id, key: pathKey(project.path) }))
+    .filter((project) => Boolean(project.id && project.key))
+    .sort((a, b) => b.key.length - a.key.length)
+
+  const records: EventGroupRecord[] = []
+  const eventWhere = ['timestamp >= ?', 'project_id IS NOT NULL', "project_id <> ''"]
+  const eventParams: Array<string | number> = [from]
+  if (query.projectId) {
+    eventWhere.push('project_id = ?')
+    eventParams.push(query.projectId)
+  }
+  if (query.skillId) {
+    eventWhere.push('skill_id = ?')
+    eventParams.push(query.skillId)
+  }
+  const eventRows = db
+    .prepare(
+      `SELECT skill_id, source, project_id, skill_name, COUNT(*) AS calls,
+              MAX(timestamp) AS last_ts, MIN(timestamp) AS first_ts
+       FROM usage_events INDEXED BY ${query.projectId ? 'usage_event_project_group_idx' : 'usage_event_group_idx'}
+       WHERE ${eventWhere.join(' AND ')}
+       GROUP BY skill_id, source, project_id, skill_name`
+    )
+    .all(...eventParams) as Row[]
+  for (const row of eventRows) {
+    const skillId = str(row.skill_id) ?? ''
+    const calls = num(row.calls) ?? 0
+    if (!calls) continue
+    records.push({
+      skillId,
+      skillName: str(row.skill_name),
+      source: str(row.source) ?? 'model',
+      projectKey: str(row.project_id),
+      calls,
+      lastTs: num(row.last_ts) ?? 0,
+      firstTs: num(row.first_ts) ?? 0
+    })
+  }
+
+  if (!query.projectId) {
+    const nullWhere = ['timestamp >= ?', "(project_id IS NULL OR project_id = '')"]
+    const nullParams: Array<string | number> = [from]
+    if (query.skillId) {
+      nullWhere.push('skill_id = ?')
+      nullParams.push(query.skillId)
+    }
+    const nullRows = db
+      .prepare(
+        `SELECT source_id, session_id, skill_id, source, skill_name, COUNT(*) AS calls,
+                MAX(timestamp) AS last_ts, MIN(timestamp) AS first_ts
+         FROM usage_events
+         WHERE ${nullWhere.join(' AND ')}
+         GROUP BY source_id, session_id, skill_id, source, skill_name`
+      )
+      .all(...nullParams) as Row[]
+    if (nullRows.length) {
+      const sessions = loadDbSessions(db)
+      for (const row of nullRows) {
+        const skillId = str(row.skill_id) ?? ''
+        const calls = num(row.calls) ?? 0
+        if (!calls) continue
+        const sourceId = num(row.source_id)
+        const sessionId = str(row.session_id)
+        const projectKey = resolveDbSessionProject(sourceId, sessionId, sessions, projectPrefixes)
+        records.push({
+          skillId,
+          skillName: str(row.skill_name),
+          source: str(row.source) ?? 'model',
+          projectKey,
+          calls,
+          lastTs: num(row.last_ts) ?? 0,
+          firstTs: num(row.first_ts) ?? 0
+        })
+      }
+    }
+  }
+
+  const touchWhere = [
+    'timestamp >= ?',
+    "skill_id <> ''",
+    "file_path <> ''",
+    "tool IN ('read', 'edit', 'write', 'grep', 'glob', 'shell')"
+  ]
+  const touchParams: Array<string | number> = [from]
+  if (query.projectId) {
+    touchWhere.push('project_id = ?')
+    touchParams.push(query.projectId)
+  }
+  if (query.skillId) {
+    touchWhere.push('skill_id = ?')
+    touchParams.push(query.skillId)
+  }
+  const touchRows = db
+    .prepare(
+      `SELECT skill_id, file_path, kind, tool, COUNT(*) AS count,
+              MAX(timestamp) AS last_ts, MAX(approximate) AS approximate
+       FROM usage_file_touches INDEXED BY ${query.projectId ? 'usage_file_project_group_idx' : 'usage_file_group_idx'}
+       WHERE ${touchWhere.join(' AND ')}
+       GROUP BY skill_id, file_path, kind, tool`
+    )
+    .all(...touchParams) as Row[]
+
+  const nameCandidates = new Map<string, { firstTs: number; skillName?: string }>()
+  for (const record of records) {
+    const existing = nameCandidates.get(record.skillId)
+    if (!existing || record.firstTs < existing.firstTs) {
+      nameCandidates.set(record.skillId, { firstTs: record.firstTs, skillName: record.skillName })
+    }
+  }
+
+  const stats = new Map<string, SkillUsageStats>()
+  const fileStats = new Map<string, Map<string, UsageFileStats>>()
+  const projectCounts = new Map<string, Map<string, number>>()
+  const ensure = (skillId: string): SkillUsageStats => {
+    const existing = stats.get(skillId)
+    if (existing) return existing
+    const meta = skillMeta.get(skillId)
+    const candidate = nameCandidates.get(skillId)
+    const next: SkillUsageStats = {
+      skillId,
+      skillKey: meta?.key,
+      name: meta?.name ?? (candidate?.skillName || skillId),
+      scope: meta?.scope,
+      matched: Boolean(meta?.matched),
+      calls: 0,
+      modelCalls: 0,
+      userMentions: 0,
+      otherCalls: 0,
+      fileTouches: 0,
+      files: [],
+      projects: []
+    }
+    stats.set(skillId, next)
+    fileStats.set(skillId, new Map())
+    return next
+  }
+
+  for (const record of records) {
+    const item = ensure(record.skillId)
+    item.calls += record.calls
+    if (record.source === 'model') item.modelCalls += record.calls
+    else if (record.source === 'user') item.userMentions += record.calls
+    else item.otherCalls += record.calls
+    if (!item.lastUsedAt || record.lastTs > item.lastUsedAt) item.lastUsedAt = record.lastTs
+    const key = record.projectKey ?? '__none__'
+    const counts = projectCounts.get(record.skillId) ?? new Map<string, number>()
+    counts.set(key, (counts.get(key) ?? 0) + record.calls)
+    projectCounts.set(record.skillId, counts)
+  }
+
+  for (const row of touchRows) {
+    const skillId = str(row.skill_id)
+    const filePath = str(row.file_path)
+    const tool = str(row.tool) as UsageFileTool | undefined
+    const count = num(row.count) ?? 0
+    if (!skillId || !filePath || !tool || !FILE_TOOLS.has(tool) || !count) continue
+    const kind = str(row.kind) === 'directory' ? 'directory' : 'file'
+    const lastUsedAt = num(row.last_ts) ?? 0
+    const approximate = (num(row.approximate) ?? 0) > 0
+    const item = ensure(skillId)
+    item.fileTouches += count
+    const byPath = fileStats.get(skillId) ?? new Map<string, UsageFileStats>()
+    const key = `${kind}:${filePath}`
+    const existing = byPath.get(key)
+    if (existing) {
+      existing.count += count
+      existing.tools[tool] = (existing.tools[tool] ?? 0) + count
+      if (!existing.lastUsedAt || lastUsedAt > existing.lastUsedAt) existing.lastUsedAt = lastUsedAt
+      existing.approximate = Boolean(existing.approximate || approximate)
+    } else {
+      byPath.set(key, {
+        path: filePath,
+        kind,
+        count,
+        tools: { [tool]: count },
+        lastUsedAt,
+        ...(approximate ? { approximate: true } : {})
+      })
+    }
+    fileStats.set(skillId, byPath)
+  }
+
+  for (const item of stats.values()) {
+    item.files = [...(fileStats.get(item.skillId)?.values() ?? [])].sort(
+      (a, b) => b.count - a.count || a.path.localeCompare(b.path)
+    )
+    if (!item.lastUsedAt) {
+      let latest = 0
+      for (const file of item.files) {
+        if ((file.lastUsedAt ?? 0) > latest) latest = file.lastUsedAt ?? 0
+      }
+      if (latest) item.lastUsedAt = latest
+    }
+    const counts = projectCounts.get(item.skillId)
+    item.projects = counts
+      ? [...counts.entries()]
+          .map(([id, count]) => ({
+            projectId: id === '__none__' ? undefined : id,
+            name: id === '__none__' ? '未匹配项目' : (projectNames.get(id) ?? id),
+            calls: count
+          }))
+          .sort((a, b) => b.calls - a.calls)
+      : []
+  }
+
+  const skills = [...stats.values()].sort(
+    (a, b) =>
+      Number(b.matched) - Number(a.matched) ||
+      b.calls - a.calls ||
+      b.fileTouches - a.fileTouches ||
+      a.name.localeCompare(b.name, 'zh-CN')
+  )
+
+  const totals = emptyTotals()
+  for (const item of skills) {
+    totals.calls += item.calls
+    totals.modelCalls += item.modelCalls
+    totals.userMentions += item.userMentions
+    totals.otherCalls += item.otherCalls
+    totals.fileTouches += item.fileTouches
+    if (item.calls > 0) totals.skillsUsed += 1
+    if (item.lastUsedAt && (!totals.lastUsedAt || item.lastUsedAt > totals.lastUsedAt)) {
+      totals.lastUsedAt = item.lastUsedAt
+    }
+  }
+
+  return {
+    available: true,
+    dbPath: source.path,
+    scannedAt: source.last_scan_finished_at ?? 0,
+    range,
+    totals,
+    skills,
+    warnings: source.last_error ? [source.last_error] : []
+  }
+}
+
 export async function getUsageOverviewFromDb(
   query: UsageQuery = {},
-  context: { enabled?: boolean; skills?: unknown[]; projects?: unknown[] } = {}
+  context: UsageOverviewContext = {}
 ): Promise<UsageOverview> {
   const days = Math.max(0, Math.floor(query.days ?? 0))
   if (context.enabled === false) {
@@ -1195,103 +1903,7 @@ export async function getUsageOverviewFromDb(
     }
   }
 
-  const from = days > 0 ? Date.now() - days * 86_400_000 : 0
-  const where: string[] = ['timestamp >= ?']
-  const params: Array<string | number> = [from]
-  const touchWhere: string[] = ['timestamp >= ?']
-  const touchParams: Array<string | number> = [from]
-  if (query.projectId) {
-    where.push('project_id = ?')
-    params.push(query.projectId)
-    touchWhere.push('project_id = ?')
-    touchParams.push(query.projectId)
-  }
-  if (query.skillId) {
-    where.push('skill_id = ?')
-    params.push(query.skillId)
-  }
-
-  const eventRows = db
-    .prepare(
-      `SELECT source_id, event_key, session_id, project_id, skill_id, skill_name, source, call_id, timestamp
-       FROM usage_events WHERE ${where.join(' AND ')}
-       GROUP BY event_key
-       ORDER BY timestamp ASC`
-    )
-    .all(...params) as Row[]
-  const touchRows = db
-    .prepare(
-      `SELECT source_id, event_key, session_id, project_id, tool, skill_id, file_path, kind, approximate, timestamp
-       FROM usage_file_touches WHERE ${touchWhere.join(' AND ')}
-       GROUP BY event_key
-       ORDER BY timestamp ASC`
-    )
-    .all(...touchParams) as Row[]
-  const sessionRows = db
-    .prepare(
-      'SELECT source_id, session_id, parent_id, directory, project_id FROM usage_sessions ORDER BY source_id ASC'
-    )
-    .all() as Row[]
-
-  const sessions = new Map<string, RawSession>()
-  for (const row of sessionRows) {
-    const id = str(row.session_id)
-    const sourceId = num(row.source_id)
-    if (!id || sourceId === undefined) continue
-    sessions.set(`${sourceId}\u0000${id}`, {
-      id,
-      sourceId,
-      parentId: str(row.parent_id),
-      directory: str(row.directory),
-      storedProjectId: str(row.project_id)
-    })
-  }
-
-  const activations: RawActivation[] = []
-  for (const row of eventRows) {
-    activations.push({
-      key: str(row.event_key) ?? '',
-      skillId: str(row.skill_id) ?? '',
-      skillName: str(row.skill_name),
-      sourceId: num(row.source_id),
-      source: (str(row.source) as UsageSource) ?? 'model',
-      timestamp: num(row.timestamp) ?? 0,
-      sessionId: str(row.session_id) ?? '',
-      projectId: str(row.project_id)
-    })
-  }
-
-  const fileTouches: RawFileTouch[] = []
-  for (const row of touchRows) {
-    const tool = str(row.tool) as UsageFileTool | undefined
-    if (!tool || !FILE_TOOLS.has(tool)) continue
-    const skillId = str(row.skill_id)
-    const filePath = str(row.file_path)
-    if (!skillId || !filePath) continue
-    const kind = str(row.kind) === 'directory' ? 'directory' : 'file'
-    const approximate = num(row.approximate) === 1
-    fileTouches.push({
-      key: str(row.event_key) ?? '',
-      sourceId: num(row.source_id),
-      timestamp: num(row.timestamp) ?? 0,
-      sessionId: str(row.session_id) ?? '',
-      tool,
-      projectId: str(row.project_id),
-      resolved: [{ skillId, filePath, kind, ...(approximate ? { approximate: true } : {}) }]
-    })
-  }
-
-  const raw: RawUsageData = {
-    dbPath: source.path,
-    scannedAt: source.last_scan_finished_at ?? 0,
-    sessions,
-    opencodeProjects: new Map(),
-    activations,
-    fileTouches,
-    warnings: source.last_error ? [source.last_error] : []
-  }
-
-  return getUsageOverviewFromRaw(raw, { ...query, days }, context as never)
+  return queryUsageFromDb(db, source, query, context)
 }
 
 export async function getSkillUsageFromDb(
@@ -1345,15 +1957,31 @@ export async function getUsageDbStatus(): Promise<UsageDbStatus> {
 }
 
 export async function clearUsageDb(): Promise<void> {
-  const db = await getAppDb()
-  transaction(db, () => {
-    db.prepare('DELETE FROM usage_events').run()
-    db.prepare('DELETE FROM usage_file_touches').run()
-    db.prepare('DELETE FROM usage_sessions').run()
-    db.prepare('DELETE FROM usage_cursors').run()
-    db.prepare('DELETE FROM usage_pending_rows').run()
-    db.prepare('DELETE FROM usage_scan_runs').run()
-  })
+  await withUsageLock(async () => {
+    const db = await getAppDb()
+    transaction(db, () => {
+      db.prepare('DELETE FROM usage_events').run()
+      db.prepare('DELETE FROM usage_file_touches').run()
+      db.prepare('DELETE FROM usage_sessions').run()
+      db.prepare('DELETE FROM usage_cursors').run()
+      db.prepare('DELETE FROM usage_pending_rows').run()
+      db.prepare('DELETE FROM usage_scan_runs').run()
+      // 清空后不能继续保持“源库未变化”，否则下一次 refresh 会跳过，历史就一直为空。
+      db.prepare(
+        `UPDATE usage_sources
+         SET last_scan_started_at = NULL,
+             last_scan_finished_at = NULL,
+             last_scan_status = 'idle',
+             last_error = NULL,
+             db_size = NULL,
+             db_mtime = NULL,
+             wal_size = NULL,
+             wal_mtime = NULL,
+             fingerprint = NULL`
+      ).run()
+      db.prepare("DELETE FROM meta WHERE key = 'usage.project_path_ranges_signature'").run()
+    })
+  }, { timeoutMs: 30_000 })
 }
 
 export async function rebuildUsageDb(options: Omit<UsageSyncOptions, 'rebuild'> = {}): Promise<UsageSyncResult> {

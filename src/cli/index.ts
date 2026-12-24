@@ -57,11 +57,12 @@ import type { ActivationStatus, InjectionStatus, Project, ProjectType } from '..
 import { loadAppConfig } from '../core/config.js'
 import {
   getInjectionStatus,
+  addDefaultSkillIds,
+  removeDefaultSkillIds,
   removePluginAndDisable,
   setDefaultSkillIds
 } from '../core/skill-injection.js'
 import {
-  migrateProjectsForInjection,
   repairInjectionSetup,
   restartOpencodeForInjection
 } from '../core/injection-migration.js'
@@ -71,6 +72,7 @@ import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { toApiError } from '../core/errors.js'
 import { getRecentErrors, readRecentErrorsFromLog } from '../main/logger.js'
 import { APP_VERSION } from '../shared/version.js'
+import { DIAGNOSTIC_ERROR_LIMIT } from '../shared/diagnostics.js'
 import { startMcpServer } from './mcp.js'
 
 const VERSION = APP_VERSION
@@ -143,7 +145,7 @@ export function isVerificationPassed(
   return true
 }
 
-export async function readRecentLogErrors(limit = 20): Promise<string[]> {
+export async function readRecentLogErrors(limit = DIAGNOSTIC_ERROR_LIMIT): Promise<string[]> {
   return readRecentErrorsFromLog({ maxLines: limit })
 }
 
@@ -210,6 +212,7 @@ export async function resolveProjectIdForLifecycle(project?: string, cwd = proce
 function printSkillsTable(skills: Awaited<ReturnType<typeof scanSkills>>['skills']): void {
   for (const skill of skills) {
     const badges = [
+      skill.classification?.tier ? `分级:${skill.classification.tier}` : '',
       skill.scope,
       skill.registered ? '已注册' : '未注册',
       skill.shadowed ? '被覆盖' : '',
@@ -312,15 +315,30 @@ function printInjectionStatus(status: InjectionStatus): void {
   if (status.stateUpdatedAt) console.log(`状态更新时间: ${status.stateUpdatedAt}`)
   console.log(`默认技能: ${status.defaultSkillIds.length ? status.defaultSkillIds.join(', ') : '（无）'}`)
   if (status.catalogUpdatedAt) console.log(`技能目录更新时间: ${status.catalogUpdatedAt}`)
+  if (status.loadedPluginVersion) console.log(`已加载插件版本: ${status.loadedPluginVersion}`)
   if (status.runtimePlugin) {
     console.log(
       `运行状态: ${status.runtimePlugin.status}${status.runtimePlugin.error ? `（${status.runtimePlugin.error}）` : ''}`
     )
   }
   if (status.restartRequired) {
-    console.log('重启提示: 注入插件已更新，需要重启 OpenCode 服务后生效（会中断共享会话与运行中任务）')
+    console.log('重启提示: 需要重启 OpenCode 服务加载更新后的注入插件（会中断共享会话与运行中任务）')
+    if (status.restartReason) console.log(`重启原因: ${status.restartReason}`)
   }
   if (status.error) console.log(`问题: ${status.error}`)
+  if (status.migrationErrors?.length) {
+    for (const item of status.migrationErrors) console.log(`迁移错误: ${item}`)
+  }
+  if (status.catalogSources) {
+    for (const [source, entry] of Object.entries(status.catalogSources)) {
+      if (entry && entry.ok === false) {
+        console.log(`目录来源 ${source} 读取失败: ${entry.error ?? '未知错误'}`)
+      }
+    }
+  }
+  if (status.metaErrors?.length) {
+    for (const item of status.metaErrors) console.log(`诊断元数据写入/读取失败: ${item}`)
+  }
 }
 
 const program = new Command()
@@ -995,12 +1013,21 @@ injection
   })
 
 async function syncInjectionAndPrint(options: { json?: boolean }): Promise<void> {
-  await repairInjectionSetup()
+  const result = await repairInjectionSetup()
   const status = await getInjectionStatus()
-  if (options.json) printJson(status)
-  else printInjectionStatus(status)
-  if (status.migrationErrors?.length) {
-    for (const item of status.migrationErrors) console.error(`迁移错误：${item}`)
+  const payload = { ...status, migration: result.migration }
+  if (options.json) printJson(payload)
+  else {
+    printInjectionStatus(status)
+    console.log(
+      `迁移结果: 迁移项目 ${result.migration.migratedProjects} 个，清理旧策略 ${result.migration.cleanedPolicies} 个，错误 ${result.migration.errors.length} 个`
+    )
+  }
+  if (status.migrationErrors?.length || result.migration.errors.length) {
+    const errors = status.migrationErrors?.length
+      ? status.migrationErrors
+      : result.migration.errors.map((item) => `${item.projectName || item.projectId}: ${item.error}`)
+    for (const item of errors) console.error(`迁移错误：${item}`)
     process.exitCode = 1
   }
 }
@@ -1087,9 +1114,7 @@ defaultSkills
   .action(async (id: string, options: { json?: boolean }) => {
     const skillId = id.trim()
     if (!skillId) throw new Error('技能 ID 不能为空')
-    const config = await loadAppConfig()
-    const next = [...new Set([...config.injection.defaultSkillIds, skillId])]
-    const updated = await setDefaultSkillIds(next)
+    const updated = await addDefaultSkillIds(skillId)
     const settings = defaultSkillsView(updated)
     if (options.json) printJson(settings)
     else console.log(`已添加默认技能 ${skillId}: ${settings.defaultSkillIds.join(', ')}`)
@@ -1102,9 +1127,7 @@ defaultSkills
   .action(async (id: string, options: { json?: boolean }) => {
     const skillId = id.trim()
     if (!skillId) throw new Error('技能 ID 不能为空')
-    const config = await loadAppConfig()
-    const next = config.injection.defaultSkillIds.filter((item) => item !== skillId)
-    const updated = await setDefaultSkillIds(next)
+    const updated = await removeDefaultSkillIds(skillId)
     const settings = defaultSkillsView(updated)
     if (options.json) printJson(settings)
     else {
@@ -1390,7 +1413,7 @@ program
     ])
     const lastErrors = [
       ...new Set([...(await readRecentLogErrors()), ...getRecentErrors()])
-    ].slice(-80)
+    ].slice(-DIAGNOSTIC_ERROR_LIMIT)
     const data = {
       version: VERSION,
       node: process.versions.node,
@@ -1427,7 +1450,6 @@ export function isDirectCliInvocation(argv1 = process.argv[1]): boolean {
 export async function runCli(argv = process.argv): Promise<void> {
   assertSupportedNodeVersion()
   await ensureLegacyDataMigrated()
-  await migrateProjectsForInjection()
   await program.parseAsync(argv)
 }
 

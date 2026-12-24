@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { stringify } from 'yaml'
+import {
+  normalizeSkillClassificationPatch,
+  type SkillClassification,
+  type SkillClassificationPatch
+} from '../shared/skill-classification.js'
 import type {
   CreateSkillInput,
   CreateSkillResult,
@@ -31,16 +36,123 @@ import {
 import { scanSkills, type ScanOptions } from './scanner.js'
 import { createSkillBackup } from './skill-backup.js'
 import { findProjectRegistration, listProjects } from './projects.js'
+import { withProjectLock } from './project-lock.js'
+import { assertProjectWritable } from './project-recovery-guard.js'
+import { ensureInjectionMigrated, withInjectionMigrationBypass } from './skill-injection.js'
+import { isKnownBuiltinSkillId } from './builtin-skills.js'
 import { hasBlockingIssues, lintSkillContent, lintSkillDraftFile } from './skill-lint.js'
+import { AppError } from './errors.js'
+import {
+  deleteSkillClassificationRecord,
+  readSkillFileContentHash,
+  resolveSkillClassificationIdentity,
+  setSkillClassificationRecord
+} from './skill-classification.js'
 
 export interface SkillMutationOptions extends ScanOptions {}
 
+export interface SkillClassificationMutationOptions extends SkillMutationOptions {
+  /** 人工/GUI/MCP 修改固定 manual；老技能补录走 backfill，不覆盖已有记录。 */
+  origin?: 'manual' | 'backfill'
+}
+
+async function resolveSkillForClassification(
+  key: string,
+  options: SkillMutationOptions
+): Promise<SkillSummary> {
+  const scan = await scanSkills({
+    projectPath: options.projectPath,
+    queryOpencode: true,
+    includeBuiltins: true
+  })
+  const exact = scan.skills.find((item) => item.key === key)
+  const skill = exact ?? scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
+  if (!skill) throw new AppError('SKILL_NOT_FOUND', `Skill not found: ${key}`, 404)
+  return skill
+}
+
+export async function setSkillClassification(
+  key: string,
+  input: SkillClassificationPatch,
+  options: SkillClassificationMutationOptions = {}
+): Promise<SkillClassification> {
+  if (input.tier === undefined && input.domains === undefined && input.scenarios === undefined) {
+    throw new AppError('VALIDATION_ERROR', '至少提供 tier、domains、scenarios 之一', 400)
+  }
+  const normalized = normalizeSkillClassificationPatch({
+    tier: input.tier,
+    domains: input.domains,
+    scenarios: input.scenarios
+  })
+  if (!normalized.ok) throw new AppError('VALIDATION_ERROR', normalized.message, 400)
+  const skill = await resolveSkillForClassification(key, options)
+  const identity = await resolveSkillClassificationIdentity(skill, { projectPath: options.projectPath })
+  if (!identity) {
+    throw new AppError('VALIDATION_ERROR', '无法确定技能归属；项目技能请指定 project/projectPath', 400)
+  }
+  const contentHash = await readSkillFileContentHash(skill.skillFilePath)
+  const result = await setSkillClassificationRecord(identity, normalized.value, {
+    origin: options.origin ?? 'manual',
+    contentHash
+  })
+  return result.classification
+}
+
+export async function clearSkillClassification(
+  key: string,
+  options: SkillMutationOptions = {}
+): Promise<boolean> {
+  const skill = await resolveSkillForClassification(key, options)
+  const identity = await resolveSkillClassificationIdentity(skill, { projectPath: options.projectPath })
+  if (!identity) {
+    throw new AppError('VALIDATION_ERROR', '无法确定技能归属；项目技能请指定 project/projectPath', 400)
+  }
+  return deleteSkillClassificationRecord(identity)
+}
+
 async function resolveSkill(key: string, options: SkillMutationOptions = {}): Promise<SkillSummary> {
   const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
-  const skill = scan.skills.find((item) => item.key === key)
+  const exact = scan.skills.find((item) => item.key === key)
+  const skill = exact ?? scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
   if (!skill) throw new Error(`Skill not found: ${key}`)
   if (!skill.editable) throw new Error('该技能是只读的')
   return skill
+}
+
+async function resolveSkillProjectId(
+  skill: SkillSummary,
+  options: SkillMutationOptions
+): Promise<string | undefined> {
+  const candidates: string[] = []
+  if (options.projectPath) candidates.push(options.projectPath)
+  try {
+    for (const project of await listProjects()) {
+      if (isSubPath(project.path, skill.skillFilePath)) candidates.push(project.path)
+    }
+  } catch {
+    // Registry read failure should not hide an explicit projectPath candidate.
+  }
+  const ordered = [...new Set(candidates)]
+    .filter((candidate) => isSubPath(candidate, skill.skillFilePath))
+    .sort((a, b) => b.length - a.length)
+  for (const candidate of ordered) {
+    const registration = await findProjectRegistration(candidate)
+    if (registration) return registration.id
+  }
+  return undefined
+}
+
+async function withSkillProjectGuard<T>(
+  skill: SkillSummary,
+  options: SkillMutationOptions,
+  fn: () => Promise<T>
+): Promise<T> {
+  const projectId = await resolveSkillProjectId(skill, options)
+  if (!projectId) return withInjectionMigrationBypass(fn)
+  return withProjectLock(projectId, async () => {
+    await assertProjectWritable(projectId)
+    return withInjectionMigrationBypass(fn)
+  })
 }
 
 async function assertSafeWritePath(root: string, target: string): Promise<void> {
@@ -73,16 +185,19 @@ export async function updateSkillMeta(
   update: UpdateSkillMetaInput,
   options: SkillMutationOptions = {}
 ): Promise<SkillSummary> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
-  await assertSafeSkillFilePath(skill)
-  const info = await readTextFile(skill.skillFilePath)
-  await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
-  const next = updateSkillFrontmatter(info.text, update)
-  await atomicWriteText(skill.skillFilePath, next, { bom: info.bom })
-  const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
-  const updated = scan.skills.find((item) => item.key === key)
-  if (!updated) throw new Error('技能保存后无法重新定位')
-  return updated
+  return withSkillProjectGuard(skill, options, async () => {
+    await assertSafeSkillFilePath(skill)
+    const info = await readTextFile(skill.skillFilePath)
+    await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
+    const next = updateSkillFrontmatter(info.text, update)
+    await atomicWriteText(skill.skillFilePath, next, { bom: info.bom })
+    const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
+    const updated = scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
+    if (!updated) throw new Error('技能保存后无法重新定位')
+    return updated
+  })
 }
 
 export async function updateSkillBody(
@@ -90,15 +205,18 @@ export async function updateSkillBody(
   body: string,
   options: SkillMutationOptions = {}
 ): Promise<SkillSummary> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
-  await assertSafeSkillFilePath(skill)
-  const info = await readTextFile(skill.skillFilePath)
-  await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
-  await atomicWriteText(skill.skillFilePath, replaceSkillBody(info.text, body), { bom: info.bom })
-  const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
-  const updated = scan.skills.find((item) => item.key === key)
-  if (!updated) throw new Error('技能保存后无法重新定位')
-  return updated
+  return withSkillProjectGuard(skill, options, async () => {
+    await assertSafeSkillFilePath(skill)
+    const info = await readTextFile(skill.skillFilePath)
+    await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
+    await atomicWriteText(skill.skillFilePath, replaceSkillBody(info.text, body), { bom: info.bom })
+    const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
+    const updated = scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
+    if (!updated) throw new Error('技能保存后无法重新定位')
+    return updated
+  })
 }
 
 export async function updateSkillRaw(
@@ -106,15 +224,18 @@ export async function updateSkillRaw(
   raw: string,
   options: SkillMutationOptions = {}
 ): Promise<SkillSummary> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
-  await assertSafeSkillFilePath(skill)
-  const info = await readTextFile(skill.skillFilePath)
-  await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
-  await atomicWriteText(skill.skillFilePath, raw, { bom: info.bom })
-  const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
-  const updated = scan.skills.find((item) => item.key === key)
-  if (!updated) throw new Error('技能保存后无法重新定位')
-  return updated
+  return withSkillProjectGuard(skill, options, async () => {
+    await assertSafeSkillFilePath(skill)
+    const info = await readTextFile(skill.skillFilePath)
+    await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
+    await atomicWriteText(skill.skillFilePath, raw, { bom: info.bom })
+    const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
+    const updated = scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
+    if (!updated) throw new Error('技能保存后无法重新定位')
+    return updated
+  })
 }
 
 export async function readSkillTextFile(
@@ -172,25 +293,28 @@ export async function writeSkillTextFile(
   content: string,
   options: SkillMutationOptions = {}
 ): Promise<{ path: string; size: number }> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
-  if (skill.flat) {
-    if (toPosix(relativePath) !== path.basename(skill.skillFilePath)) {
-      throw new Error('单文件技能只能修改自身')
+  return withSkillProjectGuard(skill, options, async () => {
+    if (skill.flat) {
+      if (toPosix(relativePath) !== path.basename(skill.skillFilePath)) {
+        throw new Error('单文件技能只能修改自身')
+      }
+      await assertSafeSkillFilePath(skill)
+      const info = await readTextFile(skill.skillFilePath)
+      await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
+      await atomicWriteText(skill.skillFilePath, content, { bom: info.bom })
+      return { path: toPosix(relativePath), size: Buffer.byteLength(content, 'utf8') }
     }
-    await assertSafeSkillFilePath(skill)
-    const info = await readTextFile(skill.skillFilePath)
-    await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
-    await atomicWriteText(skill.skillFilePath, content, { bom: info.bom })
+    const root = path.dirname(skill.skillFilePath)
+    const target = path.resolve(root, toPosix(relativePath).replaceAll('/', path.sep))
+    await assertSafeWritePath(root, target)
+    if (await pathExists(target)) {
+      await backupFile(target, 'skills', `${skill.sourceId}-${skill.id}`, toPosix(relativePath))
+    }
+    await atomicWriteText(target, content)
     return { path: toPosix(relativePath), size: Buffer.byteLength(content, 'utf8') }
-  }
-  const root = path.dirname(skill.skillFilePath)
-  const target = path.resolve(root, toPosix(relativePath).replaceAll('/', path.sep))
-  await assertSafeWritePath(root, target)
-  if (await pathExists(target)) {
-    await backupFile(target, 'skills', `${skill.sourceId}-${skill.id}`, toPosix(relativePath))
-  }
-  await atomicWriteText(target, content)
-  return { path: toPosix(relativePath), size: Buffer.byteLength(content, 'utf8') }
+  })
 }
 
 export async function createSkillTextFile(
@@ -199,14 +323,17 @@ export async function createSkillTextFile(
   content = '',
   options: SkillMutationOptions = {}
 ): Promise<{ path: string }> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
-  if (skill.flat) throw new Error('单文件技能不能创建附属文件')
-  const root = path.dirname(skill.skillFilePath)
-  const target = path.resolve(root, toPosix(relativePath).replaceAll('/', path.sep))
-  await assertSafeWritePath(root, target)
-  if (await pathExists(target)) throw new Error('文件已存在')
-  await atomicWriteText(target, content)
-  return { path: toPosix(relativePath) }
+  return withSkillProjectGuard(skill, options, async () => {
+    if (skill.flat) throw new Error('单文件技能不能创建附属文件')
+    const root = path.dirname(skill.skillFilePath)
+    const target = path.resolve(root, toPosix(relativePath).replaceAll('/', path.sep))
+    await assertSafeWritePath(root, target)
+    if (await pathExists(target)) throw new Error('文件已存在')
+    await atomicWriteText(target, content)
+    return { path: toPosix(relativePath) }
+  })
 }
 
 export async function deleteSkillTextFile(
@@ -214,27 +341,30 @@ export async function deleteSkillTextFile(
   relativePath: string,
   options: SkillMutationOptions = {}
 ): Promise<{ trashPath: string }> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
-  if (skill.flat) throw new Error('单文件技能不能删除附属文件')
-  const root = path.dirname(skill.skillFilePath)
-  const normalized = toPosix(String(relativePath ?? '')).trim()
-  if (!normalized || normalized === '.' || normalized === '..') {
-    throw new Error('不能删除技能根目录，请使用删除技能')
-  }
-  const parts = normalized.split('/')
-  if (parts.some((part) => !part || part === '.' || part === '..')) {
-    throw new Error('文件路径不合法')
-  }
-  const target = path.resolve(root, normalized.replaceAll('/', path.sep))
-  await assertSafeWritePath(root, target)
-  if (pathKey(target) === pathKey(root) || pathKey(target) === pathKey(skill.skillFilePath)) {
-    throw new Error('不能在这里删除 SKILL.md，请使用删除技能')
-  }
-  if (!(await pathExists(target))) throw new Error('文件不存在')
-  const stat = await fs.lstat(target)
-  if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error('目标不是文件')
-  const trashPath = await moveToTrash(target, `skill-files/${skill.sourceId}-${skill.id}`)
-  return { trashPath }
+  return withSkillProjectGuard(skill, options, async () => {
+    if (skill.flat) throw new Error('单文件技能不能删除附属文件')
+    const root = path.dirname(skill.skillFilePath)
+    const normalized = toPosix(String(relativePath ?? '')).trim()
+    if (!normalized || normalized === '.' || normalized === '..') {
+      throw new Error('不能删除技能根目录，请使用删除技能')
+    }
+    const parts = normalized.split('/')
+    if (parts.some((part) => !part || part === '.' || part === '..')) {
+      throw new Error('文件路径不合法')
+    }
+    const target = path.resolve(root, normalized.replaceAll('/', path.sep))
+    await assertSafeWritePath(root, target)
+    if (pathKey(target) === pathKey(root) || pathKey(target) === pathKey(skill.skillFilePath)) {
+      throw new Error('不能在这里删除 SKILL.md，请使用删除技能')
+    }
+    if (!(await pathExists(target))) throw new Error('文件不存在')
+    const stat = await fs.lstat(target)
+    if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error('目标不是文件')
+    const trashPath = await moveToTrash(target, `skill-files/${skill.sourceId}-${skill.id}`)
+    return { trashPath }
+  })
 }
 
 function defaultBody(name: string, description: string): string {
@@ -326,6 +456,7 @@ async function removeStaging(staging: string): Promise<void> {
 }
 
 export async function createSkill(input: CreateSkillInput): Promise<CreateSkillResult> {
+  await ensureInjectionMigrated()
   const id = input.id.trim()
   const name = input.name.trim()
   const description = input.description.trim()
@@ -360,6 +491,9 @@ export async function createSkill(input: CreateSkillInput): Promise<CreateSkillR
     }
   }
   if (await pathExists(skillDir)) throw new Error(`技能已存在：${skillDir}`)
+  if (isKnownBuiltinSkillId(id)) {
+    throw new Error(`技能 ID 已存在：OpenCode 内置技能（${id}）`)
+  }
 
   const existing = await scanSkills({
     projectPath: input.projectPath,
@@ -439,6 +573,7 @@ export async function trashSkill(
   key: string,
   options: SkillMutationOptions = {}
 ): Promise<{ trashPath: string }> {
+  await ensureInjectionMigrated()
   const skill = await resolveSkill(key, options)
   let projectId: string | undefined
   if (skill.scope === 'project' || skill.scope === 'compat') {
@@ -467,17 +602,26 @@ export async function trashSkill(
       throw new Error('无法确定项目技能所属项目，已取消删除前备份并中止删除')
     }
   }
-  await createSkillBackup({
-    scope: projectId ? 'project' : 'global',
-    projectId,
-    includeCompat: true,
-    kind: 'pre-delete',
-    note: `删除技能 ${skill.id} 前自动备份`,
-    skillKeys: [skill.key]
-  })
-  const target = skill.flat ? skill.skillFilePath : path.dirname(skill.skillFilePath)
-  const trashPath = await moveToTrash(target, `skills/${skill.sourceId}-${skill.id}`)
-  return { trashPath }
+  const run = async (): Promise<{ trashPath: string }> => {
+    await createSkillBackup({
+      scope: projectId ? 'project' : 'global',
+      projectId,
+      includeCompat: true,
+      kind: 'pre-delete',
+      note: `删除技能 ${skill.id} 前自动备份`,
+      skillKeys: [skill.key]
+    })
+    const target = skill.flat ? skill.skillFilePath : path.dirname(skill.skillFilePath)
+    const trashPath = await moveToTrash(target, `skills/${skill.sourceId}-${skill.id}`)
+    return { trashPath }
+  }
+  if (projectId) {
+    return withProjectLock(projectId, async () => {
+      await assertProjectWritable(projectId)
+      return run()
+    })
+  }
+  return run()
 }
 
 export function summarizeFrontmatter(detail: SkillDetail): ReturnType<typeof getSkillMeta> {

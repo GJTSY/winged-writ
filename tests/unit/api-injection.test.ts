@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src/main/usage-service.js', () => ({
   getUsageScanState: () => ({ running: false }),
-  startUsageScan: async (options: Record<string, unknown>) => ({ running: true, ...options })
+  startUsageScan: async (options: Record<string, unknown>) => ({ running: true, ...options }),
+  refreshUsageWorker: async () => ({ available: true })
 }))
 
 const root = path.join(os.tmpdir(), `writ-api-injection-${randomUUID()}`)
@@ -80,10 +81,26 @@ describe('REST injection management routes', () => {
     expect(bad.status).toBe(400)
   })
 
-  it('repairs the plugin and requires confirmation to remove it', async () => {
+  it('repairs/syncs the plugin with migration details and requires confirmation to remove it', async () => {
     const repaired = await app.request('/api/v1/injection/repair', { method: 'POST', headers: headers() })
     expect(repaired.status).toBe(200)
-    expect((await json(repaired)).pluginInstalled).toBe(true)
+    const repairedBody = await json(repaired)
+    expect(repairedBody.pluginInstalled).toBe(true)
+    expect(repairedBody.migration).toMatchObject({
+      migratedProjects: expect.any(Number),
+      cleanedPolicies: expect.any(Number),
+      errors: expect.any(Array)
+    })
+
+    const synced = await app.request('/api/v1/injection/sync', { method: 'POST', headers: headers() })
+    expect(synced.status).toBe(200)
+    const syncedBody = await json(synced)
+    expect(syncedBody.pluginInstalled).toBe(true)
+    expect(syncedBody.migration).toMatchObject({
+      migratedProjects: expect.any(Number),
+      cleanedPolicies: expect.any(Number),
+      errors: expect.any(Array)
+    })
 
     const restartNoConfirm = await app.request('/api/v1/injection/restart-opencode', {
       method: 'POST',

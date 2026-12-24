@@ -668,6 +668,11 @@ describe('injection state and plugin lifecycle', () => {
     }
     await fake.permissionHooks[0](transientPermission)
     expect(transientPermission.effect).toBe('deny')
+    const transientPrompt = {
+      prompt: { skills: [{ id: 'proj-a' }, { id: 'proj-b' }, { id: 'opencode' }] }
+    }
+    await fake.promptHooks[0](transientPrompt)
+    expect(transientPrompt.prompt.skills.map((item: { id: string }) => item.id)).toEqual(['proj-a'])
     await settlePlugin()
 
     expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
@@ -817,6 +822,88 @@ describe('injection state and plugin lifecycle', () => {
     await new Promise((resolve) => setTimeout(resolve, 900))
     expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['opencode', 'global-a', 'proj-a'])
     await cleanup()
+  })
+
+  it('fails-open from a valid state when disabled or missing (not only after corruption)', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-valid-transition')
+    await fs.mkdir(projectDir, { recursive: true })
+    await writeInjectionState(projectDir, ['proj-a'])
+    const pluginFile = path.join(root, 'runtime-plugin-valid-transition.mjs')
+    await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+    const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-valid-transition`)
+    const fake = createPluginContext(projectDir)
+    const cleanup = await mod.default.setup(fake.ctx)
+    await settlePlugin()
+    const allSkills: FakeSkill[] = [
+      { id: 'opencode', autoinvoke: true, description: 'builtin' },
+      { id: 'global-a', description: 'global' },
+      { id: 'proj-a', description: 'project' }
+    ]
+    await fake.addConfigSkillTransform(allSkills)
+    await settlePlugin()
+    expect(fake.getAppliedSkills().map((item) => item.id)).toEqual(['proj-a'])
+
+    const waitApplied = async (ids: string[]): Promise<void> => {
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline) {
+        if (JSON.stringify(fake.getAppliedSkills().map((item) => item.id)) === JSON.stringify(ids)) return
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      throw new Error(`等待状态失败：${fake.getAppliedSkills().map((item) => item.id).join(',')}`)
+    }
+
+    const validDisabled = {
+      schemaVersion: 1,
+      revision: 'disabled-from-valid',
+      updatedAt: new Date().toISOString(),
+      enabled: false,
+      defaultSkillIds: ['opencode'],
+      projects: []
+    }
+    await fs.writeFile(injection.injectionStatePath(), `${JSON.stringify(validDisabled)}\n`, 'utf8')
+    await waitApplied(['opencode', 'global-a', 'proj-a'])
+    expect(fake.getDisposes()).toBeGreaterThanOrEqual(1)
+
+    await writeInjectionState(projectDir, ['proj-a'])
+    await waitApplied(['proj-a'])
+
+    const disposedBeforeMissing = fake.getDisposes()
+    await fs.rm(injection.injectionStatePath(), { force: true })
+    await waitApplied(['opencode', 'global-a', 'proj-a'])
+    expect(fake.getDisposes()).toBeGreaterThan(disposedBeforeMissing)
+    await cleanup()
+  })
+
+  it('does not exempt a real project when the probe path is a junction to that project', async () => {
+    const projectDir = path.join(root, 'workspace', 'project-probe-junction')
+    await fs.mkdir(projectDir, { recursive: true })
+    const probe = injection.injectionCatalogProbePath()
+    await fs.rm(probe, { recursive: true, force: true })
+    await fs.mkdir(path.dirname(probe), { recursive: true })
+    await fs.symlink(projectDir, probe, process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      await writeInjectionState(projectDir, ['proj-a'])
+      const pluginFile = path.join(root, 'runtime-plugin-probe-junction.mjs')
+      await fs.writeFile(pluginFile, pluginSource.INJECTION_PLUGIN_SOURCE, 'utf8')
+      const mod = await import(`${pathToFileURL(pluginFile).href}?t=${Date.now()}-probe-junction`)
+      const fake = createPluginContext(projectDir)
+      const cleanup = await mod.default.setup(fake.ctx)
+      await settlePlugin()
+      await fake.addConfigSkillTransform([
+        { id: 'opencode', autoinvoke: true, description: 'builtin' },
+        { id: 'proj-a', description: 'project' },
+        { id: 'proj-b', description: 'other' }
+      ])
+      await settlePlugin()
+      expect(fake.getAppliedSkills()).toEqual([{ id: 'proj-a', autoinvoke: true, description: 'project' }])
+      await cleanup()
+    } finally {
+      try {
+        await fs.unlink(probe)
+      } catch {
+        await fs.rm(probe, { recursive: true, force: true })
+      }
+    }
   })
 
   it('treats a structurally malformed state file as fail-open instead of an empty allowlist', async () => {

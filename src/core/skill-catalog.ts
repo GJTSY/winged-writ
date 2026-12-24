@@ -45,7 +45,8 @@ export function catalogLocationPath(projectPath?: string): string {
 }
 
 function slug(value: string): string {
-  return createHash('sha1').update(value).digest('hex').slice(0, 10)
+  const normalized = process.platform === 'win32' ? value.toLowerCase() : value
+  return createHash('sha1').update(normalized).digest('hex').slice(0, 10)
 }
 
 function pluginKey(raw: OpencodePluginRaw): string {
@@ -329,6 +330,15 @@ export async function refreshRegistryCatalog(options: {
   const checkedAtMs = Date.now()
   const checkedAt = new Date(checkedAtMs).toISOString()
   const existingPlugins = new Map((await getPluginCacheRows(locationKey)).map((plugin) => [plugin.key, plugin]))
+  const viewPath = options.viewPath ?? options.projectPath
+  const resolvedViewPath = viewPath ? path.resolve(viewPath) : undefined
+  const viewPromise = resolvedViewPath ? listRegisteredSkills(resolvedViewPath) : null
+  const viewSettled = viewPromise
+    ? viewPromise.then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error })
+      )
+    : null
   const [skillOutcome, pluginOutcome, mcpOutcome] = await Promise.allSettled([
     listRegisteredSkills(location),
     listOpencodePlugins(location),
@@ -357,17 +367,6 @@ export async function refreshRegistryCatalog(options: {
   let skills: SkillSummary[]
   if (skillOk) {
     skills = summarizeRegisteredSkills(catalogRegistered, plugins, mcpServers, options.fileSkills)
-    if (pluginOk) {
-      for (const plugin of plugins) {
-        plugin.skillIds = [
-          ...new Set(
-            skills
-              .filter((skill) => skill.sourceKind === 'plugin' && skill.ownerId === (plugin.id || plugin.key))
-              .map((skill) => skill.id)
-          )
-        ]
-      }
-    }
   } else {
     skills = (await readRegistrySkillCatalog(locationKey, { forceStale: true })).map((skill) => ({
       ...skill,
@@ -375,22 +374,29 @@ export async function refreshRegistryCatalog(options: {
       stale: true
     }))
   }
+  for (const plugin of plugins) {
+    const owner = plugin.id || plugin.key
+    const derived = [
+      ...new Set(
+        skills
+          .filter((skill) => skill.sourceKind === 'plugin' && skill.ownerId === owner)
+          .map((skill) => skill.id)
+      )
+    ]
+    if (skillOk || derived.length > 0) plugin.skillIds = derived
+  }
 
-  const viewPath = options.viewPath ?? options.projectPath
   let registered: RegisteredSkill[] = catalogRegistered
-  let viewFailed = false
-  if (viewPath) {
-    if (skillOk) {
-      try {
-        registered = await listRegisteredSkills(path.resolve(viewPath))
-      } catch (error) {
-        viewFailed = true
-        registered = []
-        errors.skill = errors.skill ?? `项目技能目录读取失败：${errorMessageOf(error)}`
-      }
+  if (viewSettled) {
+    const viewResult = await viewSettled
+    if (viewResult.ok) {
+      registered = viewResult.value
     } else {
+      errors.skill = errors.skill ?? `项目技能目录读取失败：${errorMessageOf(viewResult.error)}`
       registered = []
     }
+  } else if (!skillOk) {
+    registered = []
   }
 
   try {
@@ -514,7 +520,7 @@ export async function refreshRegistryCatalog(options: {
     const nextStatuses = { ...sourceStatuses }
     const makeStatus = (ok: boolean, error?: string) =>
       ok ? { ok: true, checkedAt } : { ok: false, ...(error ? { error } : {}), checkedAt }
-    nextStatuses.skill = makeStatus(skillOk && !viewFailed, errors.skill)
+    nextStatuses.skill = makeStatus(skillOk, errors.skill)
     nextStatuses.plugin = makeStatus(pluginOk, errors.plugin)
     nextStatuses.mcp = makeStatus(mcpOk, errors.mcp)
     await writeCatalogSourceStatuses(nextStatuses)
@@ -613,21 +619,7 @@ export async function readRegistryPluginCatalog(
   locationKey: string,
   options: { forceStale?: boolean } = {}
 ): Promise<RegistryPluginSummary[]> {
-  const plugins = await getPluginCacheRows(locationKey, options)
-  try {
-    const db = await getAppDb()
-    for (const plugin of plugins) {
-      const rows = db
-        .prepare(
-          'SELECT skill_id FROM registry_skill_cache WHERE location_key = ? AND owner_id = ? ORDER BY skill_id'
-        )
-        .all(locationKey, plugin.id || plugin.key) as Array<{ skill_id?: string }>
-      plugin.skillIds = rows.map((row) => String(row.skill_id))
-    }
-  } catch {
-    // Ignore attribution failure.
-  }
-  return plugins
+  return getPluginCacheRows(locationKey, options)
 }
 
 export async function readAllRegistryPlugins(): Promise<RegistryPluginSummary[]> {
