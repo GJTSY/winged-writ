@@ -172,7 +172,7 @@ describe('REST API 请求校验与错误语义', () => {
     expect(createdBody.scope).toBe('global')
     expect(createdBody.classification).toMatchObject({
       tier: '器术',
-      domains: ['Android'],
+      domains: ['移动端'],
       scenarios: ['设备/生活折腾'],
       origin: 'creator'
     })

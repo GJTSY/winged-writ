@@ -3,12 +3,16 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AppConfig,
+  AutoInjectionRuleInput,
+  ClassificationImportOptions,
   CreateProjectInput,
   CreateSkillInput,
   DiagnosticsInfo,
+  EvaluateSkillInput,
   ImportProjectInput,
   SetActiveSkillsInput,
   SkillClassificationPatch,
+  SkillPreferenceInput,
   UpdateSkillMetaInput,
   UsageQuery
 } from '../shared/types.js'
@@ -37,6 +41,22 @@ import {
 import { repairInjectionSetup, restartOpencodeForInjection } from '../core/injection-migration.js'
 import { MAX_BACKGROUND_SOURCE_BYTES, pruneBackgrounds, saveBackgroundImage } from './appearance-service.js'
 import { getSkillDetail } from '../core/scanner.js'
+import { getSkillMaintenanceSummaryForSkill } from '../core/skill-maintenance.js'
+import { evaluateSkillWithModel, getSkillReviewDataForSkill } from '../core/skill-review.js'
+import { clearSkillPreferenceForSkill, setSkillPreferenceForSkill } from '../core/skill-preference.js'
+import {
+  exportSkillClassifications,
+  importSkillClassifications,
+  previewClassificationsImport
+} from '../core/classification-transfer.js'
+import {
+  deleteInjectionRuleWithApply,
+  listInjectionRules,
+  previewInjectionRule,
+  reconcileAutoInjectionRules,
+  resetInjectionRuleExclusions,
+  saveInjectionRuleWithApply
+} from '../core/auto-injection.js'
 import {
   clearSkillClassification,
   createSkillTextFile,
@@ -271,6 +291,120 @@ export function registerIpc(): void {
   )
   handle(IPC.skillsClearClassification, async (key: string, projectPath?: string) => {
     await clearSkillClassification(key, { projectPath })
+  })
+  handle(
+    IPC.skillsMaintenance,
+    async (key: string, projectPath?: string, query?: { days?: number }) => {
+      const detail = await getSkillDetail(key, {
+        projectPath,
+        includeBuiltins: true,
+        queryOpencode: false
+      })
+      return getSkillMaintenanceSummaryForSkill(detail, { projectPath, days: query?.days })
+    }
+  )
+  handle(IPC.skillsReview, async (key: string, projectPath?: string) => {
+    const detail = await getSkillDetail(key, {
+      projectPath,
+      includeBuiltins: true,
+      queryOpencode: false
+    })
+    return getSkillReviewDataForSkill(detail, { projectPath })
+  })
+  handle(
+    IPC.skillsSetPreference,
+    async (key: string, input: SkillPreferenceInput, projectPath?: string) => {
+      const detail = await getSkillDetail(key, {
+        projectPath,
+        includeBuiltins: true,
+        queryOpencode: false
+      })
+      const preference = await setSkillPreferenceForSkill(detail, input, { projectPath })
+      requestWatcherRefresh()
+      return preference
+    }
+  )
+  handle(IPC.skillsClearPreference, async (key: string, projectPath?: string) => {
+    const detail = await getSkillDetail(key, {
+      projectPath,
+      includeBuiltins: true,
+      queryOpencode: false
+    })
+    await clearSkillPreferenceForSkill(detail, { projectPath })
+    requestWatcherRefresh()
+  })
+  handle(
+    IPC.skillsEvaluate,
+    async (key: string, input: EvaluateSkillInput, projectPath?: string) => {
+      const detail = await getSkillDetail(key, {
+        projectPath,
+        includeBuiltins: true,
+        queryOpencode: true
+      })
+      return evaluateSkillWithModel(detail, input, { projectPath })
+    }
+  )
+
+  handle(IPC.classificationsChooseExportPath, async (defaultName?: string) => {
+    const now = new Date()
+    const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const result = await dialog.showSaveDialog({
+      title: '导出技能分类',
+      defaultPath: defaultName || `writ-classifications-${stamp}.json`,
+      filters: [{ name: '羽书技能分类', extensions: ['json'] }]
+    })
+    return result.canceled ? null : result.filePath ?? null
+  })
+  handle(IPC.classificationsChooseImportFile, async () => {
+    const result = await dialog.showOpenDialog({
+      title: '选择技能分类文件',
+      filters: [{ name: '羽书技能分类', extensions: ['json'] }],
+      properties: ['openFile']
+    })
+    return result.canceled ? null : result.filePaths[0] ?? null
+  })
+  handle(
+    IPC.classificationsExport,
+    (filePath: string, options?: { overwrite?: boolean }) =>
+      exportSkillClassifications(filePath, options ?? {})
+  )
+  handle(
+    IPC.classificationsPreviewImport,
+    (filePath: string, options?: ClassificationImportOptions) =>
+      previewClassificationsImport(filePath, options ?? {})
+  )
+  handle(
+    IPC.classificationsImport,
+    async (filePath: string, options?: ClassificationImportOptions) => {
+      const result = await importSkillClassifications(filePath, options ?? {})
+      if (!result.dryRun) requestWatcherRefresh()
+      return result
+    }
+  )
+
+  handle(IPC.autoRulesList, () => listInjectionRules())
+  handle(IPC.autoRulesPreview, (input: AutoInjectionRuleInput, id?: string) =>
+    previewInjectionRule(input, id)
+  )
+  handle(IPC.autoRulesSave, async (input: AutoInjectionRuleInput, id?: string) => {
+    const result = await saveInjectionRuleWithApply(input, id)
+    requestWatcherRefresh()
+    return result
+  })
+  handle(IPC.autoRulesRemove, async (id: string) => {
+    const result = await deleteInjectionRuleWithApply(id)
+    requestWatcherRefresh()
+    return result
+  })
+  handle(IPC.autoRulesResetExclusions, async (id: string) => {
+    const result = await resetInjectionRuleExclusions(id)
+    requestWatcherRefresh()
+    return result
+  })
+  handle(IPC.autoRulesReconcile, async () => {
+    const results = await reconcileAutoInjectionRules('manual')
+    requestWatcherRefresh()
+    return { results, warnings: results.flatMap((item) => item.warnings) }
   })
 
   handle(IPC.projectsList, () => listProjects())

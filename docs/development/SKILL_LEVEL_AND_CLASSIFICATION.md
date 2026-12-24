@@ -2,7 +2,7 @@
 
 > 羽书 · 设计文档（2026-12-23，2026-12-24 落地更新）
 >
-> 状态：**核心实现已落地（数据库 schema v6、core/MCP/IPC/GUI、提示词 v1）**。老技能补录与提示词复盘按第 7 节在功能验收后执行；标为“待定”或“后续”的内容仍不作已定契约。
+> 状态：**核心实现已落地（数据库 schema v7、core/MCP/IPC/GUI、提示词 v2）**。老技能补录已完成并按补录经验升级提示词 v2；0.8.1 的用量回合、打磨、五阁、图谱、口碑/评鉴、自动规则与跨机分类见第 13 节；标为“待定”或“后续”的内容仍不作已定契约。
 >
 > 相关文档：[注入式技能管理](./INJECTION_MANAGEMENT_0.7.md)、[2026-12 审查与决策](./REVIEW_DECISIONS_2026-12.md)、[用户指南](../USER_GUIDE.md)。
 
@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS skill_classifications (
 
 ## 10. 明确不做 / 防走偏
 
-- 不用等级或分级自动决定技能的启用、默认注入或保留，避免“启用多 → 调用多 → 等级高 → 继续启用”的反馈循环；等级和分级只做观察、检索与筛选辅助。
+- 0.8.0 口径：不用等级或分级自动决定技能的启用、默认注入或保留，避免“启用多 → 调用多 → 等级高 → 继续启用”的反馈循环；等级和分级只做观察、检索与筛选辅助。**0.8.1 起按用户要求允许显式自动规则**，但默认空、启用前必须预览、只自动加入不删除手动项、手动移出记豁免、过滤 `syncEnabled=false` 项目且不自动重启 OpenCode；见第 13 节。
 - 不把纯提示词/带工具、体例体检、是否好用折进通用性分级或等级。
 - 不做功法战力总分、综合排行榜、跨技能使用量百分比。
 - 不因长期不用降级，不自动衰减。
@@ -332,3 +332,42 @@ CREATE TABLE IF NOT EXISTS skill_classifications (
 - 分类导出/导入、技能关系图谱（前置/互补/替代/组合套装）。
 - 项目场景/技术栈元数据与技能推荐匹配（仅辅助推荐，不自动启用）。
 - 更细的等级展示（如大境界内小层、最近活跃趋势）。
+
+## 13. 0.8.1 落地扩展（2026-12-24）
+
+### 13.1 用量口径：使用回合与打磨
+
+- **使用回合**是等级唯一口径：同一 `(来源, 会话, 技能)` 内把显式激活（`skill` 加载、用户 `@`、激活消息）与读用型触达（`read`/`grep`/`glob`）按时间排序，相邻间隔 ≤15 分钟（`900000ms`）合并；`shell` 近似解析不计入等级。显式调用字段（`calls/modelCalls/userMentions/otherCalls`）保留供明细展示；等级阈值与境界保持不变，改由 `useEpisodes` 输入。升级时由 v7 迁移从已有事件/触达重建回合；清空、重建、取消/崩溃后的脏分组补算保证幂等，不删除历史。
+- **打磨足迹**：OpenCode 对话内 `edit`/`write` 触达（`usage_episodes.kind='maintenance'`）与羽书内成功写入（`skill_maintenance_events`：`create/update/write_file/create_file/delete_file/restore`）按 15 分钟归并为打磨回合；`create` 单独记为创制，不计打磨；本地写记录为 best-effort，失败不回滚已完成的技能写入。卡片不展示打磨；详情用量页签展示次数、来源拆分、最近记录与创制时间。
+- schema v7 新增 `usage_episodes`（`use`/`maintenance`、起止时间、显式/读/写计数、维护文件清单）与 `usage_episode_dirty`；`usage_events`/`usage_file_touches` 触发器登记脏分组（按 `source/session/skill` 去重），扫描结束/启动/重建重算受影响分组，不每次全量重建。
+
+### 13.2 分级词表与提示词 v2
+
+- 规范方向 15 类：`软件工程/前端/后端/移动端/桌面端/数据库/数据/AI/LLM/Agent/系统与安全/网络/图形/3D/工具链/文档/展示/交付与协作/设备与运维`；别名映射归并常见同义词（如 Android→移动端、SQLite→数据库、OpenCode→工具链、Word/PDF→文档/展示），未识别自定义标签保留；v7 迁移一次性归并已有分类的已知别名，不改来源/规则版本。
+- `SKILL_CLASSIFICATION_RULE_VERSION = 2`：提示词 v2 强调方向优先词表、双字克制且只在真实内核差异时使用、场景按实际场合少选；旧记录仍为 v1，不自动重判。
+
+### 13.3 五阁、筛选、视觉与图谱
+
+- 新页面“五阁”（`Ctrl+8`）：道/法/术/器/专阁（副标题镇派内功/通用心法/百家绝学/神兵谱/本门秘录）+ 未入阁；双字技能归首字阁；可按次字、方向、场景、形态、来源、状态、境界、口碑组合筛选，排序按使用回合/最近使用/最近打磨/口碑/名称。
+- 派生属性集中在 `src/shared/skill-insights.ts`：形态（`prompt/references/tools/external`）由文件 kind 派生；状态（`inactive` 未启用、`active` ≤14 天、`low` 15–90 天、`dormant` >90 天或启用后未使用，阈值常量）；等级进度条与适用半径尺使用 Motion 并遵守 reduced-motion；首版视觉为低强度光泽/动画，不做粒子或复杂特效。
+- 关系图谱 `src/shared/skill-graph.ts`：共同方向、共同场景、同套印/同内核、共同项目启用四类确定性边（非模型语义相似）；纯函数双侧测试，页面显示选中技能邻域（最多 10 条关系），支持边类型开关、点击焦点、双击打开详情；无新表。
+
+### 13.4 人工口碑与模型评鉴
+
+- schema v7 新增 `skill_reputation`（owner 三元组主键，1–5 星 + ≤500 字短评，可清除）与 `skill_evaluations`（模型、结论、参考分 1–5、摘要、优点/风险/建议、`content_hash`、时间；每技能保留最近 20 条）。口碑不参与等级或分级。
+- 模型评鉴必须 `confirm=true`：把技能快照（SKILL.md 最多 60,000 字符截断 + 文件清单，不含绝对路径）写入 `APP_DATA_DIR/temp/skill-eval-*.md`，调用 `opencode run --model … --format json --file <快照> --archived <提示词>`，禁止工具调用；对不支持 `--archived`/`--file` 的输出做降级回退（无 `--archived`，最后内联截断快照）；结构化 JSON 解析失败/超时/模型错误不覆盖已有记录；快照 finally 删除且启动清理过期文件；内容哈希变化仅提示 `evaluationStale`。评鉴不自动改分类、口碑、启用或注入，不新增 MCP 评鉴工具。
+
+### 13.5 自动启用/注入规则
+
+- schema v7 新增 `injection_rules`（名称、目标 default/project、条件 JSON、enabled）、`injection_rule_applications`（`auto_added` 标记该规则是否实际自动加入）、`injection_rule_exclusions`（手动豁免）。条件 `primary/inner/domains/scenarios/minRealm`：字段间 AND、列表内 OR，至少一个条件；`minRealm` 按 `useEpisodes` 派生境界（含该境界及以上）。
+- 行为：规则默认空、默认关闭，UI 保存启用前必须预览；只自动加入，不删除手动项；条件不再满足/停用只移除该规则 `auto_added=1` 的项；已登记项被用户手动移出→记豁免不再加回；手动重新加入或清除豁免后可恢复；`syncEnabled=false` 项目跳过并提示；先写应用/豁免意图再改目标（目标更新成功后落登记），重算幂等修复中断；修订/删除/清除豁免在跨进程 `auto-injection` 锁内执行（外于 project/injection/config 锁），不同步 `usage` 锁内嵌套；不自动重启 OpenCode。触发：启动、分类保存/清除/创建/导入、用量扫描/重建、规则 CRUD/手动重算。
+
+### 13.6 CLI / REST 分类与跨机导出导入
+
+- CLI：`writ skills classify <key>`（`--tier/--domains/--scenarios/--clear/--project/--json`）；`writ skills classification export|import`（`--overwrite`；`--mode keep-local|prefer-incoming`、`--project-map old=new`、`--dry-run`）。REST：`PUT/DELETE /api/v1/skills/{key}/classification`（OpenAPI 已补 `SkillClassification`/`SkillClassificationRequest` 与实际路径）；MCP 工具数仍 45，`set_skill_classification` 沿用。
+- 导出 JSON：`format='writ-skill-classifications'`、`schemaVersion=1`、`appVersion`、`exportedAt` 与 records（owner 三元组、tier/domains/scenarios/origin/ruleVersion/contentHash/时间）；不含绝对路径/正文/口碑/评鉴。导入校验格式/字段/上限（5MB、≤10000 条），逐记录跳过非法项；默认 `keep-local` 只补空缺，`prefer-incoming` 才覆盖；`projectMap` 显式映射项目 ID，不按名称猜；内容哈希与本地不符标记 `staleContentHash`；写入单事务，导入后触发规则重算。
+
+### 13.7 schema v7 与验证
+
+- schema v7 迁移在事务内创建新表/触发器、归并分类方向别名并从旧事件回填回合；失败整体回滚；当前迁移不自动生成备份，真实库升级前单独备份 `writ.db`/数据目录。
+- 验证：`typecheck`、全量 `npm test`（新增用量回合/打磨/分类导出导入/口碑与评鉴/自动规则/洞察纯函数/REST+CLI 分类用例）、`npm run build`、打包安装与真实库副本迁移验证；详见最终交付说明。

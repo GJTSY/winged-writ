@@ -2710,8 +2710,10 @@ body[data-background="solid"] .toolbar::before {
 /* 技能分级套印 / 等级展示 / 分类编辑 */
 .skill-tier-seal {
   position: relative;
-  display: inline-grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
   flex: 0 0 auto;
   border: 1px solid rgb(var(--accent-rgb) / 0.35);
   border-radius: 9px;
@@ -2722,64 +2724,45 @@ body[data-background="solid"] .toolbar::before {
   line-height: 1;
   user-select: none;
   box-sizing: border-box;
+  padding: 0 6px;
 }
 
 .skill-tier-seal[data-size="sm"] {
-  width: 30px;
+  min-width: 30px;
   height: 30px;
   border-radius: 8px;
+  padding: 0 6px;
 }
 
 .skill-tier-seal[data-size="md"] {
-  width: 39px;
+  min-width: 39px;
   height: 39px;
   border-radius: 10px;
+  padding: 0 8px;
 }
 
 .skill-tier-seal[data-size="lg"] {
-  width: 48px;
+  min-width: 48px;
   height: 48px;
   border-radius: 12px;
+  padding: 0 10px;
 }
 
-.skill-tier-seal-primary {
-  font-size: 17px;
-  transform: translate(-2px, 0);
-}
-
-.skill-tier-seal[data-size="md"] .skill-tier-seal-primary {
-  font-size: 22px;
-  transform: translate(-3px, 0);
-}
-
-.skill-tier-seal[data-size="lg"] .skill-tier-seal-primary {
-  font-size: 27px;
-  transform: translate(-4px, 0);
-}
-
+.skill-tier-seal-primary,
 .skill-tier-seal-inner {
-  position: absolute;
-  right: 3px;
-  bottom: 2px;
-  font-size: 9px;
+  display: inline-block;
+  font-size: 17px;
   line-height: 1;
-  padding: 1px 2px;
-  border-radius: 3px;
-  background: rgb(var(--bg-rgb) / 0.72);
-  color: inherit;
-  opacity: 0.9;
 }
 
+.skill-tier-seal[data-size="md"] .skill-tier-seal-primary,
 .skill-tier-seal[data-size="md"] .skill-tier-seal-inner {
-  right: 4px;
-  bottom: 3px;
-  font-size: 11px;
+  font-size: 22px;
 }
 
+.skill-tier-seal[data-size="lg"] .skill-tier-seal-primary,
 .skill-tier-seal[data-size="lg"] .skill-tier-seal-inner {
-  right: 5px;
-  bottom: 4px;
-  font-size: 13px;
+  font-size: 27px;
 }
 
 .skill-tier-seal[data-tier="法"] {
@@ -2945,4 +2928,114 @@ body[data-background="solid"] .toolbar::before {
 
 .domain-chip button:hover {
   opacity: 1;
+}
+
+/* 0.8.1：用量/打磨、评鉴与自动规则 */
+.maintenance-list,
+.auto-rule-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.maintenance-list {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.maintenance-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgb(var(--bg-rgb) / 0.16);
+}
+
+.auto-rules-panel {
+  margin-top: 16px;
+}
+
+.auto-rule-row {
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgb(var(--bg-rgb) / 0.16);
+}
+
+.auto-rule-preview {
+  padding: 10px 12px;
+  border: 1px solid rgb(var(--accent-rgb) / 0.25);
+  border-radius: 10px;
+  background: rgb(var(--accent-rgb) / 0.05);
+}
+
+.auto-rules-panel .tier-picker {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.auto-rules-panel .tier-pick {
+  padding: 6px 4px;
+}
+
+.rating-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rating-star {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 58px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgb(var(--bg-rgb) / 0.16);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 10px;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.rating-star:hover {
+  border-color: rgb(var(--amber-rgb) / 0.45);
+  color: var(--amber-bright);
+}
+
+.rating-star.active {
+  color: var(--amber-bright);
+  border-color: rgb(var(--amber-rgb) / 0.55);
+  background: rgb(var(--amber-rgb) / 0.11);
+}
+
+.pavilion-card .skill-tier-seal {
+  position: relative;
+  overflow: hidden;
+}
+
+.pavilion-card:hover .skill-tier-seal::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 25%, rgb(255 255 255 / 0.16) 48%, transparent 70%);
+  transform: translateX(-120%);
+  animation: seal-sheen 0.7s ease-out;
+  pointer-events: none;
+}
+
+@keyframes seal-sheen {
+  to {
+    transform: translateX(120%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pavilion-card:hover .skill-tier-seal::after {
+    animation: none;
+    display: none;
+  }
 }

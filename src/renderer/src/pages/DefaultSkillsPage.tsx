@@ -28,6 +28,7 @@ import type {
 import { INJECTION_PLUGIN_FILENAME, INJECTION_PLUGIN_ID, summarizeInjectionRepair } from '../../../shared/injection'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, EmptyState, Modal, Spinner } from '../components/ui'
+import { AutoRulesPanel } from '../components/AutoRulesPanel'
 import { formatDate, relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
 
 type BadgeTone = 'cyan' | 'violet' | 'green' | 'amber' | 'red' | 'slate'
@@ -1188,6 +1189,10 @@ export function DefaultSkillsPage(): ReactNode {
             />
           )}
         </div>
+      </div>
+
+      <div className="mb-4">
+        <AutoRulesPanel targetKind="default" title="默认技能自动注入规则" />
       </div>
 
       <Modal

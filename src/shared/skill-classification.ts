@@ -1,4 +1,6 @@
-export const SKILL_CLASSIFICATION_RULE_VERSION = 1
+import { canonicalizeSkillDomain, SKILL_DOMAIN_VOCABULARY } from './skill-domains.js'
+
+export const SKILL_CLASSIFICATION_RULE_VERSION = 2
 
 export const SKILL_TIER_CHARS = ['道', '法', '术', '器', '专'] as const
 export type SkillTierChar = (typeof SKILL_TIER_CHARS)[number]
@@ -88,10 +90,12 @@ export function normalizeSkillDomains(value: unknown): NormalizeResult<string[]>
         message: `domains 单个标签最长 ${SKILL_CLASSIFICATION_MAX_DOMAIN_LENGTH} 个字符`
       }
     }
-    const key = trimmed.toLowerCase()
+    const canonical = canonicalizeSkillDomain(trimmed)
+    if (!canonical) continue
+    const key = canonical.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    result.push(trimmed)
+    result.push(canonical)
   }
   if (result.length > SKILL_CLASSIFICATION_MAX_DOMAINS) {
     return { ok: false, message: `domains 最多 ${SKILL_CLASSIFICATION_MAX_DOMAINS} 个标签` }
@@ -145,13 +149,15 @@ export const SKILL_CREATE_PROMPT_NOTE =
   '创建时如已明确技能定位，请同时填写 tier/domains/scenarios；分级只表示适用范围，不确定可留空。'
 
 export const SKILL_TIER_FIELD_DESCRIPTION =
-  '分级（只表示适用半径，不代表质量或强弱；等级由累计调用次数另行统计，无需填写）。1–2 字：首字=主范围——道=跨领域通用基底，法=软件工程通用方法，术=某个 CS 方向/问题族，器=某个技术栈/平台/工具/设备，专=只对单个项目/流程成立；次字可选=首字范围内的内核性质——道=通用基底，法=标准工法，术=专项技法，器=具体工具，专=个案。能单字说清就省略，如：道（通用地基）、器术（Android OTA 降级与 Root）、器道（Spring 框架通用基础）。按实际适用范围从严，别为显得强而抬高；不确定留空。'
+  '分级（只表示适用半径，不代表质量或强弱；等级由累计使用回合另行统计，无需填写）。1–2 字：首字=主范围——道=跨领域通用基底，法=软件工程通用方法，术=某个 CS 方向/问题族，器=某个技术栈/平台/工具/设备，专=只对单个项目/流程成立；次字可选=首字范围内的内核性质——道=通用基底，法=标准工法，术=专项技法，器=具体工具，专=个案。能单字说清就省略，拿不准时优先单字；只有确实多一层性质才用双字（如：器术=特定平台里的专项技法，术器=某问题族里的具体工具/交付件；专=项目专属流程，器专=平台内的个别设备实例）。按实际适用范围从严，别为显得强而抬高；不确定留空。'
+
+const SKILL_DOMAIN_HINT = SKILL_DOMAIN_VOCABULARY.join('、')
 
 export const SKILL_DOMAINS_FIELD_DESCRIPTION =
-  '1–3 个方向/技术栈短标签，如 Android、数据库、前端。'
+  `1–3 个方向/技术栈短标签，优先从规范词表选：${SKILL_DOMAIN_HINT}；确实不在词表内时再用自定义短标签；同一方向不要重复添加。`
 
 export const SKILL_SCENARIOS_FIELD_DESCRIPTION =
-  '适用场景，多选：学习/作业、个人/兴趣、生产/团队、开源/协作、开山创制（造新框架/引擎/平台等）、研究/实验、竞赛/面试、设备/生活折腾。'
+  '适用场景，多选（按实际会用的场合选，不要全选）：学习/作业、个人/兴趣、生产/团队、开源/协作、开山创制（造新框架/引擎/平台等）、研究/实验、竞赛/面试、设备/生活折腾。'
 
 export function skillClassificationOriginLabel(origin: SkillClassificationOrigin): string {
   if (origin === 'creator') return '创建时判定'

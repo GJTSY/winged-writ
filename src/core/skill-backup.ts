@@ -33,6 +33,7 @@ import {
   isPathWithinCanonicalRoot
 } from './path-identity.js'
 import { scanSkills } from './scanner.js'
+import { recordSkillMaintenanceEvent } from './skill-maintenance.js'
 
 export const SKILL_BACKUPS_DIR = path.join(APP_DATA_DIR, 'backups', 'skills')
 export const DB_BACKUPS_DIR = path.join(APP_DATA_DIR, 'backups', 'db')
@@ -927,6 +928,28 @@ export async function restoreSkillBackup(input: SkillBackupRestoreInput): Promis
       errors.push(`${skill.id}: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       await fs.rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+
+  if (!input.dryRun && (added > 0 || overwritten > 0)) {
+    try {
+      const restoredIds = new Set(
+        items.filter((item) => item.action !== 'skip').map((item) => item.skillId)
+      )
+      const projectPath = projectId ? (await getProject(projectId))?.path : undefined
+      const scan = await scanSkills({ projectPath, queryOpencode: false, includeBuiltins: false })
+      const restored = scan.skills.filter(
+        (skill) =>
+          restoredIds.has(skill.id) &&
+          (!projectId ? skill.scope !== 'project' : skill.scope === 'project')
+      )
+      for (const skill of restored) {
+        const manifestSkill = manifest.skills.find((item) => item.id === skill.id)
+        const files = manifestSkill?.files?.map((file) => file.path) ?? ['SKILL.md']
+        await recordSkillMaintenanceEvent(skill, 'restore', files, { projectPath })
+      }
+    } catch {
+      // 维护记录 best-effort，不影响已完成的恢复。
     }
   }
 

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useAppStore } from './store'
 import { SkillsPage } from './pages/SkillsPage'
+import { PavilionsPage } from './pages/PavilionsPage'
 import { SkillDetailPage } from './pages/SkillDetailPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ProjectPage } from './pages/ProjectPage'
@@ -78,6 +79,15 @@ function Sidebar(): ReactNode {
           <Boxes />
           <span>技能矩阵</span>
           <span className="nav-count">{skills.length}</span>
+        </button>
+        <button
+          type="button"
+          className={cn('nav-item', view.name === 'pavilions' && 'active')}
+          onClick={() => setView({ name: 'pavilions' })}
+          title="五阁 (Ctrl+8)"
+        >
+          <Sparkles />
+          <span>五阁</span>
         </button>
         <button
           type="button"
@@ -366,6 +376,11 @@ export default function App(): ReactNode {
           setView({ name: 'defaults' })
           return
         }
+        if (!event.shiftKey && !event.altKey && event.key === '8') {
+          event.preventDefault()
+          setView({ name: 'pavilions' })
+          return
+        }
         if (!event.shiftKey && !event.altKey && event.key === ',') {
           event.preventDefault()
           setView({ name: 'settings' })
@@ -417,6 +432,7 @@ export default function App(): ReactNode {
         <Sidebar />
         <main className="main">
           {view.name === 'skills' ? <SkillsPage /> : null}
+          {view.name === 'pavilions' ? <PavilionsPage /> : null}
           {view.name === 'skill' ? <SkillDetailPage skillKey={view.key} initialTab={view.tab} /> : null}
           {view.name === 'projects' ? <ProjectsPage /> : null}
           {view.name === 'project' ? <ProjectPage projectId={view.id} /> : null}

@@ -1,5 +1,5 @@
 import type { AppearanceConfig } from './appearance.js'
-import type { SkillClassification } from './skill-classification.js'
+import type { SkillClassification, SkillScenario, SkillTierChar } from './skill-classification.js'
 
 export type {
   SkillClassification,
@@ -45,6 +45,15 @@ export interface SkillFileInfo {
   isText: boolean
 }
 
+export type SkillForm = 'prompt' | 'references' | 'tools' | 'external'
+export type SkillActivityState = 'active' | 'low' | 'dormant' | 'inactive'
+
+export interface SkillPreference {
+  rating: number
+  note: string
+  updatedAt: number
+}
+
 export interface SkillSummary {
   key: string
   id: string
@@ -73,6 +82,8 @@ export interface SkillSummary {
   stale?: boolean
   lastSeenAt?: string
   classification?: SkillClassification
+  form?: SkillForm
+  preference?: SkillPreference
 }
 
 export interface SkillDetail extends SkillSummary {
@@ -290,6 +301,33 @@ export interface UsageProjectStats {
   calls: number
 }
 
+export type SkillMaintenanceAction =
+  | 'edit'
+  | 'write'
+  | 'create'
+  | 'update'
+  | 'write_file'
+  | 'create_file'
+  | 'delete_file'
+  | 'restore'
+
+export interface SkillMaintenanceRecord {
+  source: 'opencode' | 'writ'
+  action: SkillMaintenanceAction
+  files: string[]
+  at: number
+}
+
+export interface SkillMaintenanceSummary {
+  /** 合并 OpenCode 维护回合与羽书内更新后的打磨回合数 */
+  episodes: number
+  opencodeEpisodes: number
+  writEpisodes: number
+  records: SkillMaintenanceRecord[]
+  lastAt?: number
+  createdAt?: number
+}
+
 export interface SkillUsageStats {
   skillId: string
   skillKey?: string
@@ -297,21 +335,27 @@ export interface SkillUsageStats {
   scope?: SkillScope
   matched: boolean
   calls: number
+  /** 使用回合数：等级唯一口径（显式调用 + 读用型触达按 15 分钟归并） */
+  useEpisodes: number
   modelCalls: number
   userMentions: number
   otherCalls: number
   fileTouches: number
+  maintenanceEpisodes: number
   lastUsedAt?: number
+  lastMaintainedAt?: number
   files: UsageFileStats[]
   projects: UsageProjectStats[]
 }
 
 export interface UsageTotals {
   calls: number
+  useEpisodes: number
   modelCalls: number
   userMentions: number
   otherCalls: number
   fileTouches: number
+  maintenanceEpisodes: number
   skillsUsed: number
   lastUsedAt?: number
 }
@@ -342,7 +386,152 @@ export interface SkillUsageResult {
   scannedAt: number
   range: UsageRange
   skill?: SkillUsageStats
+  maintenance?: SkillMaintenanceSummary
   warnings: string[]
+}
+
+export interface SkillPreferenceInput {
+  rating: number
+  note?: string
+}
+
+export type SkillEvaluationVerdict = 'recommend' | 'conditional' | 'not-recommended'
+
+export interface SkillEvaluation {
+  model: string
+  verdict: SkillEvaluationVerdict
+  score?: number
+  summary: string
+  strengths: string[]
+  risks: string[]
+  suggestions: string[]
+  contentHash?: string
+  evaluatedAt: number
+}
+
+export interface SkillReviewData {
+  preference?: SkillPreference
+  evaluation?: SkillEvaluation
+  evaluationStale?: boolean
+  evaluationHistory?: SkillEvaluation[]
+}
+
+export interface EvaluateSkillInput {
+  model?: string
+  confirm: true
+}
+
+export type AutoInjectionTargetKind = 'default' | 'project'
+
+export interface AutoInjectionRuleConditions {
+  primary?: SkillTierChar[]
+  inner?: SkillTierChar[]
+  domains?: string[]
+  scenarios?: SkillScenario[]
+  minRealm?: string
+}
+
+export interface AutoInjectionRuleInput {
+  name: string
+  targetKind: AutoInjectionTargetKind
+  targetId?: string
+  enabled?: boolean
+  conditions: AutoInjectionRuleConditions
+}
+
+export interface AutoInjectionRule extends AutoInjectionRuleInput {
+  id: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+  appliedSkillIds: string[]
+  excludedSkillIds: string[]
+}
+
+export interface AutoInjectionPreview {
+  rule: AutoInjectionRule
+  matchedSkills: Array<{ id: string; name: string; tier?: string }>
+  currentSkillIds: string[]
+  nextSkillIds: string[]
+  addSkillIds: string[]
+  removeSkillIds: string[]
+  suppressedSkillIds: string[]
+  warnings: string[]
+}
+
+export interface AutoInjectionApplyResult {
+  ruleId: string
+  targetKind: AutoInjectionTargetKind
+  targetId: string
+  targetSkillIds: string[]
+  added: string[]
+  removed: string[]
+  warnings: string[]
+}
+
+export interface AutoInjectionRuleSaveResult {
+  rule: AutoInjectionRule
+  results: AutoInjectionApplyResult[]
+  warnings: string[]
+}
+
+export interface AutoInjectionApplySummary {
+  results: AutoInjectionApplyResult[]
+  warnings: string[]
+}
+
+export interface ClassificationTransferRecord {
+  ownerKind: string
+  ownerId: string
+  skillId: string
+  tier: string
+  domains: string[]
+  scenarios: SkillScenario[]
+  origin: 'creator' | 'backfill' | 'manual'
+  ruleVersion: number
+  contentHash?: string
+  classifiedAt: number
+  updatedAt: number
+}
+
+export interface ClassificationTransferFile {
+  format: 'writ-skill-classifications'
+  schemaVersion: 1
+  appVersion: string
+  exportedAt: number
+  records: ClassificationTransferRecord[]
+}
+
+export interface ClassificationExportResult {
+  path: string
+  count: number
+  size: number
+}
+
+export interface ClassificationImportOptions {
+  mode?: 'keep-local' | 'prefer-incoming'
+  projectMap?: Record<string, string>
+  dryRun?: boolean
+}
+
+export interface ClassificationImportPreview {
+  dryRun: boolean
+  mode: 'keep-local' | 'prefer-incoming'
+  total: number
+  added: number
+  overwritten: number
+  skipped: number
+  staleContentHash: number
+  unmatched: Array<{ ownerKind: string; ownerId: string; skillId: string }>
+  invalid: Array<{ index: number; message: string }>
+  changes: Array<{
+    ownerKind: string
+    ownerId: string
+    skillId: string
+    action: 'add' | 'overwrite' | 'skip'
+    staleContentHash?: boolean
+  }>
+  resultPath?: string
 }
 
 export interface BackupInfo {

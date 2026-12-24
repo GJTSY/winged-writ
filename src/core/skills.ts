@@ -48,6 +48,7 @@ import {
   resolveSkillClassificationIdentity,
   setSkillClassificationRecord
 } from './skill-classification.js'
+import { recordSkillMaintenanceEvent } from './skill-maintenance.js'
 
 export interface SkillMutationOptions extends ScanOptions {}
 
@@ -95,6 +96,12 @@ export async function setSkillClassification(
     origin: options.origin ?? 'manual',
     contentHash
   })
+  try {
+    const { reconcileAutoInjectionRules } = await import('./auto-injection.js')
+    await reconcileAutoInjectionRules('classification')
+  } catch {
+    // 分类已保存；规则重算失败留给下一次触发/显式保存规则时重试。
+  }
   return result.classification
 }
 
@@ -107,7 +114,16 @@ export async function clearSkillClassification(
   if (!identity) {
     throw new AppError('VALIDATION_ERROR', '无法确定技能归属；项目技能请指定 project/projectPath', 400)
   }
-  return deleteSkillClassificationRecord(identity)
+  const cleared = await deleteSkillClassificationRecord(identity)
+  if (cleared) {
+    try {
+      const { reconcileAutoInjectionRules } = await import('./auto-injection.js')
+      await reconcileAutoInjectionRules('classification')
+    } catch {
+      // 同上：best-effort。
+    }
+  }
+  return cleared
 }
 
 async function resolveSkill(key: string, options: SkillMutationOptions = {}): Promise<SkillSummary> {
@@ -193,6 +209,7 @@ export async function updateSkillMeta(
     await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
     const next = updateSkillFrontmatter(info.text, update)
     await atomicWriteText(skill.skillFilePath, next, { bom: info.bom })
+    await recordSkillMaintenanceEvent(skill, 'update', ['SKILL.md'], { projectPath: options.projectPath })
     const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
     const updated = scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
     if (!updated) throw new Error('技能保存后无法重新定位')
@@ -212,6 +229,7 @@ export async function updateSkillBody(
     const info = await readTextFile(skill.skillFilePath)
     await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
     await atomicWriteText(skill.skillFilePath, replaceSkillBody(info.text, body), { bom: info.bom })
+    await recordSkillMaintenanceEvent(skill, 'update', ['SKILL.md'], { projectPath: options.projectPath })
     const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
     const updated = scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
     if (!updated) throw new Error('技能保存后无法重新定位')
@@ -231,6 +249,7 @@ export async function updateSkillRaw(
     const info = await readTextFile(skill.skillFilePath)
     await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
     await atomicWriteText(skill.skillFilePath, raw, { bom: info.bom })
+    await recordSkillMaintenanceEvent(skill, 'update', ['SKILL.md'], { projectPath: options.projectPath })
     const scan = await scanSkills({ ...options, queryOpencode: false, includeBuiltins: false })
     const updated = scan.skills.find((item) => item.key.toLowerCase() === key.toLowerCase())
     if (!updated) throw new Error('技能保存后无法重新定位')
@@ -304,6 +323,9 @@ export async function writeSkillTextFile(
       const info = await readTextFile(skill.skillFilePath)
       await backupFile(skill.skillFilePath, 'skills', `${skill.sourceId}-${skill.id}`, 'SKILL.md')
       await atomicWriteText(skill.skillFilePath, content, { bom: info.bom })
+      await recordSkillMaintenanceEvent(skill, 'write_file', [toPosix(relativePath)], {
+        projectPath: options.projectPath
+      })
       return { path: toPosix(relativePath), size: Buffer.byteLength(content, 'utf8') }
     }
     const root = path.dirname(skill.skillFilePath)
@@ -313,6 +335,9 @@ export async function writeSkillTextFile(
       await backupFile(target, 'skills', `${skill.sourceId}-${skill.id}`, toPosix(relativePath))
     }
     await atomicWriteText(target, content)
+    await recordSkillMaintenanceEvent(skill, 'write_file', [toPosix(relativePath)], {
+      projectPath: options.projectPath
+    })
     return { path: toPosix(relativePath), size: Buffer.byteLength(content, 'utf8') }
   })
 }
@@ -332,6 +357,9 @@ export async function createSkillTextFile(
     await assertSafeWritePath(root, target)
     if (await pathExists(target)) throw new Error('文件已存在')
     await atomicWriteText(target, content)
+    await recordSkillMaintenanceEvent(skill, 'create_file', [toPosix(relativePath)], {
+      projectPath: options.projectPath
+    })
     return { path: toPosix(relativePath) }
   })
 }
@@ -363,6 +391,7 @@ export async function deleteSkillTextFile(
     const stat = await fs.lstat(target)
     if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error('目标不是文件')
     const trashPath = await moveToTrash(target, `skill-files/${skill.sourceId}-${skill.id}`)
+    await recordSkillMaintenanceEvent(skill, 'delete_file', [normalized], { projectPath: options.projectPath })
     return { trashPath }
   })
 }
@@ -549,6 +578,9 @@ export async function createSkill(input: CreateSkillInput): Promise<CreateSkillR
 
   const scan = await scanSkills({ projectPath: input.projectPath, queryOpencode: false, includeBuiltins: false })
   const created = scan.skills.find((item) => item.id === id && item.scope === input.scope)
+  if (created) {
+    await recordSkillMaintenanceEvent(created, 'create', draftPaths, { projectPath: input.projectPath })
+  }
   const warnings = [
     ...new Map(
       [...preflightWarnings, ...(created?.warnings ?? [])].map((warning) => [

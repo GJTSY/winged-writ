@@ -12,6 +12,7 @@ import {
   Trash2
 } from 'lucide-react'
 import type {
+  ClassificationImportPreview,
   DatabaseInfo,
   ProjectLeftover,
   SkillBackupCreateInput,
@@ -69,6 +70,9 @@ export function DataPage(): ReactNode {
   const [restoreProjectId, setRestoreProjectId] = useState('')
   const [restoreConflict, setRestoreConflict] = useState<'skip' | 'overwrite' | 'rename'>('skip')
   const [restorePlan, setRestorePlan] = useState<SkillBackupRestoreResult | null>(null)
+  const [importPreview, setImportPreview] = useState<ClassificationImportPreview | null>(null)
+  const [importPath, setImportPath] = useState<string | null>(null)
+  const [importMode, setImportMode] = useState<'keep-local' | 'prefer-incoming'>('keep-local')
   const busyRef = useRef('')
   const loadSeqRef = useRef(0)
   const anyBusy = busy !== ''
@@ -146,6 +150,81 @@ export function DataPage(): ReactNode {
       notify(caught instanceof Error ? caught.message : String(caught), 'error')
     } finally {
       endBusy('backup')
+    }
+  }
+
+  const exportClassifications = async () => {
+    if (!beginBusy('classification-export')) return
+    try {
+      const target = await window.writ.classifications.chooseExportPath()
+      if (!target) return
+      try {
+        const result = await window.writ.classifications.export(target)
+        notify(`已导出 ${result.count} 条技能分类 → ${result.path}`, 'success')
+      } catch (caught) {
+        const code = (caught as { code?: string }).code
+        const message = caught instanceof Error ? caught.message : String(caught)
+        if (code !== 'FILE_EXISTS' && !message.includes('已存在')) throw caught
+        if (!window.confirm(`${message}\n\n是否覆盖该文件？`)) return
+        const result = await window.writ.classifications.export(target, { overwrite: true })
+        notify(`已覆盖导出 ${result.count} 条技能分类 → ${result.path}`, 'success')
+      }
+    } catch (caught) {
+      notify(caught instanceof Error ? caught.message : String(caught), 'error')
+    } finally {
+      endBusy('classification-export')
+    }
+  }
+
+  const previewClassificationImport = async (path: string, mode: 'keep-local' | 'prefer-incoming') => {
+    const preview = await window.writ.classifications.previewImport(path, { mode })
+    setImportPreview(preview)
+  }
+
+  const chooseClassificationImport = async () => {
+    if (!beginBusy('classification-preview')) return
+    try {
+      const file = await window.writ.classifications.chooseImportFile()
+      if (!file) return
+      setImportPath(file)
+      setImportMode('keep-local')
+      await previewClassificationImport(file, 'keep-local')
+    } catch (caught) {
+      notify(caught instanceof Error ? caught.message : String(caught), 'error')
+    } finally {
+      endBusy('classification-preview')
+    }
+  }
+
+  const changeClassificationImportMode = async (mode: 'keep-local' | 'prefer-incoming') => {
+    setImportMode(mode)
+    if (!importPath) return
+    if (!beginBusy('classification-preview')) return
+    try {
+      await previewClassificationImport(importPath, mode)
+    } catch (caught) {
+      notify(caught instanceof Error ? caught.message : String(caught), 'error')
+    } finally {
+      endBusy('classification-preview')
+    }
+  }
+
+  const applyClassificationImport = async () => {
+    if (!importPath) return
+    if (!beginBusy('classification-import')) return
+    try {
+      const result = await window.writ.classifications.import(importPath, { mode: importMode })
+      setImportPreview(null)
+      setImportPath(null)
+      notify(
+        `分类导入完成：新增 ${result.added} / 覆盖 ${result.overwritten} / 跳过 ${result.skipped}`,
+        'success'
+      )
+      await refreshSkills()
+    } catch (caught) {
+      notify(caught instanceof Error ? caught.message : String(caught), 'error')
+    } finally {
+      endBusy('classification-import')
     }
   }
 
@@ -376,6 +455,41 @@ export function DataPage(): ReactNode {
         <Stat label="备份占用" value={formatBytes(totals.size)} small />
         <Stat label="最近备份" value={relativeTime(totals.last)} small />
         <Stat label="用量事件" value={usage?.events ?? 0} />
+      </div>
+
+      <div className="panel mb-4">
+        <div className="panel-header">
+          <div>
+            <div className="panel-title">技能分类导出 / 导入</div>
+            <div className="panel-subtitle">
+              跨机迁移分级、方向与场景标签；只含分类元数据，不含技能正文、路径、口碑或评鉴。分类也随数据库备份保留。
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={busy === 'classification-export'}
+              disabled={anyBusy && busy !== 'classification-export'}
+              onClick={() => void exportClassifications()}
+            >
+              <Download /> 导出分类
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={busy === 'classification-preview'}
+              disabled={anyBusy && busy !== 'classification-preview'}
+              onClick={() => void chooseClassificationImport()}
+            >
+              <Import /> 导入分类
+            </Button>
+          </div>
+        </div>
+        <div className="panel-body text-[11px] text-[var(--muted)]">
+          导出为 JSON 文件；导入先读取预览，默认只补本地空缺（keep-local），需要覆盖本地已有分类时必须在预览中选择 prefer-incoming
+          并确认。项目 ID 不同的分类可在未来通过 CLI <span className="mono">--project-map</span> 映射，不会按名称自动猜测。
+        </div>
       </div>
 
       {leftovers.length ? (
@@ -837,6 +951,131 @@ export function DataPage(): ReactNode {
         <div className="mt-3 text-[11px] leading-relaxed text-[var(--muted-2)]">
           恢复只写入 OpenCode 技能目录。覆盖前会创建“恢复前”备份；建议先点“预览”。
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(importPreview && importPath)}
+        title="导入技能分类预览"
+        subtitle={importPath ?? undefined}
+        wide
+        onClose={() => {
+          if (busy !== 'classification-import' && busy !== 'classification-preview') {
+            setImportPreview(null)
+            setImportPath(null)
+          }
+        }}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={busy === 'classification-import'}
+              onClick={() => {
+                setImportPreview(null)
+                setImportPath(null)
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={busy === 'classification-import'}
+              disabled={
+                Boolean(busy && busy !== 'classification-import') ||
+                !importPreview ||
+                importPreview.added + importPreview.overwritten === 0
+              }
+              onClick={() => void applyClassificationImport()}
+            >
+              <Import /> 导入 {importPreview ? importPreview.added + importPreview.overwritten : 0} 条
+            </Button>
+          </>
+        }
+      >
+        {importPreview ? (
+          <div className="flex flex-col gap-3 text-[12px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="slate">共 {importPreview.total} 条</Badge>
+              <Badge tone="green">新增 {importPreview.added}</Badge>
+              <Badge tone="amber">覆盖 {importPreview.overwritten}</Badge>
+              <Badge tone="slate">跳过 {importPreview.skipped}</Badge>
+              {importPreview.staleContentHash ? (
+                <Badge tone="amber">内容哈希变化 {importPreview.staleContentHash}</Badge>
+              ) : null}
+              {importPreview.unmatched.length ? (
+                <Badge tone="red">未匹配 {importPreview.unmatched.length}</Badge>
+              ) : null}
+              {importPreview.invalid.length ? (
+                <Badge tone="red">无效 {importPreview.invalid.length}</Badge>
+              ) : null}
+            </div>
+            <Field label="冲突策略">
+              <select
+                className="select max-w-[280px]"
+                value={importMode}
+                disabled={busy === 'classification-import' || busy === 'classification-preview'}
+                onChange={(event) => void changeClassificationImportMode(event.target.value as 'keep-local' | 'prefer-incoming')}
+              >
+                <option value="keep-local">保留本地已有（只补空缺）</option>
+                <option value="prefer-incoming">覆盖本地已有（以导入文件为准）</option>
+              </select>
+            </Field>
+            {importPreview.changes.length ? (
+              <div className="max-h-[260px] overflow-auto rounded-xl border border-[var(--border)]">
+                {importPreview.changes.slice(0, 300).map((change, index) => (
+                  <div
+                    key={`${change.ownerKind}:${change.ownerId}:${change.skillId}:${index}`}
+                    className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-3 py-1.5 text-[11px] last:border-b-0"
+                  >
+                    <span className="min-w-0 truncate">
+                      <span className="mono">{change.skillId}</span>
+                      <span className="ml-2 text-[var(--muted-2)]">
+                        {change.ownerKind}
+                        {change.ownerId ? ` · ${change.ownerId}` : ''}
+                      </span>
+                      {change.staleContentHash ? (
+                        <span className="ml-2 text-[var(--amber-bright)]">内容哈希已变化，建议复核</span>
+                      ) : null}
+                    </span>
+                    <Badge tone={change.action === 'add' ? 'green' : change.action === 'overwrite' ? 'amber' : 'slate'}>
+                      {change.action}
+                    </Badge>
+                  </div>
+                ))}
+                {importPreview.changes.length > 300 ? (
+                  <div className="px-3 py-2 text-[11px] text-[var(--muted-2)]">
+                    其余 {importPreview.changes.length - 300} 条未展开。
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="text-[11px] text-[var(--muted)]">没有可应用的变更。</div>
+            )}
+            {importPreview.unmatched.length ? (
+              <div className="text-[11px] text-[var(--muted)]">
+                未匹配 {importPreview.unmatched.length} 条（本机没有对应归属/技能 ID）：
+                <span className="mono">
+                  {' '}
+                  {importPreview.unmatched
+                    .slice(0, 12)
+                    .map((item) => `${item.ownerKind}/${item.ownerId || '-'}/${item.skillId}`)
+                    .join('、')}
+                  {importPreview.unmatched.length > 12 ? ' …' : ''}
+                </span>
+              </div>
+            ) : null}
+            {importPreview.invalid.length ? (
+              <div className="text-[11px] text-[var(--red)]">
+                {importPreview.invalid.slice(0, 10).map((issue) => (
+                  <div key={issue.index}>第 {issue.index + 1} 条无效：{issue.message}</div>
+                ))}
+                {importPreview.invalid.length > 10 ? <div>…等 {importPreview.invalid.length} 条</div> : null}
+              </div>
+            ) : null}
+            <div className="text-[11px] text-[var(--muted-2)]">
+              导入只写入本地分类表，不修改技能文件；导入完成后会按当前自动规则重算（如已配置规则）。默认不会覆盖本地已有记录。
+            </div>
+          </div>
+        ) : null}
       </Modal>
     </div>
   )

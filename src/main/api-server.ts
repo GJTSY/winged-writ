@@ -51,9 +51,11 @@ import {
 import { getUsageScanState, refreshUsageWorker, startUsageScan } from './usage-service.js'
 import { findProjectRegistration, getProject, removeProject } from '../core/projects.js'
 import {
+  clearSkillClassification,
   createSkillTextFile,
   deleteSkillTextFile,
   readSkillTextFile,
+  setSkillClassification,
   trashSkill,
   updateSkillBody,
   updateSkillMeta,
@@ -243,6 +245,17 @@ const WriteSkillFileBodySchema = z
     content: z.string()
   })
   .strict()
+
+const ClassificationPatchBodySchema = z
+  .object({
+    tier: z.string().optional(),
+    domains: z.array(z.string()).max(3).optional(),
+    scenarios: z.array(z.enum(SKILL_SCENARIOS)).optional()
+  })
+  .strict()
+  .refine((value) => value.tier !== undefined || value.domains !== undefined || value.scenarios !== undefined, {
+    message: '需要 tier、domains、scenarios 之一'
+  })
 
 const CreateSkillFileBodySchema = z
   .object({
@@ -569,6 +582,18 @@ export async function createApp(): Promise<Hono> {
     if (body.meta) return c.json(await updateSkillMeta(key, body.meta, { projectPath }))
     if (body.body !== undefined) return c.json(await updateSkillBody(key, body.body, { projectPath }))
     throw new AppError('VALIDATION_ERROR', '需要 meta、body 或 raw 之一', 400)
+  })
+
+  app.put('/api/v1/skills/:key/classification', async (c) => {
+    const body = await readBody(c.req.raw, ClassificationPatchBodySchema)
+    const projectPath = c.req.query('projectPath') || undefined
+    return c.json(await setSkillClassification(c.req.param('key'), body, { projectPath }))
+  })
+
+  app.delete('/api/v1/skills/:key/classification', async (c) => {
+    const projectPath = c.req.query('projectPath') || undefined
+    const cleared = await clearSkillClassification(c.req.param('key'), { projectPath })
+    return c.json({ cleared })
   })
 
   app.get('/api/v1/skills/:key/files', async (c) => {
@@ -1208,6 +1233,21 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
         responses: { '200': ok('移入回收站结果', obj({ trashPath: str })) }
       })
     },
+    '/api/v1/skills/{key}/classification': {
+      put: protectedOperation({
+        summary: '写入技能分级与标签',
+        description: '局部更新 tier/domains/scenarios，来源标记为人工修改；不写 SKILL.md',
+        parameters: [...skillKey, param('ProjectPathQuery')],
+        requestBody: jsonBody(ref('SkillClassificationRequest')),
+        responses: { '200': ok('更新后的分类', ref('SkillClassification')) }
+      }),
+      delete: protectedOperation({
+        summary: '清除技能分级与标签',
+        description: '清除本地分类记录，不改技能文件',
+        parameters: [...skillKey, param('ProjectPathQuery')],
+        responses: { '200': ok('清除结果', obj({ cleared: bool }, ['cleared'])) }
+      })
+    },
     '/api/v1/skills/{key}/validate': {
       get: protectedOperation({
         summary: '静态检查技能',
@@ -1793,6 +1833,28 @@ export function buildOpenApiDocument(port?: number): Record<string, unknown> {
           },
           [],
           { additionalProperties: false, description: '至少提供 meta、body 或 raw 之一' }
+        ),
+        SkillClassification: obj(
+          {
+            tier: str,
+            domains: arr(str),
+            scenarios: arr({ type: 'string', enum: [...SKILL_SCENARIOS] }),
+            origin: { type: 'string', enum: ['creator', 'backfill', 'manual'] },
+            ruleVersion: { type: 'integer' },
+            updatedAt: { type: 'integer' },
+            stale: bool
+          },
+          ['tier', 'domains', 'scenarios', 'origin', 'ruleVersion', 'updatedAt'],
+          { additionalProperties: true }
+        ),
+        SkillClassificationRequest: obj(
+          {
+            tier: { type: 'string', description: '1–2 字分级（道/法/术/器/专）' },
+            domains: { type: 'array', maxItems: 3, items: { type: 'string' } },
+            scenarios: { type: 'array', items: { type: 'string', enum: [...SKILL_SCENARIOS] } }
+          },
+          [],
+          { additionalProperties: false, description: '至少提供 tier、domains、scenarios 之一' }
         ),
         WriteSkillFileRequest: obj({ path: { type: 'string', minLength: 1 }, content: str }, ['path', 'content'], { additionalProperties: false }),
         CreateSkillFileRequest: obj({ path: { type: 'string', minLength: 1 }, content: str }, ['path'], { additionalProperties: false }),

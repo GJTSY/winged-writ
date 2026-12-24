@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { pathKey } from './path-identity.js'
+import { drainDirtyUsageEpisodes } from './usage-episodes.js'
 
 export interface ProjectPathRange {
   id: number
@@ -361,6 +362,14 @@ export function reconcileUsageAttribution(db: DatabaseSync): UsageReconcileResul
       // Ignore rollback failures.
     }
     throw error
+  }
+  // 归属更新触发了回合脏标记；提交后补算，失败时脏分组留待下次扫描/启动恢复。
+  try {
+    if (result.eventsUpdated > 0 || result.touchesUpdated > 0 || result.sessionsUpdated > 0) {
+      drainDirtyUsageEpisodes(db)
+    }
+  } catch {
+    // 不阻断项目移动/重定位提交；脏分组会保留。
   }
   return result
 }

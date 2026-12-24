@@ -19,6 +19,7 @@ import { getCachedOpencodeStatus } from './opencode.js'
 import { APP_DATA_DIR } from './paths.js'
 import { discoverSources, scanSkills } from './scanner.js'
 import { attachSkillClassifications } from './skill-classification.js'
+import { attachSkillPreferences } from './skill-preference.js'
 import { readSkillCache } from './skill-cache.js'
 import {
   catalogLocationKey,
@@ -157,11 +158,12 @@ export async function getBootstrap(): Promise<AppBootstrap> {
     }
   }
   const classifiedSkills = await attachSkillClassifications(mergedSkills)
+  const decoratedSkills = await attachSkillPreferences(classifiedSkills)
   return {
     appVersion: process.env.WRIT_VERSION || APP_VERSION,
     config,
     projects,
-    skills: withActiveProjects(classifiedSkills, projects),
+    skills: withActiveProjects(decoratedSkills, projects),
     sources: scan.sources,
     registryPlugins,
     injection,
@@ -470,6 +472,15 @@ export async function refreshUsage(): Promise<UsageOverview> {
   return getUsageOverview({ force: true })
 }
 
+async function triggerAutoRules(reason: string): Promise<void> {
+  try {
+    const { reconcileAutoInjectionRules } = await import('./auto-injection.js')
+    await reconcileAutoInjectionRules(reason)
+  } catch {
+    // 自动规则重算失败不应改变用量扫描结果；错误由规则侧元信息记录。
+  }
+}
+
 export async function scanUsage(options: UsageSyncOptions = {}): Promise<UsageSyncResult> {
   const config = await loadAppConfig()
   if (!config.usage.enabled) {
@@ -483,7 +494,9 @@ export async function scanUsage(options: UsageSyncOptions = {}): Promise<UsageSy
       durationMs: 0
     }
   }
-  return syncUsageDb(options)
+  const result = await syncUsageDb(options)
+  if (result.ok && !result.skipped) await triggerAutoRules('usage-scan')
+  return result
 }
 
 export async function rebuildUsage(options: Omit<UsageSyncOptions, 'rebuild'> = {}): Promise<UsageSyncResult> {
@@ -499,7 +512,9 @@ export async function rebuildUsage(options: Omit<UsageSyncOptions, 'rebuild'> = 
       durationMs: 0
     }
   }
-  return rebuildUsageDb(options)
+  const result = await rebuildUsageDb(options)
+  if (result.ok) await triggerAutoRules('usage-rebuild')
+  return result
 }
 
 export async function getUsageStatus() {

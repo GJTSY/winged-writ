@@ -185,7 +185,7 @@ function SkillCardComponent({
           <span
             className="badge"
             data-tone="cyan"
-            title={`等级：${usageLevel.label}（按累计调用 ${usageCount} 次计算，只代表使用量，不代表质量）`}
+            title={`等级：${usageLevel.label}（按累计使用回合 ${usageCount} 次计算，只代表使用量，不代表质量）`}
           >
             <BarChart3 size={10} />
             {usageLevel.label} · {usageCount}

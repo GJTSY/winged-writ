@@ -96,7 +96,7 @@ async function applyCreatedClassification(
  * by default. Activation is deliberately explicit opt-out: a skill that is
  * created but denied by policies is usually not what the caller intended.
  */
-export async function createSkillWithActivation(input: CreateSkillInput): Promise<CreateSkillResult> {
+async function createSkillWithActivationInner(input: CreateSkillInput): Promise<CreateSkillResult> {
   const classification = normalizeCreateClassification(input)
   await ensureInjectionMigrated()
   if (input.scope !== 'project') {
@@ -178,6 +178,17 @@ export async function createSkillWithActivation(input: CreateSkillInput): Promis
       }
     })
   })
+}
+
+export async function createSkillWithActivation(input: CreateSkillInput): Promise<CreateSkillResult> {
+  const result = await createSkillWithActivationInner(input)
+  try {
+    const { reconcileAutoInjectionRules } = await import('./auto-injection.js')
+    await reconcileAutoInjectionRules('skill-created')
+  } catch {
+    // 技能已创建；规则重算失败在下一次触发时重试。
+  }
+  return result
 }
 
 export async function validateSkill(

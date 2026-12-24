@@ -33,6 +33,11 @@ import {
   type RangeMatcher
 } from './project-path-history.js'
 import { withUsageLock } from './project-lock.js'
+import {
+  clearAllUsageEpisodes,
+  drainDirtyUsageEpisodes,
+  rebuildUsageEpisodesForSource
+} from './usage-episodes.js'
 
 type Row = Record<string, unknown>
 
@@ -1190,6 +1195,7 @@ function clearSourceData(db: DatabaseSync, sourceId: number): void {
     db.prepare('DELETE FROM usage_file_touches WHERE source_id = ?').run(sourceId)
     db.prepare('DELETE FROM usage_cursors WHERE source_id = ?').run(sourceId)
     db.prepare('DELETE FROM usage_pending_rows WHERE source_id = ?').run(sourceId)
+    db.prepare('DELETE FROM usage_episodes WHERE source_id = ?').run(sourceId)
   })
 }
 
@@ -1219,6 +1225,9 @@ async function syncUsageDbUnlocked(options: UsageSyncOptions = {}): Promise<Usag
   const wal = fileStats(`${dbInfo.path}-wal`)
   const source = ensureSource(appDb, dbInfo.path, stat, wal)
 
+  // 上次扫描可能被强杀/取消，触发器登记的脏分组仍留在库里；扫描前先补算。
+  if (!options.rebuild) drainDirtyUsageEpisodes(appDb)
+
   if (!options.force && !options.rebuild && sourceUnchanged(source, stat, wal)) {
     const counts = countRows(appDb, source.id)
     return {
@@ -1233,7 +1242,9 @@ async function syncUsageDbUnlocked(options: UsageSyncOptions = {}): Promise<Usag
     }
   }
 
-  if (options.rebuild) clearSourceData(appDb, source.id)
+  if (options.rebuild) {
+    clearSourceData(appDb, source.id)
+  }
 
   const openDb = await openOpencodeDb(dbInfo.path)
   // 使用锁后仍可能看到上次进程被强杀留下的 running 记录；启动新扫描前标记为中断。
@@ -1367,6 +1378,12 @@ async function syncUsageDbUnlocked(options: UsageSyncOptions = {}): Promise<Usag
       // 归属校正失败不应破坏已建立的索引；下次迁移或扫描会重试。
     }
 
+    if (options.rebuild) {
+      rebuildUsageEpisodesForSource(appDb, source.id)
+    } else {
+      drainDirtyUsageEpisodes(appDb)
+    }
+
     const counts = countRows(appDb, source.id)
     const tablesFingerprint: Record<string, { upper: number; anchor: string | null }> = {}
     if (tables.has('session_part')) {
@@ -1463,10 +1480,12 @@ function emptyRange(days: number): UsageOverview['range'] {
 function emptyTotals(): UsageOverview['totals'] {
   return {
     calls: 0,
+    useEpisodes: 0,
     modelCalls: 0,
     userMentions: 0,
     otherCalls: 0,
     fileTouches: 0,
+    maintenanceEpisodes: 0,
     skillsUsed: 0
   }
 }
@@ -1484,10 +1503,12 @@ function emptyOverview(days: number, dbPath?: string, scannedAt = 0): UsageOverv
     },
     totals: {
       calls: 0,
+      useEpisodes: 0,
       modelCalls: 0,
       userMentions: 0,
       otherCalls: 0,
       fileTouches: 0,
+      maintenanceEpisodes: 0,
       skillsUsed: 0
     },
     skills: [],
@@ -1744,6 +1765,55 @@ async function queryUsageFromDb(
     )
     .all(...touchParams) as Row[]
 
+  const episodeWhere = ['ended_at >= ?']
+  const episodeParams: Array<string | number> = [from]
+  if (query.projectId) {
+    episodeWhere.push('project_id = ?')
+    episodeParams.push(query.projectId)
+  }
+  if (query.skillId) {
+    episodeWhere.push('skill_id = ?')
+    episodeParams.push(query.skillId)
+  }
+  const episodeRows = db
+    .prepare(
+      `SELECT skill_id, kind, COUNT(*) AS episodes, MAX(ended_at) AS last_ts
+       FROM usage_episodes
+       WHERE ${episodeWhere.join(' AND ')}
+       GROUP BY skill_id, kind`
+    )
+    .all(...episodeParams) as Row[]
+
+  // 项目过滤时，project_id 为空的回合沿用当前事件查询的会话目录/父会话回退规则。
+  const episodeNullRows: Row[] = []
+  if (query.projectId) {
+    const nullWhere = ["ended_at >= ?", "(project_id IS NULL OR project_id = '')"]
+    const nullParams: Array<string | number> = [from]
+    if (query.skillId) {
+      nullWhere.push('skill_id = ?')
+      nullParams.push(query.skillId)
+    }
+    const rows = db
+      .prepare(
+        `SELECT source_id, session_id, skill_id, kind, COUNT(*) AS episodes, MAX(ended_at) AS last_ts
+         FROM usage_episodes
+         WHERE ${nullWhere.join(' AND ')}
+         GROUP BY source_id, session_id, skill_id, kind`
+      )
+      .all(...nullParams) as Row[]
+    if (rows.length) {
+      const sessions = loadDbSessions(db)
+      for (const row of rows) {
+        const sourceId = num(row.source_id)
+        const sessionId = str(row.session_id)
+        const skillId = str(row.skill_id)
+        if (sourceId === undefined || !sessionId || !skillId) continue
+        if (resolveDbSessionProject(sourceId, sessionId, sessions, projectPrefixes) !== query.projectId) continue
+        episodeNullRows.push(row)
+      }
+    }
+  }
+
   const nameCandidates = new Map<string, { firstTs: number; skillName?: string }>()
   for (const record of records) {
     const existing = nameCandidates.get(record.skillId)
@@ -1767,10 +1837,12 @@ async function queryUsageFromDb(
       scope: meta?.scope,
       matched: Boolean(meta?.matched),
       calls: 0,
+      useEpisodes: 0,
       modelCalls: 0,
       userMentions: 0,
       otherCalls: 0,
       fileTouches: 0,
+      maintenanceEpisodes: 0,
       files: [],
       projects: []
     }
@@ -1778,6 +1850,25 @@ async function queryUsageFromDb(
     fileStats.set(skillId, new Map())
     return next
   }
+
+  const episodeLatestUse = new Map<string, number>()
+  const applyEpisodeRow = (row: Row): void => {
+    const skillId = str(row.skill_id)
+    const kind = str(row.kind)
+    const count = num(row.episodes) ?? 0
+    if (!skillId || !count || (kind !== 'use' && kind !== 'maintenance')) return
+    const item = ensure(skillId)
+    const lastTs = num(row.last_ts) ?? 0
+    if (kind === 'use') {
+      item.useEpisodes += count
+      if (lastTs > (episodeLatestUse.get(skillId) ?? 0)) episodeLatestUse.set(skillId, lastTs)
+    } else {
+      item.maintenanceEpisodes += count
+      if (lastTs > (item.lastMaintainedAt ?? 0)) item.lastMaintainedAt = lastTs
+    }
+  }
+  for (const row of episodeRows) applyEpisodeRow(row)
+  for (const row of episodeNullRows) applyEpisodeRow(row)
 
   for (const record of records) {
     const item = ensure(record.skillId)
@@ -1825,6 +1916,8 @@ async function queryUsageFromDb(
   }
 
   for (const item of stats.values()) {
+    const epLatest = episodeLatestUse.get(item.skillId)
+    if (epLatest && (!item.lastUsedAt || epLatest > item.lastUsedAt)) item.lastUsedAt = epLatest
     item.files = [...(fileStats.get(item.skillId)?.values() ?? [])].sort(
       (a, b) => b.count - a.count || a.path.localeCompare(b.path)
     )
@@ -1858,11 +1951,13 @@ async function queryUsageFromDb(
   const totals = emptyTotals()
   for (const item of skills) {
     totals.calls += item.calls
+    totals.useEpisodes += item.useEpisodes
     totals.modelCalls += item.modelCalls
     totals.userMentions += item.userMentions
     totals.otherCalls += item.otherCalls
     totals.fileTouches += item.fileTouches
-    if (item.calls > 0) totals.skillsUsed += 1
+    totals.maintenanceEpisodes += item.maintenanceEpisodes
+    if (item.calls > 0 || item.useEpisodes > 0) totals.skillsUsed += 1
     if (item.lastUsedAt && (!totals.lastUsedAt || item.lastUsedAt > totals.lastUsedAt)) {
       totals.lastUsedAt = item.lastUsedAt
     }
@@ -1966,6 +2061,7 @@ export async function clearUsageDb(): Promise<void> {
       db.prepare('DELETE FROM usage_cursors').run()
       db.prepare('DELETE FROM usage_pending_rows').run()
       db.prepare('DELETE FROM usage_scan_runs').run()
+      clearAllUsageEpisodes(db)
       // 清空后不能继续保持“源库未变化”，否则下一次 refresh 会跳过，历史就一直为空。
       db.prepare(
         `UPDATE usage_sources

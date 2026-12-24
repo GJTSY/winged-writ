@@ -321,7 +321,7 @@ describe('MCP 注入管理与默认技能', () => {
     expect(createdParsed.ok).toBe(true)
     expect(createdParsed.data.classification).toMatchObject({
       tier: '器术',
-      domains: ['Android'],
+      domains: ['移动端'],
       scenarios: ['设备/生活折腾'],
       origin: 'creator'
     })
@@ -357,7 +357,7 @@ describe('MCP 注入管理与默认技能', () => {
     }
     expect(updatedParsed.data.classification).toMatchObject({
       tier: '器术',
-      domains: ['Android', '刷机'],
+      domains: ['移动端', '系统与安全'],
       origin: 'manual'
     })
 

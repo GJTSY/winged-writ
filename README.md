@@ -6,7 +6,7 @@
 
 ## 项目现状
 
-当前是 **v0.8.0**，已经完成并在 Windows 11 上实测：
+当前是 **v0.8.1**，已经完成并在 Windows 11 上实测：
 
 - OpenCode 2.6.6 + Node.js 24
 - 技能扫描与统一目录：全局、项目、兼容目录、OpenCode 内置、MCP 服务器、第三方插件/运行时与羽书自身技能
@@ -14,8 +14,12 @@
 - 技能矩阵、独立详情页、提示词/代码工具编辑、备份/回收站
 - 技能创建：一次写入正文、脚本和参考文件；项目技能默认激活；创建时可带分级/方向/场景，由创建模型按工具 schema 顺带判定
 - 技能静态检查：空正文、占位内容、失效引用、未说明脚本、绝对路径和疑似密钥
-- 技能等级与分级：等级按累计调用次数单调派生（不排名、不降级）；`道/法/术/器/专` 单/双字套印分级表示适用半径（如 `器术`、`器道`），可配方向/场景标签；支持 MCP/详情编辑、人工覆盖保护与老技能补录
-- 技能用量统计：调用次数、按文件的读取/搜索/脚本访问；SQLite 聚合查询与 Worker 后台增量扫描
+- 技能等级与分级：等级按累计使用回合单调派生（显式调用与读用型文件访问按 15 分钟归并，不排名、不降级）；`道/法/术/器/专` 单/双字套印并排显示，表示适用半径（如 `器术`、`器道`），可配规范方向/场景标签；支持 MCP/详情编辑、人工覆盖保护与老技能补录
+- 技能用量统计：使用回合、显式调用、按文件的读取/搜索/脚本访问与“打磨足迹”（对话内 edit/write 与羽书内更新）；SQLite 聚合查询与 Worker 后台增量扫描
+- 五阁浏览与图谱：按道/法/术/器/专浏览、多维筛选（次字/方向/场景/形态/来源/状态/境界/口碑）、适用半径尺、等级进度动画、套印光泽与技能关系图谱
+- 人工口碑与模型评鉴：技能详情“评鉴”页签支持 1–5 档口碑与短评；模型评鉴显式确认后执行，只保存结构化结论并提示内容变更
+- 自动启用/注入规则：按主分级、次字、方向、场景或最低境界为默认集合/项目自动加入技能；先预览后生效、只加不删手动项、手动移出记为豁免、不自动重启 OpenCode
+- 分类跨机导入导出：JSON 文件只含分类元数据，默认只补空缺；也可随 `writ.db` 数据库备份保留
 - 本地 SQLite 索引：用量增量扫描、启动缓存、数据管理页
 - 技能备份：全局/项目归档、导入、导出、恢复到 OpenCode 技能目录
 - 项目创建/导入、默认项目根目录、项目搜索/筛选/排序、改名与移除；路径丢失项目可按 ID 移除
@@ -73,7 +77,7 @@
 - 首次启动会把旧数据目录中的 `config.json`、`projects.json`、数据库和备份复制到 `%APPDATA%\羽书`；旧目录保留，可回滚。
 - 旧项目里的 `.skilldeck` 元数据仍可读取；首次保存或同步后会生成 `.writ`，不会删除旧目录。
 - 旧 `skilldeck` 命令不再提供，之后统一使用 `writ`。
-- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。0.7.2 修复插件与 OpenCode 内置 skill transform 的注册顺序竞争：前置订阅 `skill.updated` 并在内置 transform 之后把自身 transform 重新追加到末尾，所有项目 location 启动后都稳定只显示注入集合。0.7.3 按复核补齐：真实 `ctx.skill.list()` `{location,data}` 契约与 fail-open 转换、严格状态校验、`restartRequired` 绑定活跃共享服务 PID/启动时间且无法确认时保守提示、跨进程注入状态/配置写锁、CLI/MCP 首次写入前幂等迁移与错误可见、按来源独立保留离线缓存并标 `available=false/stale=true`、验证负向结果持久化、移除插件主进程 confirm、日志轮转与路径脱敏、GUI/MCP 诊断读取历史错误、全项目写入口的 `PROJECT_RECOVERY_REQUIRED`(409) 阻塞、预设 `presetSkillIds` 保留默认与手选。0.7.4 按 0.7.3 复核收口：修复 CLI 默认技能并发读写、跨进程配置/注入状态锁与插件安装移除临界区、项目写后状态同步失败半提交与清理日志顺序、registry→project 锁序；累计修复错误码/409 映射、离线缓存与 view 失败、malformed JSON、用量多源 event_key、v3 隐私压缩失败显式报错，日志补齐含空格路径/历史日志二次脱敏，三端诊断统一 80 条并补 MCP `lastErrors`，启动迁移收敛到写入口/repair/GUI，修复默认技能页外部冲突、设置页注入状态订阅与详情操作态残留。0.7.5 优化用量统计：增量指纹改为 schema_version/文件身份/行锚点，普通 page_count 增长不再误触发全量重扫；扫描单次多路径解析 JSON、批量 pending、覆盖索引 SQL 聚合与 schema v5，GUI/API 扫描与重建移入 Worker，`usage` 锁串行化同步/清空并修复清空后未变化跳过。0.8.0 新增技能等级与分级：等级按累计调用次数派生且只升不降，`道/法/术/器/专` 单/双字套印分级表示适用半径并配方向/场景标签；MCP 创建技能可顺带判定，GUI 详情可人工编辑/清除，schema v6 独立分类表与缓存/技能文件解耦；老技能由补录脚本按 `backfill` 写入并保护已有记录。
+- 从 0.6 升级到 0.7：启动时会把旧项目里由羽书 sidecar 记录的 `skill.use` 托管策略清理（写前备份，保留用户策略/注释与 `PROJECT.md` instructions），把旧 `includeBuiltins` 映射进 `activeSkillIds`，并安装 OpenCode 注入插件；之后技能可见性由全局注入状态文件控制。0.7.1 起插件会从普通 location 注册表移除未注入技能（TUI `@` 补全同步隐藏），升级后首次启动会自动更新插件；`injection-catalog-probe` 探测目录保留完整清单供羽书统一管理。0.7.2 修复插件与 OpenCode 内置 skill transform 的注册顺序竞争：前置订阅 `skill.updated` 并在内置 transform 之后把自身 transform 重新追加到末尾，所有项目 location 启动后都稳定只显示注入集合。0.7.3 按复核补齐：真实 `ctx.skill.list()` `{location,data}` 契约与 fail-open 转换、严格状态校验、`restartRequired` 绑定活跃共享服务 PID/启动时间且无法确认时保守提示、跨进程注入状态/配置写锁、CLI/MCP 首次写入前幂等迁移与错误可见、按来源独立保留离线缓存并标 `available=false/stale=true`、验证负向结果持久化、移除插件主进程 confirm、日志轮转与路径脱敏、GUI/MCP 诊断读取历史错误、全项目写入口的 `PROJECT_RECOVERY_REQUIRED`(409) 阻塞、预设 `presetSkillIds` 保留默认与手选。0.7.4 按 0.7.3 复核收口：修复 CLI 默认技能并发读写、跨进程配置/注入状态锁与插件安装移除临界区、项目写后状态同步失败半提交与清理日志顺序、registry→project 锁序；累计修复错误码/409 映射、离线缓存与 view 失败、malformed JSON、用量多源 event_key、v3 隐私压缩失败显式报错，日志补齐含空格路径/历史日志二次脱敏，三端诊断统一 80 条并补 MCP `lastErrors`，启动迁移收敛到写入口/repair/GUI，修复默认技能页外部冲突、设置页注入状态订阅与详情操作态残留。0.7.5 优化用量统计：增量指纹改为 schema_version/文件身份/行锚点，普通 page_count 增长不再误触发全量重扫；扫描单次多路径解析 JSON、批量 pending、覆盖索引 SQL 聚合与 schema v5，GUI/API 扫描与重建移入 Worker，`usage` 锁串行化同步/清空并修复清空后未变化跳过。0.8.0 新增技能等级与分级：等级按累计调用次数派生且只升不降，`道/法/术/器/专` 单/双字套印分级表示适用半径并配方向/场景标签；MCP 创建技能可顺带判定，GUI 详情可人工编辑/清除，schema v6 独立分类表与缓存/技能文件解耦；老技能由补录脚本按 `backfill` 写入并保护已有记录。0.8.1 扩展：等级口径改为使用回合（显式调用 + 读用型文件访问按 15 分钟归并，`shell` 不进等级；`edit/write` 与羽书内更新计入“打磨”）；方向词表归并为 15 类 + 自定义并升级提示词 v2；套印双字等大并排；新增五阁浏览、复杂筛选、适用半径尺、进度/纹章动效与确定性关系图谱；人工口碑与显式模型评鉴；按等级/分级自动启用/注入规则（预览确认、只加不删手动项、手动移出豁免）；schema v7 新增用量回合/维护事件/口碑/评鉴/规则表与脏分组触发器；CLI/REST 分类写入与跨机分类导出导入。
 
 ### 从源码运行
 
@@ -109,7 +113,7 @@ npx install-electron
 5. 进入项目 → “技能”，单击卡片选中，双击注入/取消；约 700ms 后自动同步到 OpenCode。项目技能列表统一包含文件、内置、MCP 与插件技能。
 6. 点“预览同步 diff”核对将维护的项目配置；点“注入检查”做静态校验；点“深度验证”调用免费模型确认真实可见列表。
 7. 在“概览”生成或编辑项目介绍；保存后 `.writ/intro.json` 和 `.writ/PROJECT.md` 一起更新。
-8. 在“用量统计”查看技能调用次数、模型/用户来源和技能内文件访问；数据来自本机 OpenCode 会话库，只读。
+8. 在“用量统计”查看使用回合、显式调用、模型/用户来源、打磨与技能内文件访问；数据来自本机 OpenCode 会话库，只读。
 9. 在“设置”安装 CLI / MCP、管理注入式技能开关，或复制 API token 给其他工具。
 10. 在“资源”查看羽书后台、项目关联进程、共享服务与系统只读进程列表；离开页面、最小化窗口或手动暂停时停止采样。
 
@@ -265,8 +269,11 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 | 修复/移除注入插件 | 默认技能页/设置页按钮、CLI、API | OpenCode 全局插件目录 | 安装/更新插件文件（旧文件先备份）或移入回收站并关闭注入 | 不调模型、不联网 |
 | 项目介绍自动识别 | 手动点击 | 本地文件 | 读 README/package.json 等，生成草稿；不保存不写入 | 不调模型 |
 | 深度验证 | 手动点击“深度验证” | OpenCode、免费模型、网络 | 在项目目录创建 OpenCode 会话，让模型列出可见技能 ID | **会调免费模型，可能发送项目上下文** |
-| 本地 API | 外部客户端请求 | `127.0.0.1` + Bearer token | 技能/项目 CRUD、介绍、激活、注入状态与默认技能 | 默认不调模型；仅显式 `verify` `deep=true` 时调用免费模型 |
-| MCP / CLI | 模型或用户调用 | 本机 Node/OpenCode | 读写技能、项目、介绍、激活、注入状态与默认技能 | 默认不调模型；仅显式深度验证（`verify --deep` / `verify_project_skills(deep=true)`）调用免费模型 |
+| 模型评鉴 | 手动点击详情“评鉴 → 模型评鉴”并确认 | OpenCode、配置的模型、网络 | 把技能快照（SKILL.md 节选与文件清单）写成应用临时目录附件，创建归档会话调用模型；用后删除临时快照，只保存结构化结论，不自动改分类/启用/注入 | **会调模型，发送技能快照** |
+| 自动启用/注入规则 | 保存/启停/删除规则、分类或用量变化、启动时重算 | 本地分类/用量/规则表、项目或默认集合 | 只自动加入命中项；只移除该规则此前自动加入项；手动移出记豁免；不自动重启 OpenCode | 不调模型、不联网 |
+| 分类导出/导入 | 数据管理页按钮、CLI | 用户选择的本机 JSON 文件 | 导出只含分类元数据；导入预览后事务写入，本机默认只补空缺；不写技能文件 | 不调模型、不联网 |
+| 本地 API | 外部客户端请求 | `127.0.0.1` + Bearer token | 技能/项目 CRUD、介绍、激活、注入状态、默认技能与分类写入 | 默认不调模型；仅显式 `verify` `deep=true` 时调用免费模型 |
+| MCP / CLI | 模型或用户调用 | 本机 Node/OpenCode | 读写技能、项目、介绍、激活、注入状态与默认技能；CLI 额外提供分类写入与导出导入 | 默认不调模型；仅显式深度验证（`verify --deep` / `verify_project_skills(deep=true)`）调用免费模型 |
 | 安装 MCP | 设置页按钮 | 全局 `opencode.jsonc` | 写 `mcp.servers.writ`，写前备份 | 不调模型 |
 | 安装 CLI | 设置页按钮 | 本地 AppData | 复制 CLI 到 `%APPDATA%\羽书\cli` | 不联网 |
 | 文件监听 | 自动 | 本地文件系统 | 监听技能目录和项目 `.writ`/`.opencode` | 只读事件，不调模型 |
@@ -287,19 +294,21 @@ MCP 对应 `validate_skill`，检查空正文、占位内容、失效的 `refere
 
 “用量统计”读取本机 OpenCode 的 SQLite 会话库（通常是 `~/.local/share/opencode/opencode.db`），把技能调用和文件访问写入羽书自己的 `writ.db`，聚合：
 
-- 模型通过 `skill` 工具成功加载技能
-- 用户在提示词里 `@技能`
-- 技能目录内被 `read`/`edit`/`write`/`grep`/`glob`/`shell` 明确引用的文件
+- 显式调用：模型通过 `skill` 工具成功加载技能、用户在提示词里 `@技能`
+- 使用回合：显式调用与读用型文件访问（`read`/`grep`/`glob`）在同一 `(来源, 会话, 技能)` 内按 15 分钟归并；等级只按累计使用回合派生，`shell` 近似解析不计入
+- 文件访问：技能目录内被 `read`/`edit`/`write`/`grep`/`glob`/`shell` 明确引用的文件（含近似标记）
+- 打磨：对话内 `edit`/`write` 与羽书内核心写入成功事件按 15 分钟归并；只作维护足迹，不影响等级；`create` 单独记为创制
 
 启用用量统计时，应用启动约 3.5 秒后会在后台检查并增量扫描；GUI 的扫描/重建/API刷新在 `worker_threads` Worker 中执行，首次扫描建立本地索引并分页显示进度，之后按 `rowid` 增量扫描新增行和未完成工具行，不再每次完整扫描 OpenCode 数据库。设置中关闭“允许读取 OpenCode 会话数据库”后，启动/刷新/重建/扫描都不会读取源库，数据管理页会禁用扫描与重建按钮并提示已关闭。
 
-统计只持久化技能 ID、技能内文件相对路径（以及文件/目录类型、是否近似解析）、时间、会话目录和项目归属；**不持久化完整 shell 命令或 workdir，不读取提示词正文或工具输出，不修改技能文件，不上传数据**。OpenCode 数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本；多来源事件按事件键去重并集。源库普通 `page_count` 增长不会重置游标；只有源库 schema_version/文件身份变化、page_count 缩小、rowid 下降或游标行锚点失配时才保守重扫，重扫依赖唯一事件键幂等，不自动删除本地已索引历史。本地查询用 SQL 聚合与覆盖索引（schema v5），`usage sync/clear` 通过跨进程 `usage` 锁串行化。
+统计只持久化技能 ID、技能内文件相对路径（以及文件/目录类型、是否近似解析）、时间、会话目录和项目归属；**不持久化完整 shell 命令或 workdir，不读取提示词正文或工具输出，不修改技能文件，不上传数据**。OpenCode 数据库以 SQLite 只读模式打开，并用 `call_id` 去重 fork 会话中的副本；多来源事件按事件键去重并集。源库普通 `page_count` 增长不会重置游标；只有源库 schema_version/文件身份变化、page_count 缩小、rowid 下降或游标行锚点失配时才保守重扫，重扫依赖唯一事件键幂等，不自动删除本地已索引历史。本地查询用 SQL 聚合与覆盖索引（schema v5）；schema v7 新增 `usage_episodes` 派生回合表与 `usage_episode_dirty` 脏分组队列，触发器在事件/触达变化时登记，扫描结束、重建或下次启动增量补算受影响分组，取消/崩溃不丢脏标记。`usage sync/clear` 通过跨进程 `usage` 锁串行化。
 
 边界：
 
 - 只是出现在“可用技能”列表不算调用
-- 内置技能只有调用次数，没有文件明细
-- `shell` 文件引用是尽力解析，界面会标“近似”
+- 内置/MCP/插件技能没有文件目录时只有显式调用；`shell` 文件引用是尽力解析，界面会标“近似”
+- 文件访问中 `edit`/`write` 归入打磨，不抬升等级；同一回合里 `@` 后模型再加载只算一次
+- 技能内容变更时 `content_hash` 只提示“内容已变更，建议复核/重新评鉴”，不自动重判、不清空
 - OpenCode 升级导致表或必需列变化时，功能会显示“不支持”，不影响其他功能
 - 没有可识别的技能目录时不记录文件触达（fail-closed）
 - CLI 与 MCP 需要 Node.js 22.13+（CLI 启动时会检查版本）；GUI 使用 Electron 自带 Node 24
@@ -384,7 +393,7 @@ opencode run --auto --model opencode-go/hy4-flash-free --format json "Without ca
 
 ```
 %APPDATA%\羽书\
-├─ data\writ.db            # 本地数据库（schema v6）：设置、项目/注册表缓存、用量索引与聚合索引、技能等级/分级元数据、备份索引
+├─ data\writ.db            # 本地数据库（schema v7）：设置、项目/注册表缓存、用量索引/回合/打磨、分类/口碑/评鉴/自动规则、备份索引
 ├─ opencode-injection.json # OpenCode 注入状态文件（默认技能/项目注入集合，插件热重载）
 ├─ config.json            # API token、默认值、injection 配置、外观配置（数据库镜像）
 ├─ projects.json          # 项目索引（数据库镜像）
@@ -437,6 +446,9 @@ writ skills update <key> --body-file body.md --name "..." --description "..."
 writ skills create my-skill --name "My Skill" --description "..." --scope global
 writ skills create my-skill --name "..." --description "..." --scope project --project D:\path\to\project --body-file SKILL.md --files files.json
 writ skills validate <key> [--project <idOrPath>]
+writ skills classify <key> [--tier 器术] [--domains Android,数据库] [--scenarios 学习/作业] [--clear] [--project <idOrPath>] [--json]
+writ skills classification export <file> [--overwrite] [--json]
+writ skills classification import <file> [--mode keep-local|prefer-incoming] [--project-map old=new]... [--dry-run] [--json]
 writ skills trash <key> --confirm
 writ injection status [--json]
 writ injection sync [--json]     # 与 repair 同义：幂等迁移、强制重建状态并安装/修复注入插件
@@ -644,8 +656,9 @@ node dist/cli/writ.cjs doctor
 - 深度验证会创建一个 OpenCode 会话，依赖 OpenCode 服务和免费模型可用
 - 用量统计读取 OpenCode 内部会话表；OpenCode 升级改表时会降级为“不支持”
 - 用量统计只能看到工具级文件访问，技能正文内嵌内容不产生文件级记录；本地索引只保存技能内派生路径，不保存完整命令
-- 语义化版本升级时的数据迁移会重建 `usage_file_touches` 派生表并触发下一次扫描重算文件明细；数据库 schema v5 增加用量聚合覆盖索引，迁移先处理 v3 旧表再建索引，不索引旧表缺失列；schema v6 新增 `skill_classifications` 独立分类表（不写 SKILL.md、不依赖缓存表），历史调用事件不因源库 rowid 下降而自动删除
-- 技能等级与分级是羽书本地元数据：等级只按累计调用次数派生、不落库、不排名；分级/方向/场景可人工修改，老技能补录不覆盖已有记录；分类随 `writ.db` 数据库备份走，技能 zip 备份不含分类，也不自动影响技能的启用或注入
+- 语义化版本升级时的数据迁移会重建 `usage_file_touches` 派生表并触发下一次扫描重算文件明细；数据库 schema v5 增加用量聚合覆盖索引，迁移先处理 v3 旧表再建索引，不索引旧表缺失列；schema v6 新增 `skill_classifications` 独立分类表（不写 SKILL.md、不依赖缓存表），历史调用事件不因源库 rowid 下降而自动删除；schema v7 新增 `usage_episodes`/`usage_episode_dirty`（触发器自动登记脏分组）、`skill_maintenance_events`、`skill_reputation`、`skill_evaluations`、`injection_rules` 及应用/豁免表，迁移同时归并已知方向别名并从旧事件回填回合
+- 技能等级与分级是羽书本地元数据：等级只按累计使用回合派生、不落库、不排名；分级/方向/场景可人工修改，老技能补录不覆盖已有记录；分类随 `writ.db` 数据库备份走，技能 zip 备份不含分类；自动启用/注入规则默认空、需预览并显式启用，只自动加入、不删除手动项，手动移出记豁免，不自动重启 OpenCode
+- 人工口碑与模型评鉴只在本地数据库：模型评鉴必须显式确认，临时快照用后清理，不自动修改分类、启用或注入，也不随分类导出文件迁移
 - 资源页中的项目资源是按命令行路径的近似归属，不提供 cgroup 式精确核算；无权限进程只显示受限/无权限
 - 资源页只读，不提供结束进程、调整优先级或按需提权
 - 目前只在 Windows 11 上完成实测；资源采集器使用 PowerShell 5.1 与 Windows 10/11 可用的标准 CIM 类，但未在 Windows 10 实机单独验证

@@ -149,3 +149,15 @@ CREATE TABLE usage_file_touches (
 - **人工与补录**：`origin` 为 `creator/backfill/manual`；补录只填未分档记录，已有任何记录跳过；人工局部更新/覆盖/清除并标记 `manual`；`set_skill_classification` 只改数据库，不要求技能可写文件；未知归属不落 `global` 兜底。项目技能需要项目上下文；空更新/非法分级/超限标签/未知场景返回 `VALIDATION_ERROR`，创建时在建文件前拒绝。
 - **接口与 GUI**：core 提供校验/读写/挂载；MCP 新增 `set_skill_classification`（工具总数 45），`create_skill/list_skills/get_skill` 透出 `classification`；REST 创建技能同步接受可选字段、OpenAPI 补描述；CLI 读取表格显示分级。IPC 新增 `skills:set-classification`/`skills:clear-classification`；GUI 卡片显示套印与“境界 · 次数”，详情头部显示套印、信息页签提供分级/标签编辑（含清空/来源/更新时间/过期提示），用量页签显示境界；编辑器不因只读来源禁用、独立于文件编辑状态并带上下文守卫。
 - **验证**：新增 `tests/unit/skill-classification.test.ts`（共享校验/提示词/等级/DB v5→v6/创建/缓存/项目移动/同 ID 隔离/人工保护/只读内置分类）；扩展 `mcp.test.ts`、`api-validation.test.ts`，schema 版本断言更新为 6。全量 **46 个测试文件 / 292 个用例通过**，`typecheck`、`build` 通过。老技能全来源补录由开发代理在功能验收后执行并交用户复核。
+
+## 10. 0.8.1 扩展口径（2026-12-24）
+
+- **等级口径切换**：等级改按“使用回合”派生：同一 `(source, session, skill)` 内显式激活与读用型触达（`read/grep/glob`）按时间排序，间隔 ≤15 分钟合并；同一回合内 `@` 后模型再加载只算一次；`shell` 近似不进入等级。旧 `calls/modelCalls/userMentions/otherCalls/fileTouches` 保留作明细；阈值不变。旧索引升级时从现有事件/触达回填，清空/重建/取消/崩溃后靠 `usage_episode_dirty` 触发器与扫描收尾补算；`getUsageOverviewFromDb` 用持久 `usage_episodes` 聚合。
+- **打磨足迹**：OpenCode `edit/write` 维护回合与羽书内成功写入事件（`create/update/write_file/create_file/delete_file/restore`）按 15 分钟归并；`create` 记为创制不计打磨；本地日志 best-effort、失败不回滚技能写入。仅详情用量页签展示，卡片不加徽标；文案不称“优化次数”。
+- **方向词表与提示词 v2**：规范词表 15 类 + 别名映射（`src/shared/skill-domains.ts`）；保存/导入统一规范化，未知自定义保留；v7 迁移只归并已有记录中的已知别名，不改来源/规则版本；`SKILL_CLASSIFICATION_RULE_VERSION=2`，提示词 v2 强调单字优先、双字克制、方向从词表选、场景别全选；旧记录不自动重判。套印双字改为等大并排，去掉右下小字。
+- **五阁/筛选/视觉/图谱**：新增“五阁”页（`Ctrl+8`）与 `pavilions` 视图；复杂筛选覆盖次字/方向/场景/形态/来源/状态/境界/口碑与排序；派生形态/状态阈值在 shared；半径尺、进度条动画、套印光泽遵守 reduced-motion；关系图谱由共享方向/场景/同套印或共同内核/共同项目启用构造确定性边，非模型语义相似，无新表。
+- **口碑与模型评鉴**：schema v7 新增 `skill_reputation` 与 `skill_evaluations`；口碑 1–5 档 + ≤500 短评；评鉴必须显式确认，通过 `opencode run --file <临时快照> --archived`（不支持时降级回退）实现，快照 SKILL.md 截断至 60,000 字符并只含文件清单；结果结构化存储、每技能保留 20 条，`content_hash` 变化仅提示 stale；不自动改分类/口碑/启用/注入，不新增 MCP 评鉴工具。
+- **自动启用/注入规则**：schema v7 新增 `injection_rules`、`injection_rule_applications(auto_added)`、`injection_rule_exclusions`；条件主范围/次字/方向/场景/最低境界，字段间 AND、列表内 OR，至少一个条件；默认空且停用。UI 启用规则前必须预览；只自动加入，不删除手动项；不再满足/停用只移除该规则自动加入项；手动移出记豁免且不自动加回，可显式清除豁免；项目 `syncEnabled=false` 跳过；锁顺序以新的 `auto-injection` 锁最外层，不嵌套 usage 锁内调用；不自动重启 OpenCode。触发生命周期：启动、分类变更/创建/导入、用量扫描/重建、规则 CRUD/手动重算。
+- **CLI/REST/跨机分类**：CLI 新增 `skills classify` 与 `skills classification export/import`；REST 新增 `PUT/DELETE /api/v1/skills/{key}/classification` 并更新 OpenAPI；导出 JSON 仅含分类元数据（无路径/正文/口碑/评鉴），导入默认 keep-local、支持显式 prefer-incoming 与 project-map，记录级非法跳过；写入单事务，导入后触发规则重算。
+- **schema v7 迁移**：新增全部 0.8.1 表与触发器；事务内归并已知方向别名、从旧事件重建回合；真实库升级前单独备份（当前迁移代码不自动快照）；失败回滚由迁移单测验证。
+- **验证**：`typecheck`；全量 Vitest **53 个测试文件 / 315 个用例**通过（新增用量回合、打磨、分类导出导入、口碑/评鉴、自动规则、洞察纯函数、REST+CLI 分类用例；既有分类/版本期望随 v2/v7 更新）；`npm run build` 通过；安装版与真实库副本迁移验证记录见交付说明。

@@ -56,7 +56,7 @@ describe('schema v2 project path range backfill', () => {
 
     const migrated = await openDatabase(dbPath)
     const version = Number((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-    expect(version).toBe(6)
+    expect(version).toBe(7)
     const ranges = listProjectPathRanges(migrated)
     const reused = ranges.filter((item) => item.pathKey === 'd:/work/reused')
     expect(reused.length).toBeGreaterThanOrEqual(2)

@@ -48,6 +48,8 @@ interface AppState {
   skillsSelectedKey: string | null
   navigationGuard: (() => boolean) | null
   usageBySkillId: Record<string, number>
+  usageLastUsedBySkillId: Record<string, number>
+  usageLastMaintainedBySkillId: Record<string, number>
   usageTotal: number
   usageLoading: boolean
   usageLoadedAt: number
@@ -66,7 +68,7 @@ interface AppState {
   goBack(): boolean
   goForward(): boolean
   openProject(id: string): void
-  openSkill(key: string, tab?: 'usage'): void
+  openSkill(key: string, tab?: 'usage' | 'review'): void
   closeSkill(): void
   setSkillsFilter(patch: Partial<SkillsFilter>): void
   setSkillsScrollTop(value: number): void
@@ -107,6 +109,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   skillsSelectedKey: null,
   navigationGuard: null,
   usageBySkillId: {},
+  usageLastUsedBySkillId: {},
+  usageLastMaintainedBySkillId: {},
   usageTotal: 0,
   usageLoading: false,
   usageLoadedAt: 0,
@@ -208,19 +212,34 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   applyUsage(overview) {
     const counts: Record<string, number> = {}
+    const lastUsed: Record<string, number> = {}
+    const lastMaintained: Record<string, number> = {}
     for (const skill of overview.skills) {
-      if (skill.calls > 0) counts[skill.skillId] = skill.calls
+      const value = skill.useEpisodes ?? skill.calls
+      if (value > 0) counts[skill.skillId] = value
+      if (skill.lastUsedAt) lastUsed[skill.skillId] = skill.lastUsedAt
+      if (skill.lastMaintainedAt) lastMaintained[skill.skillId] = skill.lastMaintainedAt
     }
+    const total = overview.totals.useEpisodes ?? overview.totals.calls
     set({
       usageBySkillId: counts,
-      usageTotal: overview.totals.calls,
+      usageLastUsedBySkillId: lastUsed,
+      usageLastMaintainedBySkillId: lastMaintained,
+      usageTotal: total,
       usageLoadedAt: Date.now(),
       usageLoading: false
     })
   },
 
   clearUsage() {
-    set({ usageBySkillId: {}, usageTotal: 0, usageLoadedAt: 0, usageLoading: false })
+    set({
+      usageBySkillId: {},
+      usageLastUsedBySkillId: {},
+      usageLastMaintainedBySkillId: {},
+      usageTotal: 0,
+      usageLoadedAt: 0,
+      usageLoading: false
+    })
   },
 
   navigate(view) {

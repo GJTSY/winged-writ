@@ -1,6 +1,7 @@
 export type View =
   | { name: 'skills' }
-  | { name: 'skill'; key: string; tab?: 'usage' }
+  | { name: 'skill'; key: string; tab?: 'usage' | 'review' }
+  | { name: 'pavilions' }
   | { name: 'defaults' }
   | { name: 'projects' }
   | { name: 'project'; id: string }

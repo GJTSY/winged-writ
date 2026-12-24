@@ -15,11 +15,12 @@ const RANGES = [
 type SortKey = 'calls' | 'files' | 'last'
 
 function sortSkills(skills: SkillUsageStats[], key: SortKey): SkillUsageStats[] {
+  const episodes = (skill: SkillUsageStats): number => skill.useEpisodes ?? skill.calls
   return [...skills].sort((a, b) => {
     if (a.matched !== b.matched) return a.matched ? -1 : 1
-    if (key === 'files') return b.fileTouches - a.fileTouches || b.calls - a.calls
-    if (key === 'last') return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || b.calls - a.calls
-    return b.calls - a.calls || b.fileTouches - a.fileTouches
+    if (key === 'files') return b.fileTouches - a.fileTouches || episodes(b) - episodes(a)
+    if (key === 'last') return (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || episodes(b) - episodes(a)
+    return episodes(b) - episodes(a) || b.fileTouches - a.fileTouches
   })
 }
 
@@ -145,7 +146,10 @@ export function UsagePage(): ReactNode {
     () => new Map(allSkills.filter((skill) => !skill.shadowed).map((skill) => [skill.id, skill.key])),
     [allSkills]
   )
-  const maxCalls = useMemo(() => Math.max(1, ...skills.map((skill) => skill.calls)), [skills])
+  const maxCalls = useMemo(
+    () => Math.max(1, ...skills.map((skill) => skill.useEpisodes ?? skill.calls)),
+    [skills]
+  )
   const totals = data?.totals
 
   const openDataDir = async () => {
@@ -163,7 +167,7 @@ export function UsagePage(): ReactNode {
           <div className="page-eyebrow">Usage</div>
           <h1 className="page-title">用量统计</h1>
           <p className="page-subtitle">
-            读取本机 OpenCode 会话数据库，统计技能调用和技能目录内的文件访问。只读，不修改技能文件，不上传数据。
+            读取本机 OpenCode 会话数据库，统计技能使用回合、显式调用、技能目录文件访问与打磨足迹。只读，不修改技能文件，不上传数据。
           </p>
         </div>
         <div className="header-actions">
@@ -200,7 +204,7 @@ export function UsagePage(): ReactNode {
         <span className="spacer" />
         <div className="chip-row">
           <button type="button" className={`chip ${sort === 'calls' ? 'active' : ''}`} onClick={() => setSort('calls')}>
-            按调用
+            按使用回合
           </button>
           <button type="button" className={`chip ${sort === 'files' ? 'active' : ''}`} onClick={() => setSort('files')}>
             按文件
@@ -298,12 +302,14 @@ export function UsagePage(): ReactNode {
 
       {totals ? (
         <div className="stat-grid mb-4">
-          <Stat label="技能调用" value={totals.calls} />
+          <Stat label="使用回合" value={totals.useEpisodes ?? totals.calls} />
+          <Stat label="显式调用" value={totals.calls} />
           <Stat label="模型加载" value={totals.modelCalls} />
           <Stat label="用户 @ 提及" value={totals.userMentions} />
+          <Stat label="打磨" value={totals.maintenanceEpisodes ?? 0} />
           <Stat label="文件触达" value={totals.fileTouches} />
           <Stat label="使用过的技能" value={totals.skillsUsed} />
-          <Stat label="最近调用" value={relativeTime(totals.lastUsedAt)} small />
+          <Stat label="最近使用" value={relativeTime(totals.lastUsedAt)} small />
         </div>
       ) : null}
 
@@ -322,10 +328,10 @@ export function UsagePage(): ReactNode {
                 <div className="usage-row usage-head">
                   <span>技能</span>
                   <span>范围</span>
-                  <span className="text-right">调用</span>
-                  <span className="text-right">模型 / 用户</span>
+                  <span className="text-right">使用回合</span>
+                  <span className="text-right">显式（模型 / @）</span>
                   <span className="text-right">文件</span>
-                  <span className="text-right">最近调用</span>
+                  <span className="text-right">最近使用</span>
                 </div>
                 {skills.map((skill) => {
                   const skillKey = skill.skillKey ?? skillKeyById.get(skill.skillId)
@@ -352,9 +358,13 @@ export function UsagePage(): ReactNode {
                         <div className="mono mt-0.5 truncate text-[10px] text-[var(--muted-2)]">
                           {skill.skillId}
                         </div>
-                        {skill.calls > 0 ? (
+                        {(skill.useEpisodes ?? skill.calls) > 0 ? (
                           <div className="usage-bar mt-1.5">
-                            <span style={{ width: `${Math.max(4, (skill.calls / maxCalls) * 100)}%` }} />
+                            <span
+                              style={{
+                                width: `${Math.max(4, ((skill.useEpisodes ?? skill.calls) / maxCalls) * 100)}%`
+                              }}
+                            />
                           </div>
                         ) : null}
                       </div>
@@ -365,9 +375,9 @@ export function UsagePage(): ReactNode {
                           <Badge tone="slate">未知</Badge>
                         )}
                       </div>
-                      <div className="text-right font-[650]">{skill.calls}</div>
+                      <div className="text-right font-[650]">{skill.useEpisodes ?? skill.calls}</div>
                       <div className="text-right text-[11px] text-[var(--muted)]">
-                        {skill.modelCalls} / {skill.userMentions}
+                        {skill.calls}（{skill.modelCalls} / {skill.userMentions}）
                       </div>
                       <div className="text-right font-[600]">{skill.fileTouches}</div>
                       <div className="text-right text-[11px] text-[var(--muted)]">
@@ -399,8 +409,8 @@ export function UsagePage(): ReactNode {
       ) : null}
 
       <div className="mt-4 text-[11px] leading-relaxed text-[var(--muted-2)]">
-        调用 = 模型通过 skill 工具成功加载 + 用户 @ 技能；仅出现在可用技能列表不算调用。
-        文件触达 = 技能目录内被 read/edit/write/grep/glob 或 shell 命令明确引用的文件；shell 为近似匹配。
+        使用回合 = 显式调用（模型通过 skill 工具成功加载 + 用户 @ 技能）与读用型文件访问（read/grep/glob）按 15 分钟归并后的次数，是等级唯一口径；shell 近似匹配不计入等级。
+        打磨 = 对话内 edit/write 与羽书内更新按 15 分钟归并后的次数；文件触达保留原始文件访问量，仅供足迹参考。
       </div>
     </div>
   )

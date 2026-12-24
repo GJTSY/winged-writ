@@ -11,6 +11,10 @@ import {
   skillClassificationOriginLabel,
   type SkillTierChar
 } from '../../../shared/skill-classification'
+import {
+  canonicalizeSkillDomain,
+  SKILL_DOMAIN_VOCABULARY
+} from '../../../shared/skill-domains'
 import { relativeTime } from '../lib/format'
 import { useAppStore } from '../store'
 import { Badge, Button, Callout, Field } from './ui'
@@ -75,16 +79,16 @@ export function SkillClassificationEditor({
   const appendDomains = (base: string[], values: string[]): { next: string[]; error?: string } => {
     const next = [...base]
     for (const raw of values) {
-      const value = raw.trim()
-      if (!value) continue
-      if (value.length > SKILL_CLASSIFICATION_MAX_DOMAIN_LENGTH) {
+      const canonical = canonicalizeSkillDomain(raw.trim())
+      if (!canonical) continue
+      if (canonical.length > SKILL_CLASSIFICATION_MAX_DOMAIN_LENGTH) {
         return { next, error: `方向标签最长 ${SKILL_CLASSIFICATION_MAX_DOMAIN_LENGTH} 个字符` }
       }
-      if (next.some((item) => item.toLowerCase() === value.toLowerCase())) continue
+      if (next.some((item) => item.toLowerCase() === canonical.toLowerCase())) continue
       if (next.length >= SKILL_CLASSIFICATION_MAX_DOMAINS) {
         return { next, error: `方向标签最多 ${SKILL_CLASSIFICATION_MAX_DOMAINS} 个` }
       }
-      next.push(value)
+      next.push(canonical)
     }
     return { next }
   }
@@ -95,6 +99,13 @@ export function SkillClassificationEditor({
     setError(result.error ?? null)
     setDomains(result.next)
     setDomainDraft('')
+  }
+
+  const addVocabularyDomain = (value: string) => {
+    if (!value) return
+    const result = appendDomains(domains, [value])
+    setError(result.error ?? null)
+    setDomains(result.next)
   }
 
   const handleDomainKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -186,7 +197,7 @@ export function SkillClassificationEditor({
         <div>
           <div className="panel-title">分级与标签</div>
           <div className="panel-subtitle">
-            分级只表示适用半径与性质，不代表高低、质量或强弱；等级按累计调用次数另行统计
+            分级只表示适用半径与性质，不代表高低、质量或强弱；等级按累计使用回合另行统计，不自动影响启用或注入
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 justify-end">
@@ -271,7 +282,10 @@ export function SkillClassificationEditor({
           </div>
         </div>
 
-        <Field label="方向 / 领域标签" hint="1–3 个短标签，如 Android、数据库、前端">
+        <Field
+          label="方向 / 领域标签"
+          hint="1–3 个短标签；优先从规范词表选择，常见别名会自动归并，也允许自定义短标签"
+        >
           <div className="domain-editor">
             {domains.map((domain) => (
               <span key={domain} className="domain-chip">
@@ -287,12 +301,13 @@ export function SkillClassificationEditor({
             ))}
             <input
               className="input domain-input"
+              list="skill-domain-vocab-options"
               value={domainDraft}
               disabled={domains.length >= SKILL_CLASSIFICATION_MAX_DOMAINS}
               placeholder={
                 domains.length >= SKILL_CLASSIFICATION_MAX_DOMAINS
                   ? '已达 3 个'
-                  : '输入标签后回车或逗号添加'
+                  : '选择或输入标签后回车/逗号添加'
               }
               onChange={(event) => setDomainDraft(event.target.value)}
               onKeyDown={handleDomainKeyDown}
@@ -300,9 +315,36 @@ export function SkillClassificationEditor({
                 if (domainDraft.trim()) addDomain()
               }}
             />
+            <datalist id="skill-domain-vocab-options">
+              {SKILL_DOMAIN_VOCABULARY.map((domain) => (
+                <option key={domain} value={domain} />
+              ))}
+            </datalist>
             <Button size="sm" variant="ghost" onClick={addDomain} disabled={!domainDraft.trim() || domains.length >= 3}>
               <Plus /> 添加
             </Button>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] text-[var(--muted-2)]">规范词表快捷添加：</span>
+            <select
+              className="select max-w-[150px]"
+              value=""
+              disabled={domains.length >= SKILL_CLASSIFICATION_MAX_DOMAINS}
+              aria-label="从规范词表添加方向标签"
+              onChange={(event) => {
+                addVocabularyDomain(event.target.value)
+                event.target.value = ''
+              }}
+            >
+              <option value="">选择方向…</option>
+              {SKILL_DOMAIN_VOCABULARY.filter(
+                (domain) => !domains.some((item) => item.toLowerCase() === domain.toLowerCase())
+              ).map((domain) => (
+                <option key={domain} value={domain}>
+                  {domain}
+                </option>
+              ))}
+            </select>
           </div>
         </Field>
 

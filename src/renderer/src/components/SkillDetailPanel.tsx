@@ -14,10 +14,16 @@ import {
   FolderTree,
   Info,
   Save,
+  Star,
   Trash2,
   X
 } from 'lucide-react'
-import type { SkillDetail, SkillFileInfo, SkillUsageResult } from '../../../shared/types'
+import type {
+  SkillDetail,
+  SkillFileInfo,
+  SkillMaintenanceSummary,
+  SkillUsageResult
+} from '../../../shared/types'
 import { deriveSkillUsageLevel } from '../../../shared/skill-level'
 import { cn, formatBytes, relativeTime, scopeLabel, scopeTone, shortPath } from '../lib/format'
 import { useAppStore } from '../store'
@@ -26,8 +32,12 @@ import { CodeEditor } from './CodeEditor'
 import { MarkdownPreview } from './MarkdownPreview'
 import { SkillClassificationEditor } from './SkillClassificationEditor'
 import { SkillTierSeal } from './SkillTierSeal'
+import { SkillRadiusRuler } from './SkillRadiusRuler'
+import { SkillRealmProgress } from './SkillRealmProgress'
+import { SkillMaintenancePanel } from './SkillMaintenancePanel'
+import { SkillReviewPanel } from './SkillReviewPanel'
 
-type DetailTab = 'prompt' | 'code' | 'references' | 'info' | 'usage'
+type DetailTab = 'prompt' | 'code' | 'references' | 'info' | 'usage' | 'review'
 
 function languageOf(file?: SkillFileInfo | null): string {
   return (file?.ext ?? '').replace('.', '').toLowerCase()
@@ -80,7 +90,7 @@ export function SkillDetailPanel({
 }: {
   skillKey: string
   projectPath?: string
-  initialTab?: 'usage'
+  initialTab?: 'usage' | 'review'
   backLabel?: string
   onClose: () => void
   onChanged?: () => void
@@ -111,9 +121,12 @@ export function SkillDetailPanel({
   const [deleting, setDeleting] = useState(false)
   const [usage, setUsage] = useState<SkillUsageResult | null>(null)
   const [usageLoading, setUsageLoading] = useState(false)
+  const [maintenance, setMaintenance] = useState<SkillMaintenanceSummary | null>(null)
+  const [maintenanceLoading, setMaintenanceLoading] = useState(false)
   const detailSeqRef = useRef(0)
   const fileSeqRef = useRef(0)
   const usageSeqRef = useRef(0)
+  const maintenanceSeqRef = useRef(0)
   const contextRef = useRef({ skillKey, projectPath })
   contextRef.current = { skillKey, projectPath }
   const selectedFileRef = useRef<SkillFileInfo | null>(selectedFile)
@@ -122,7 +135,8 @@ export function SkillDetailPanel({
   const dirty = metaDirty || bodyDirty || rawDirty || fileDirty
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
-  const usageLevel = usage?.skill ? deriveSkillUsageLevel(usage.skill.calls) : null
+  const usageEpisodeCount = usage?.skill ? (usage.skill.useEpisodes ?? usage.skill.calls) : 0
+  const usageLevel = usage?.skill ? deriveSkillUsageLevel(usageEpisodeCount) : null
 
   const isCurrentContext = (context: { skillKey: string; projectPath?: string }): boolean =>
     contextRef.current.skillKey === context.skillKey &&
@@ -160,6 +174,7 @@ export function SkillDetailPanel({
   useEffect(() => {
     fileSeqRef.current += 1
     usageSeqRef.current += 1
+    maintenanceSeqRef.current += 1
     selectedFileRef.current = null
     setSelectedFile(null)
     setFileContent('')
@@ -176,11 +191,14 @@ export function SkillDetailPanel({
     setPromptMode('editor')
     setUsage(null)
     setUsageLoading(false)
+    setMaintenance(null)
+    setMaintenanceLoading(false)
     void load()
     return () => {
       detailSeqRef.current += 1
       fileSeqRef.current += 1
       usageSeqRef.current += 1
+      maintenanceSeqRef.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [skillKey, projectPath])
@@ -219,6 +237,29 @@ export function SkillDetailPanel({
     }
   }, [tab, detail?.id])
 
+  useEffect(() => {
+    if (tab !== 'usage' || !detail) return
+    const seq = maintenanceSeqRef.current + 1
+    maintenanceSeqRef.current = seq
+    const context = { skillKey, projectPath }
+    setMaintenanceLoading(true)
+    void window.writ.skills
+      .maintenance(skillKey, projectPath)
+      .then((result) => {
+        if (maintenanceSeqRef.current === seq && isCurrentContext(context)) setMaintenance(result)
+      })
+      .catch(() => {
+        if (maintenanceSeqRef.current === seq && isCurrentContext(context)) setMaintenance(null)
+      })
+      .finally(() => {
+        if (maintenanceSeqRef.current === seq) setMaintenanceLoading(false)
+      })
+    return () => {
+      if (maintenanceSeqRef.current === seq) maintenanceSeqRef.current += 1
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, detail?.id, skillKey, projectPath])
+
   const loadUsage = async () => {
     if (!detail) return
     const seq = ++usageSeqRef.current
@@ -228,6 +269,9 @@ export function SkillDetailPanel({
       const result = await window.writ.usage.skill(detail.id, { force: true })
       if (seq !== usageSeqRef.current || !isCurrentContext(context)) return
       setUsage(result)
+      const maintenanceResult = await window.writ.skills.maintenance(skillKey, projectPath).catch(() => null)
+      if (seq !== usageSeqRef.current || !isCurrentContext(context)) return
+      if (maintenanceResult) setMaintenance(maintenanceResult)
     } catch (error) {
       if (seq === usageSeqRef.current && isCurrentContext(context)) {
         notify(error instanceof Error ? error.message : String(error), 'error')
@@ -584,8 +628,10 @@ export function SkillDetailPanel({
       id: 'usage',
       label: '用量',
       icon: <BarChart3 />,
-      badge: usage?.skill?.calls ? <span className="nav-count">{usage.skill.calls}</span> : undefined
-    }
+      badge:
+        usageEpisodeCount > 0 ? <span className="nav-count">{usageEpisodeCount}</span> : undefined
+    },
+    { id: 'review', label: '评鉴', icon: <Star /> }
   ]
 
   return (
@@ -630,6 +676,7 @@ export function SkillDetailPanel({
           </div>
           <div className="mono mt-1 text-[11px] text-[var(--muted-2)]">{detail.id}</div>
           <div className="mt-2 max-w-[900px] text-[12px] text-[var(--muted)]">{detail.description}</div>
+          <SkillRadiusRuler tier={detail.classification?.tier} className="mt-3" />
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {hasRealPath ? (
@@ -1265,12 +1312,19 @@ export function SkillDetailPanel({
               <>
                 <div className="stat-grid">
                   <Stat label="等级境界" value={usageLevel?.label ?? '—'} />
-                  <Stat label="总调用" value={usage.skill.calls} />
+                  <Stat label="使用回合" value={usage.skill.useEpisodes} />
+                  <Stat label="显式调用" value={usage.skill.calls} />
                   <Stat label="模型加载" value={usage.skill.modelCalls} />
                   <Stat label="用户 @ 提及" value={usage.skill.userMentions} />
+                  <Stat
+                    label="打磨"
+                    value={maintenance?.episodes ?? usage.skill.maintenanceEpisodes}
+                  />
                   <Stat label="文件触达" value={usage.skill.fileTouches} />
-                  <Stat label="最近调用" value={relativeTime(usage.skill.lastUsedAt)} small />
+                  <Stat label="最近使用" value={relativeTime(usage.skill.lastUsedAt)} small />
                 </div>
+
+                <SkillRealmProgress episodes={usage.skill.useEpisodes} />
 
                 {usage.skill.scope === 'builtin' ||
                 usage.skill.scope === 'mcp' ||
@@ -1281,12 +1335,18 @@ export function SkillDetailPanel({
                   </Callout>
                 ) : null}
 
+                <SkillMaintenancePanel
+                  summary={maintenance ?? undefined}
+                  loading={maintenanceLoading}
+                  onRefresh={() => void loadUsage()}
+                />
+
                 <div className="panel">
                   <div className="panel-header">
                     <div>
                       <div className="panel-title">文件访问</div>
                       <div className="panel-subtitle">
-                        读取、编辑、写入、搜索和命令行引用的技能内文件
+                        技能目录内被查看、写入、搜索或命令行近似引用的文件（编辑/写入归入打磨）
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1332,7 +1392,7 @@ export function SkillDetailPanel({
                       </div>
                     ) : (
                       <div className="text-[12px] text-[var(--muted)]">
-                        没有记录到附属文件访问。技能正文加载次数已经计入上面的“总调用”。
+                        没有记录到文件访问。技能正文加载次数已计入上面的“显式调用”；只读或查看参考文件会形成使用回合。
                       </div>
                     )}
                   </div>
@@ -1354,12 +1414,14 @@ export function SkillDetailPanel({
                 ) : null}
 
                 <div className="text-[11px] text-[var(--muted-2)]">
-                  数据来自本机 OpenCode 会话数据库，只读；不包含提示词正文或工具输出。
+                  数据来自本机 OpenCode 会话数据库，只读；不包含提示词正文或工具输出。使用回合按 15 分钟内的显式调用与读用型文件访问归并。
                 </div>
               </>
             ) : null}
           </div>
         ) : null}
+
+        {tab === 'review' ? <SkillReviewPanel skillKey={skillKey} projectPath={projectPath} /> : null}
       </div>
 
       <Modal

@@ -9,12 +9,21 @@ import type {
   ActivationStatus,
   AppBootstrap,
   AppConfig,
+  AutoInjectionApplySummary,
+  AutoInjectionPreview,
+  AutoInjectionRule,
+  AutoInjectionRuleInput,
+  AutoInjectionRuleSaveResult,
+  ClassificationExportResult,
+  ClassificationImportOptions,
+  ClassificationImportPreview,
   CreateProjectInput,
   CreateSkillInput,
   CreateSkillResult,
   DatabaseInfo,
   DiagnosticsInfo,
   DirectoryInspection,
+  EvaluateSkillInput,
   ImportProjectInput,
   InjectionStatus,
   IntroValidationResult,
@@ -41,7 +50,12 @@ import type {
   SkillBackupRestoreResult,
   SkillBackupSummary,
   SkillDetail,
+  SkillEvaluation,
   SkillFileContent,
+  SkillMaintenanceSummary,
+  SkillPreference,
+  SkillPreferenceInput,
+  SkillReviewData,
   SkillSummary,
   SkillUsageResult,
   SkillSourceInfo,
@@ -161,6 +175,26 @@ export interface WritApi {
       projectPath?: string
     ): Promise<SkillClassification>
     clearClassification(key: string, projectPath?: string): Promise<void>
+    maintenance(key: string, projectPath?: string, query?: { days?: number }): Promise<SkillMaintenanceSummary>
+    review(key: string, projectPath?: string): Promise<SkillReviewData>
+    setPreference(key: string, input: SkillPreferenceInput, projectPath?: string): Promise<SkillPreference>
+    clearPreference(key: string, projectPath?: string): Promise<void>
+    evaluate(key: string, input: EvaluateSkillInput, projectPath?: string): Promise<SkillEvaluation>
+  }
+  classifications: {
+    chooseExportPath(defaultName?: string): Promise<string | null>
+    chooseImportFile(): Promise<string | null>
+    export(path: string, options?: { overwrite?: boolean }): Promise<ClassificationExportResult>
+    previewImport(path: string, options?: ClassificationImportOptions): Promise<ClassificationImportPreview>
+    import(path: string, options?: ClassificationImportOptions): Promise<ClassificationImportPreview>
+  }
+  autoRules: {
+    list(): Promise<AutoInjectionRule[]>
+    preview(input: AutoInjectionRuleInput, id?: string): Promise<AutoInjectionPreview>
+    save(input: AutoInjectionRuleInput, id?: string): Promise<AutoInjectionRuleSaveResult>
+    remove(id: string): Promise<AutoInjectionApplySummary>
+    resetExclusions(id: string): Promise<AutoInjectionApplySummary>
+    reconcile(): Promise<AutoInjectionApplySummary>
   }
   projects: {
     list(): Promise<ProjectSummary[]>
@@ -287,6 +321,24 @@ export const IPC = {
   skillsTrash: 'skills:trash',
   skillsSetClassification: 'skills:set-classification',
   skillsClearClassification: 'skills:clear-classification',
+  skillsMaintenance: 'skills:maintenance',
+  skillsReview: 'skills:review',
+  skillsSetPreference: 'skills:set-preference',
+  skillsClearPreference: 'skills:clear-preference',
+  skillsEvaluate: 'skills:evaluate',
+
+  classificationsChooseExportPath: 'classifications:choose-export-path',
+  classificationsChooseImportFile: 'classifications:choose-import-file',
+  classificationsExport: 'classifications:export',
+  classificationsPreviewImport: 'classifications:preview-import',
+  classificationsImport: 'classifications:import',
+
+  autoRulesList: 'auto-rules:list',
+  autoRulesPreview: 'auto-rules:preview',
+  autoRulesSave: 'auto-rules:save',
+  autoRulesRemove: 'auto-rules:remove',
+  autoRulesResetExclusions: 'auto-rules:reset-exclusions',
+  autoRulesReconcile: 'auto-rules:reconcile',
 
   projectsList: 'projects:list',
   projectsSummary: 'projects:summary',

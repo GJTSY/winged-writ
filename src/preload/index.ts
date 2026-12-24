@@ -13,12 +13,21 @@ import type { ProjectDiskUsage, ResourceWatchState } from '../shared/resources.j
 import type {
   AppBootstrap,
   AppConfig,
+  AutoInjectionApplySummary,
+  AutoInjectionPreview,
+  AutoInjectionRule,
+  AutoInjectionRuleInput,
+  AutoInjectionRuleSaveResult,
+  ClassificationExportResult,
+  ClassificationImportOptions,
+  ClassificationImportPreview,
   CreateProjectInput,
   CreateSkillInput,
   CreateSkillResult,
   DatabaseInfo,
   DiagnosticsInfo,
   DirectoryInspection,
+  EvaluateSkillInput,
   ImportProjectInput,
   InjectionStatus,
   IntroValidationResult,
@@ -44,6 +53,11 @@ import type {
   SkillBackupRestoreResult,
   SkillBackupSummary,
   SkillDetail,
+  SkillEvaluation,
+  SkillMaintenanceSummary,
+  SkillPreference,
+  SkillPreferenceInput,
+  SkillReviewData,
   SkillSummary,
   SkillUsageResult,
   UpdateSkillMetaInput,
@@ -122,7 +136,39 @@ const api: WritApi = {
     setClassification: (key: string, input: SkillClassificationPatch, projectPath?: string) =>
       invoke(IPC.skillsSetClassification, key, input, projectPath),
     clearClassification: (key: string, projectPath?: string) =>
-      invoke(IPC.skillsClearClassification, key, projectPath)
+      invoke(IPC.skillsClearClassification, key, projectPath),
+    maintenance: (key: string, projectPath?: string, query?: { days?: number }) =>
+      invoke<SkillMaintenanceSummary>(IPC.skillsMaintenance, key, projectPath, query),
+    review: (key: string, projectPath?: string) =>
+      invoke<SkillReviewData>(IPC.skillsReview, key, projectPath),
+    setPreference: (key: string, input: SkillPreferenceInput, projectPath?: string) =>
+      invoke<SkillPreference>(IPC.skillsSetPreference, key, input, projectPath),
+    clearPreference: (key: string, projectPath?: string) =>
+      invoke<void>(IPC.skillsClearPreference, key, projectPath),
+    evaluate: (key: string, input: EvaluateSkillInput, projectPath?: string) =>
+      invoke<SkillEvaluation>(IPC.skillsEvaluate, key, input, projectPath)
+  },
+  classifications: {
+    chooseExportPath: (defaultName?: string) =>
+      invoke<string | null>(IPC.classificationsChooseExportPath, defaultName),
+    chooseImportFile: () => invoke<string | null>(IPC.classificationsChooseImportFile),
+    export: (path: string, options?: { overwrite?: boolean }) =>
+      invoke<ClassificationExportResult>(IPC.classificationsExport, path, options),
+    previewImport: (path: string, options?: ClassificationImportOptions) =>
+      invoke<ClassificationImportPreview>(IPC.classificationsPreviewImport, path, options),
+    import: (path: string, options?: ClassificationImportOptions) =>
+      invoke<ClassificationImportPreview>(IPC.classificationsImport, path, options)
+  },
+  autoRules: {
+    list: () => invoke<AutoInjectionRule[]>(IPC.autoRulesList),
+    preview: (input: AutoInjectionRuleInput, id?: string) =>
+      invoke<AutoInjectionPreview>(IPC.autoRulesPreview, input, id),
+    save: (input: AutoInjectionRuleInput, id?: string) =>
+      invoke<AutoInjectionRuleSaveResult>(IPC.autoRulesSave, input, id),
+    remove: (id: string) => invoke<AutoInjectionApplySummary>(IPC.autoRulesRemove, id),
+    resetExclusions: (id: string) =>
+      invoke<AutoInjectionApplySummary>(IPC.autoRulesResetExclusions, id),
+    reconcile: () => invoke<AutoInjectionApplySummary>(IPC.autoRulesReconcile)
   },
   projects: {
     list: () => invoke<ProjectSummary[]>(IPC.projectsList),

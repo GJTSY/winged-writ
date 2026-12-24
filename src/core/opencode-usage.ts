@@ -937,10 +937,12 @@ function emptyRange(days: number): UsageRange {
 function emptyTotals(): UsageOverview['totals'] {
   return {
     calls: 0,
+    useEpisodes: 0,
     modelCalls: 0,
     userMentions: 0,
     otherCalls: 0,
     fileTouches: 0,
+    maintenanceEpisodes: 0,
     skillsUsed: 0
   }
 }
@@ -988,10 +990,12 @@ function aggregate(
       scope: ref?.scope,
       matched: Boolean(ref?.matched),
       calls: 0,
+      useEpisodes: 0,
       modelCalls: 0,
       userMentions: 0,
       otherCalls: 0,
       fileTouches: 0,
+      maintenanceEpisodes: 0,
       files: [],
       projects: []
     }

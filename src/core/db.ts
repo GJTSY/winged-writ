@@ -2,12 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { APP_DATA_DIR } from './paths.js'
+import { normalizeStoredDomainLabels } from '../shared/skill-domains.js'
 import { ensureLegacyDataMigrated } from './legacy-migration.js'
 import { pathKey as identityPathKey } from './path-identity.js'
+import { rebuildAllUsageEpisodes } from './usage-episodes.js'
 
 export const DB_DIR = path.join(APP_DATA_DIR, 'data')
 export const DB_PATH = path.join(DB_DIR, 'writ.db')
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 const MISSING_PATH_KEY_PREFIX = '~missing/'
 
 /** 失效项目不占用活动路径：统一用带 id 的 tombstone 作为 path_key。 */
@@ -138,6 +140,80 @@ CREATE TABLE IF NOT EXISTS skill_classifications (
   PRIMARY KEY (owner_kind, owner_id, skill_id)
 );
 
+CREATE TABLE IF NOT EXISTS skill_maintenance_events (
+  id INTEGER PRIMARY KEY,
+  owner_kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT '',
+  skill_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  files_json TEXT NOT NULL DEFAULT '[]',
+  occurred_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS skill_maintenance_events_skill
+  ON skill_maintenance_events(owner_kind, owner_id, skill_id, occurred_at);
+CREATE INDEX IF NOT EXISTS skill_maintenance_events_time
+  ON skill_maintenance_events(occurred_at);
+
+CREATE TABLE IF NOT EXISTS skill_reputation (
+  owner_kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT '',
+  skill_id TEXT NOT NULL,
+  rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  note TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (owner_kind, owner_id, skill_id)
+);
+
+CREATE TABLE IF NOT EXISTS skill_evaluations (
+  id INTEGER PRIMARY KEY,
+  owner_kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT '',
+  skill_id TEXT NOT NULL,
+  content_hash TEXT,
+  model TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  score INTEGER,
+  summary TEXT NOT NULL,
+  strengths_json TEXT NOT NULL DEFAULT '[]',
+  risks_json TEXT NOT NULL DEFAULT '[]',
+  suggestions_json TEXT NOT NULL DEFAULT '[]',
+  evaluated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS skill_evaluations_skill
+  ON skill_evaluations(owner_kind, owner_id, skill_id, evaluated_at DESC);
+
+CREATE TABLE IF NOT EXISTS injection_rules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 0,
+  conditions_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS injection_rules_target
+  ON injection_rules(target_kind, target_id, enabled);
+
+CREATE TABLE IF NOT EXISTS injection_rule_applications (
+  rule_id TEXT NOT NULL REFERENCES injection_rules(id) ON DELETE CASCADE,
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL DEFAULT '',
+  skill_id TEXT NOT NULL,
+  auto_added INTEGER NOT NULL DEFAULT 1,
+  applied_at INTEGER NOT NULL,
+  PRIMARY KEY (rule_id, target_kind, target_id, skill_id)
+);
+
+CREATE TABLE IF NOT EXISTS injection_rule_exclusions (
+  rule_id TEXT NOT NULL REFERENCES injection_rules(id) ON DELETE CASCADE,
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL DEFAULT '',
+  skill_id TEXT NOT NULL,
+  excluded_at INTEGER NOT NULL,
+  PRIMARY KEY (rule_id, target_kind, target_id, skill_id)
+);
+
 CREATE TABLE IF NOT EXISTS usage_sources (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL,
@@ -235,6 +311,87 @@ CREATE TABLE IF NOT EXISTS usage_scan_runs (
   events_found INTEGER NOT NULL DEFAULT 0,
   error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS usage_episodes (
+  id INTEGER PRIMARY KEY,
+  source_id INTEGER NOT NULL REFERENCES usage_sources(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  skill_id TEXT NOT NULL,
+  project_id TEXT,
+  kind TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  explicit_count INTEGER NOT NULL DEFAULT 0,
+  read_count INTEGER NOT NULL DEFAULT 0,
+  write_count INTEGER NOT NULL DEFAULT 0,
+  files_json TEXT NOT NULL DEFAULT '[]',
+  UNIQUE (source_id, session_id, skill_id, kind, started_at, ended_at)
+);
+CREATE INDEX IF NOT EXISTS usage_episode_skill_time
+  ON usage_episodes(skill_id, ended_at);
+CREATE INDEX IF NOT EXISTS usage_episode_project_time
+  ON usage_episodes(project_id, ended_at);
+CREATE INDEX IF NOT EXISTS usage_episode_kind_time
+  ON usage_episodes(kind, ended_at);
+CREATE INDEX IF NOT EXISTS usage_episode_group
+  ON usage_episodes(source_id, session_id, skill_id);
+
+CREATE TABLE IF NOT EXISTS usage_episode_dirty (
+  source_id INTEGER NOT NULL,
+  session_id TEXT NOT NULL,
+  skill_id TEXT NOT NULL,
+  PRIMARY KEY (source_id, session_id, skill_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS usage_events_episode_dirty_ai
+AFTER INSERT ON usage_events
+BEGIN
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (NEW.source_id, NEW.session_id, NEW.skill_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS usage_events_episode_dirty_au
+AFTER UPDATE ON usage_events
+BEGIN
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (NEW.source_id, NEW.session_id, NEW.skill_id);
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (OLD.source_id, OLD.session_id, OLD.skill_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS usage_events_episode_dirty_ad
+AFTER DELETE ON usage_events
+BEGIN
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (OLD.source_id, OLD.session_id, OLD.skill_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS usage_file_touches_episode_dirty_ai
+AFTER INSERT ON usage_file_touches
+WHEN NEW.tool IN ('read', 'grep', 'glob', 'edit', 'write')
+BEGIN
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (NEW.source_id, NEW.session_id, NEW.skill_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS usage_file_touches_episode_dirty_au
+AFTER UPDATE ON usage_file_touches
+WHEN OLD.tool IN ('read', 'grep', 'glob', 'edit', 'write')
+  OR NEW.tool IN ('read', 'grep', 'glob', 'edit', 'write')
+BEGIN
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (NEW.source_id, NEW.session_id, NEW.skill_id);
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (OLD.source_id, OLD.session_id, OLD.skill_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS usage_file_touches_episode_dirty_ad
+AFTER DELETE ON usage_file_touches
+WHEN OLD.tool IN ('read', 'grep', 'glob', 'edit', 'write')
+BEGIN
+  INSERT OR IGNORE INTO usage_episode_dirty (source_id, session_id, skill_id)
+  VALUES (OLD.source_id, OLD.session_id, OLD.skill_id);
+END;
 
 CREATE TABLE IF NOT EXISTS skill_backups (
   id TEXT PRIMARY KEY,
@@ -396,6 +553,10 @@ export function migrateDatabase(db: DatabaseSync): void {
     // v5 adds usage_file_skill_time (created after v3 table migration so old schemas never
     // try to index a skill_id column before it exists).
     // v6 adds skill_classifications (created by SCHEMA_SQL above; independent of skill_cache / SKILL.md).
+    if (current < 7) {
+      normalizeSkillClassificationDomainsV7(db)
+      rebuildAllUsageEpisodes(db)
+    }
     ensureUsagePerformanceIndexes(db)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     db.exec('COMMIT')
@@ -508,6 +669,33 @@ function ensureColumns(db: DatabaseSync): void {
   const names = new Set(table.map((column) => String(column.name)))
   if (!names.has('project_path')) {
     db.exec('ALTER TABLE skill_cache ADD COLUMN project_path TEXT')
+  }
+}
+
+function normalizeSkillClassificationDomainsV7(db: DatabaseSync): void {
+  const rows = db
+    .prepare('SELECT owner_kind, owner_id, skill_id, domains_json FROM skill_classifications')
+    .all() as Array<{ owner_kind?: string; owner_id?: string; skill_id?: string; domains_json?: string }>
+  if (!rows.length) return
+  const update = db.prepare(
+    'UPDATE skill_classifications SET domains_json = ? WHERE owner_kind = ? AND owner_id = ? AND skill_id = ?'
+  )
+  for (const row of rows) {
+    const ownerKind = String(row.owner_kind ?? '')
+    const ownerId = String(row.owner_id ?? '')
+    const skillId = String(row.skill_id ?? '')
+    if (!ownerKind || !skillId) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(String(row.domains_json ?? '[]'))
+    } catch {
+      continue
+    }
+    if (!Array.isArray(parsed)) continue
+    const raw = parsed.filter((item): item is string => typeof item === 'string')
+    const normalized = normalizeStoredDomainLabels(raw)
+    if (JSON.stringify(normalized) === JSON.stringify(raw)) continue
+    update.run(JSON.stringify(normalized), ownerKind, ownerId, skillId)
   }
 }
 

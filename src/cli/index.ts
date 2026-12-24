@@ -7,10 +7,16 @@ import { emptyIntro, detectProjectIntro } from '../core/intro.js'
 import { findProjectRegistration, getProject, listProjects } from '../core/projects.js'
 import { getSkillDetail, scanSkills } from '../core/scanner.js'
 import {
+  clearSkillClassification,
   trashSkill,
+  setSkillClassification,
   updateSkillBody,
   updateSkillMeta
 } from '../core/skills.js'
+import {
+  exportSkillClassifications,
+  importSkillClassifications
+} from '../core/classification-transfer.js'
 import { createSkillWithActivation, validateSkill } from '../core/skill-authoring.js'
 import {
   applyProjectTypePreset,
@@ -542,6 +548,121 @@ skills
     }
     if (!isSkillValidationPassed(result)) process.exitCode = 1
   })
+
+function splitCsvOption(value?: string): string[] | undefined {
+  if (value === undefined) return undefined
+  return value
+    .split(/[,，]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+skills
+  .command('classify <key>')
+  .description('写入或清除技能分级与标签（人工修改，不写技能文件）')
+  .option('--tier <tier>', '1–2 字分级（道/法/术/器/专）')
+  .option('--domains <list>', '方向标签，逗号分隔，最多 3 个')
+  .option('--scenarios <list>', '场景标签，逗号分隔')
+  .option('--clear', '清除该技能的分级与标签')
+  .option('--project <idOrPath>', '项目 ID 或已登记路径；省略时尝试从当前目录向上发现项目')
+  .option('--json', '输出 JSON')
+  .action(
+    async (
+      key: string,
+      options: {
+        tier?: string
+        domains?: string
+        scenarios?: string
+        clear?: boolean
+        project?: string
+        json?: boolean
+      }
+    ) => {
+      const resolved = await resolveProjectOptional(options.project)
+      if (options.clear) {
+        if (options.tier !== undefined || options.domains !== undefined || options.scenarios !== undefined) {
+          throw new Error('--clear 不能与 --tier/--domains/--scenarios 同时使用')
+        }
+        const cleared = await clearSkillClassification(key, { projectPath: resolved?.path })
+        if (options.json) printJson({ cleared })
+        else console.log(cleared ? `已清除 ${key} 的分级与标签` : `${key} 原本未分档`)
+        return
+      }
+      const patch = {
+        ...(options.tier !== undefined ? { tier: options.tier } : {}),
+        ...(options.domains !== undefined ? { domains: splitCsvOption(options.domains) ?? [] } : {}),
+        ...(options.scenarios !== undefined
+          ? { scenarios: (splitCsvOption(options.scenarios) ?? []) as never }
+          : {})
+      }
+      const classification = await setSkillClassification(key, patch, { projectPath: resolved?.path })
+      if (options.json) printJson({ classification })
+      else {
+        console.log(
+          `已更新 ${key}：分级 ${classification.tier}` +
+            `；方向 ${classification.domains.join('、') || '无'}` +
+            `；场景 ${classification.scenarios.join('、') || '无'}`
+        )
+      }
+    }
+  )
+
+const classificationCommand = skills
+  .command('classification')
+  .description('技能分类导出与跨机导入')
+
+classificationCommand
+  .command('export <file>')
+  .description('导出全部分类为 JSON 文件')
+  .option('--overwrite', '覆盖已存在的导出文件')
+  .option('--json', '输出 JSON')
+  .action(async (file: string, options: { overwrite?: boolean; json?: boolean }) => {
+    const result = await exportSkillClassifications(file, { overwrite: options.overwrite === true })
+    if (options.json) printJson(result)
+    else console.log(`已导出 ${result.count} 条分类 → ${result.path}`)
+  })
+
+classificationCommand
+  .command('import <file>')
+  .description('导入分类 JSON 文件（默认只补本地空缺，不覆盖已有分类）')
+  .option('--mode <mode>', 'keep-local | prefer-incoming', 'keep-local')
+  .option('--project-map <map>', '项目归属映射 old=new，可重复', (value: string, previous: string[]) => [...previous, value], [])
+  .option('--dry-run', '只预览，不写入')
+  .option('--json', '输出 JSON')
+  .action(
+    async (
+      file: string,
+      options: { mode?: string; projectMap?: string[]; dryRun?: boolean; json?: boolean }
+    ) => {
+      const mode = options.mode === 'prefer-incoming' ? 'prefer-incoming' : 'keep-local'
+      if (options.mode !== undefined && options.mode !== 'keep-local' && options.mode !== 'prefer-incoming') {
+        throw new Error('--mode 只能是 keep-local 或 prefer-incoming')
+      }
+      const projectMap: Record<string, string> = {}
+      for (const raw of options.projectMap ?? []) {
+        const index = raw.indexOf('=')
+        if (index <= 0 || index === raw.length - 1) throw new Error(`--project-map 格式应为 old=new：${raw}`)
+        projectMap[raw.slice(0, index).trim()] = raw.slice(index + 1).trim()
+      }
+      const result = await importSkillClassifications(file, {
+        mode,
+        projectMap,
+        dryRun: options.dryRun === true
+      })
+      if (options.json) printJson(result)
+      else {
+        console.log(
+          `${result.dryRun ? '预览' : '已导入'}：新增 ${result.added} / 覆盖 ${result.overwritten} / 跳过 ${result.skipped}` +
+            ` / 内容变更 ${result.staleContentHash} / 未匹配 ${result.unmatched.length} / 非法 ${result.invalid.length}`
+        )
+        if (result.resultPath) console.log(`文件：${result.resultPath}`)
+        for (const issue of result.invalid) console.log(`- 第 ${issue.index + 1} 条无效：${issue.message}`)
+        if (result.unmatched.length) {
+          console.log(`- 未匹配 ${result.unmatched.length} 条（可用 --project-map 映射项目）`)
+        }
+      }
+    }
+  )
 
 const projects = program.command('projects').description('项目相关操作')
 

@@ -77,7 +77,7 @@ describe('技能分级共享契约与等级纯函数', () => {
 
     expect(shared.normalizeSkillDomains([' Android ', 'android', '数据库', ''])).toEqual({
       ok: true,
-      value: ['Android', '数据库']
+      value: ['移动端', '数据库']
     })
     expect(shared.normalizeSkillDomains(['a', 'b', 'c', 'd'])).toMatchObject({ ok: false })
     expect(shared.normalizeSkillDomains(['x'.repeat(33)])).toMatchObject({ ok: false })
@@ -93,23 +93,23 @@ describe('技能分级共享契约与等级纯函数', () => {
     ).toMatchObject({ ok: false })
     expect(shared.normalizeSkillClassificationPatch({ tier: '器术', domains: ['Android'] })).toEqual({
       ok: true,
-      value: { tier: '器术', domains: ['Android'] }
+      value: { tier: '器术', domains: ['移动端'] }
     })
   })
 
-  it('初版提示词覆盖全部档位、场景与防自夸口径且保持精简', () => {
+  it('提示词 v2 覆盖全部档位、场景与防自夸口径且保持精简', () => {
     const prompt = shared.SKILL_TIER_FIELD_DESCRIPTION
     expect(prompt).toContain('不代表质量或强弱')
-    expect(prompt).toContain('等级由累计调用次数另行统计')
+    expect(prompt).toContain('等级由累计使用回合另行统计')
     expect(prompt).toContain('按实际适用范围从严')
     expect(prompt).toContain('不确定留空')
-    expect(prompt).toContain('Android OTA 降级与 Root')
+    expect(prompt).toContain('器术=特定平台里的专项技法')
     for (const char of shared.SKILL_TIER_CHARS) expect(prompt).toContain(char)
     for (const scenario of shared.SKILL_SCENARIOS) {
       expect(shared.SKILL_SCENARIOS_FIELD_DESCRIPTION).toContain(scenario)
     }
     expect(shared.SKILL_CREATE_PROMPT_NOTE).toContain('tier/domains/scenarios')
-    expect(prompt.length).toBeLessThan(360)
+    expect(prompt.length).toBeLessThan(420)
     expect(shared.SKILL_SCENARIOS_FIELD_DESCRIPTION.length).toBeLessThan(180)
   })
 
@@ -140,7 +140,7 @@ describe('技能分级共享契约与等级纯函数', () => {
     const migrated = await db.openDatabase(legacyPath)
     try {
       const version = Number((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-      expect(version).toBe(6)
+      expect(version).toBe(7)
       const table = migrated
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'skill_classifications'")
         .get() as { name?: string } | undefined
@@ -167,10 +167,10 @@ describe('技能分类持久化、创建判定与人工保护', () => {
     })
     expect(created.classification).toMatchObject({
       tier: '器术',
-      domains: ['Android', '刷机'],
+      domains: ['移动端', '系统与安全'],
       scenarios: ['设备/生活折腾', '个人/兴趣'],
       origin: 'creator',
-      ruleVersion: 1
+      ruleVersion: 2
     })
     expect(created.classification?.updatedAt).toBeGreaterThan(0)
 
@@ -306,7 +306,7 @@ describe('技能分类持久化、创建判定与人工保护', () => {
     )
     expect(manualPatch).toMatchObject({
       tier: '术法',
-      domains: ['数据库', 'SQLite'],
+      domains: ['数据库'],
       scenarios: ['生产/团队'],
       origin: 'manual'
     })

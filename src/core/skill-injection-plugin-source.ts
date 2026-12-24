@@ -2,7 +2,7 @@ export { INJECTION_PLUGIN_ID, INJECTION_PLUGIN_FILENAME } from '../shared/inject
 export const INJECTION_STATE_FILENAME = 'opencode-injection.json'
 export const INJECTION_RUNTIME_FILENAME = 'opencode-injection-runtime.json'
 export const INJECTION_STATE_SCHEMA_VERSION = 1
-export const INJECTION_PLUGIN_VERSION = '0.8.0'
+export const INJECTION_PLUGIN_VERSION = '0.8.1'
 export const INJECTION_CATALOG_PROBE_DIRNAME = 'injection-catalog-probe'
 
 export const INJECTION_PLUGIN_SOURCE = String.raw`// Winged Writ (羽书) OpenCode skill injection plugin.
@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const PLUGIN_ID = 'winged-writ.injection'
-const PLUGIN_VERSION = '0.8.0'
+const PLUGIN_VERSION = '0.8.1'
 const SCHEMA_VERSION = 1
 const STATE_FILE = 'opencode-injection.json'
 const RUNTIME_FILE = 'opencode-injection-runtime.json'

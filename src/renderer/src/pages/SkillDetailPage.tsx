@@ -7,7 +7,7 @@ export function SkillDetailPage({
   initialTab
 }: {
   skillKey: string
-  initialTab?: 'usage'
+  initialTab?: 'usage' | 'review'
 }): ReactNode {
   const closeSkill = useAppStore((state) => state.closeSkill)
   const refreshSkills = useAppStore((state) => state.refreshSkills)

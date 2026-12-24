@@ -283,7 +283,7 @@ describe('backup and trash safety', () => {
     old.close()
     const migrated = await db.openDatabase(oldDbPath)
     const version = Number((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-    expect(version).toBe(6)
+    expect(version).toBe(7)
     const columns = (migrated.prepare('PRAGMA table_info(usage_file_touches)').all() as Array<{ name: string }>).map(
       (row) => row.name
     )

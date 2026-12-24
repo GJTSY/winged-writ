@@ -238,6 +238,14 @@ export async function withConfigLock<T>(
   return withNamedLock('config', 'config', fn, options.timeoutMs ?? 10_000)
 }
 
+/** 跨进程自动注入规则重算锁：最外层串行化，不得在持有项目/注入状态/用量锁时反向获取。 */
+export async function withAutoInjectionLock<T>(fn: () => Promise<T>, options: WithLockOptions = {}): Promise<T> {
+  return withNamedLock('auto-injection', 'auto-injection', fn, options.timeoutMs ?? 20_000, {
+    code: 'AUTO_RULES_BUSY',
+    message: '自动注入规则正在重算，请稍后重试（另一个窗口、CLI 或后台任务可能正在应用规则）'
+  })
+}
+
 /** 跨进程用量索引锁：扫描/重建/清空不得同时写本地用量表。 */
 export async function withUsageLock<T>(
   fn: () => Promise<T>,

@@ -35,6 +35,7 @@ import {
 } from '../components/ui'
 import { SkillCard } from '../components/SkillCard'
 import { SkillDetailPanel } from '../components/SkillDetailPanel'
+import { AutoRulesPanel } from '../components/AutoRulesPanel'
 import { IntroView } from '../components/IntroView'
 import { IntroEditor } from '../components/IntroEditor'
 import {
@@ -983,6 +984,13 @@ export function ProjectPage({ projectId }: { projectId: string }): ReactNode {
               </div>
             </div>
           </div>
+
+          <AutoRulesPanel
+            targetKind="project"
+            targetId={overview.project.id}
+            title="项目自动启用规则"
+            onChanged={() => void refreshProjectSkills()}
+          />
 
           {(() => {
             const useLayoutAnimations = sortedSkills.length <= LARGE_LIST_THRESHOLD

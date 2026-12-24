@@ -17,6 +17,8 @@ import { lintSkillContent } from './skill-lint.js'
 import type { RegisteredSkill } from './opencode.js'
 import { saveSkillCache } from './skill-cache.js'
 import { applySkillClassificationStaleness, attachSkillClassifications } from './skill-classification.js'
+import { deriveSkillForm } from '../shared/skill-insights.js'
+import { attachSkillPreferences } from './skill-preference.js'
 import {
   GLOBAL_CATALOG_LOCATION_KEY,
   readRegistryPluginCatalog,
@@ -378,7 +380,13 @@ async function readSummary(rawSkill: RawSkill): Promise<SkillSummary> {
     ownerLabel: rawSkill.source.label,
     provenanceConfidence: 'exact',
     available: true,
-    stale: false
+    stale: false,
+    form: deriveSkillForm({
+      scope: rawSkill.source.scope,
+      sourceKind: 'file',
+      flat: rawSkill.flat,
+      files
+    })
   }
 }
 
@@ -403,7 +411,8 @@ function builtinFromRegistered(item: RegisteredSkill): SkillSummary {
     fileCount: 0,
     size: 0,
     mtime: 0,
-    warnings: []
+    warnings: [],
+    form: 'external'
   }
 }
 
@@ -549,8 +558,10 @@ export async function scanSkills(options: ScanOptions = {}): Promise<ScanResult>
     return a.name.localeCompare(b.name, 'zh-CN')
   })
 
-  const skills = await attachSkillClassifications(all, { projectPath: options.projectPath })
-  await saveSkillCache(skills, options.projectPath)
+  const withForms = all.map((skill) => (skill.form ? skill : { ...skill, form: deriveSkillForm(skill) }))
+  const classified = await attachSkillClassifications(withForms, { projectPath: options.projectPath })
+  await saveSkillCache(classified, options.projectPath)
+  const skills = await attachSkillPreferences(classified, { projectPath: options.projectPath })
 
   return {
     skills,

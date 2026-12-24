@@ -1,0 +1,586 @@
+.pavilion-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.pavilion-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-soft);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.pavilion-tab:hover {
+  border-color: rgb(var(--accent-rgb) / 0.4);
+  color: var(--text);
+}
+
+.pavilion-tab.active {
+  background: rgb(var(--accent-rgb) / 0.14);
+  border-color: rgb(var(--accent-rgb) / 0.5);
+  color: var(--accent-bright);
+}
+
+.pavilion-tab[data-pavilion='道'].active {
+  background: rgb(var(--accent-rgb) / 0.14);
+  color: var(--accent-bright);
+}
+
+.pavilion-tab[data-pavilion='法'].active {
+  background: rgb(var(--green-rgb) / 0.14);
+  border-color: rgb(var(--green-rgb) / 0.45);
+  color: var(--green-bright);
+}
+
+.pavilion-tab[data-pavilion='术'].active {
+  background: rgb(var(--secondary-rgb) / 0.16);
+  border-color: rgb(var(--secondary-rgb) / 0.45);
+  color: var(--secondary-bright);
+}
+
+.pavilion-tab[data-pavilion='器'].active {
+  background: rgb(var(--amber-rgb) / 0.14);
+  border-color: rgb(var(--amber-rgb) / 0.45);
+  color: var(--amber-bright);
+}
+
+.pavilion-tab[data-pavilion='专'].active {
+  background: rgb(var(--slate-rgb) / 0.16);
+  border-color: rgb(var(--slate-rgb) / 0.45);
+  color: var(--text);
+}
+
+.pavilion-tab-label {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pavilion-tab-alias {
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.pavilion-tab-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(var(--bg-rgb) / 0.45);
+  font-size: 10px;
+  text-align: center;
+}
+
+.pavilion-filter-panel {
+  margin-bottom: 12px;
+}
+
+.pavilion-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pavilion-search-row .search-wrap {
+  flex: 1;
+  min-width: 240px;
+}
+
+.pavilion-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pavilion-sort .select {
+  width: auto;
+  min-width: 126px;
+}
+
+.pavilion-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pavilion-filter-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.pavilion-filter-grid .select {
+  width: 100%;
+  font-size: 11px;
+}
+
+.pavilion-selected {
+  margin-bottom: 12px;
+}
+
+.pavilion-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.pavilion-card {
+  padding: 13px 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.pavilion-card:hover {
+  border-color: rgb(var(--accent-rgb) / 0.42);
+  transform: translateY(-1px);
+}
+
+.pavilion-card:focus-visible {
+  outline: 2px solid rgb(var(--accent-rgb) / 0.7);
+  outline-offset: 2px;
+}
+
+.pavilion-card.selected {
+  border-color: rgb(var(--accent-rgb) / 0.65);
+  box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.2), 0 8px 24px rgb(0 0 0 / 0.14);
+}
+
+.pavilion-card[data-pavilion='道']:hover .skill-tier-seal {
+  box-shadow: 0 0 18px rgb(var(--accent-rgb) / 0.36);
+}
+
+.pavilion-card[data-pavilion='法']:hover .skill-tier-seal {
+  box-shadow: 0 0 18px rgb(var(--green-rgb) / 0.32);
+}
+
+.pavilion-card[data-pavilion='术']:hover .skill-tier-seal {
+  box-shadow: 0 0 18px rgb(var(--secondary-rgb) / 0.32);
+}
+
+.pavilion-card[data-pavilion='器']:hover .skill-tier-seal {
+  box-shadow: 0 0 18px rgb(var(--amber-rgb) / 0.34);
+}
+
+.skill-tier-seal {
+  transition: box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.radius-ruler {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.radius-ruler-track {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  max-width: 520px;
+}
+
+.radius-ruler-line {
+  position: absolute;
+  left: 7%;
+  right: 7%;
+  top: 14px;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.radius-ruler-node {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-2);
+  opacity: 0.76;
+}
+
+.radius-ruler-node[data-active='true'] {
+  color: var(--accent-bright);
+  opacity: 1;
+}
+
+.radius-ruler-char {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font-family: "KaiTi", "STKaiti", "Microsoft YaHei UI", serif;
+  font-size: 15px;
+  font-weight: 700;
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.radius-ruler-node[data-active='true'] .radius-ruler-char {
+  border-color: currentColor;
+  box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.14), 0 0 18px rgb(var(--accent-rgb) / 0.28);
+  transform: scale(1.06);
+}
+
+.radius-ruler-node[data-inner='true'] .radius-ruler-char {
+  box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.35), 0 0 20px rgb(var(--accent-rgb) / 0.3);
+}
+
+.radius-ruler-label {
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.radius-ruler-inner-tag {
+  position: absolute;
+  top: -8px;
+  right: 6px;
+  font-size: 8px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: rgb(var(--accent-rgb) / 0.18);
+  color: var(--accent-bright);
+}
+
+.radius-ruler-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.radius-ruler-caption strong {
+  color: var(--accent-bright);
+  font-size: 12px;
+}
+
+.radius-ruler-note {
+  color: var(--muted-2);
+}
+
+.realm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.realm-progress-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 11px;
+}
+
+.realm-progress-label {
+  font-weight: 700;
+  color: var(--accent-bright);
+  font-size: 13px;
+}
+
+.realm-progress-count {
+  font-weight: 600;
+}
+
+.realm-progress-next {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.realm-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgb(var(--bg-rgb) / 0.55);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.realm-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgb(var(--accent-rgb) / 0.6), var(--accent-bright));
+}
+
+.realm-progress-hint {
+  font-size: 10px;
+  color: var(--muted-2);
+}
+
+.pavilion-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.pavilion-card-desc {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 32px;
+}
+
+.pavilion-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.pavilion-mini-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgb(var(--accent-rgb) / 0.09);
+  border: 1px solid rgb(var(--accent-rgb) / 0.16);
+  color: var(--text-soft);
+  font-size: 10px;
+}
+
+.pavilion-unclassified {
+  font-size: 10px;
+  color: var(--muted-2);
+  padding: 2px 6px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+.pavilion-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--amber-bright);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pavilion-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.pavilion-realm-line {
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(var(--bg-rgb) / 0.5);
+  overflow: hidden;
+}
+
+.pavilion-realm-line span {
+  display: block;
+  height: 100%;
+  background: rgb(var(--accent-rgb) / 0.75);
+  border-radius: 999px;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  font-size: 12px;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border);
+}
+
+.segmented button.active {
+  background: rgb(var(--accent-rgb) / 0.14);
+  color: var(--accent-bright);
+}
+
+.pavilion-graph-panel .panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.graph-canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.graph-canvas {
+  position: relative;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 45%, rgb(var(--accent-rgb) / 0.08), transparent 62%),
+    rgb(var(--bg-rgb) / 0.22);
+  overflow: hidden;
+}
+
+.graph-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.graph-edge {
+  stroke: rgba(120, 130, 150, 0.35);
+  opacity: 0.75;
+}
+
+.graph-edge-domain {
+  stroke: rgb(var(--accent-rgb) / 0.45);
+}
+
+.graph-edge-scenario {
+  stroke: rgb(var(--secondary-rgb) / 0.4);
+}
+
+.graph-edge-seal {
+  stroke: rgb(var(--amber-rgb) / 0.4);
+}
+
+.graph-edge-project {
+  stroke: rgb(var(--green-rgb) / 0.4);
+}
+
+.graph-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  padding: 0;
+}
+
+.graph-node:hover {
+  transform: translate(-50%, -50%) scale(1.06);
+  border-color: rgb(var(--accent-rgb) / 0.65);
+}
+
+.graph-node.focus {
+  border-color: var(--accent-bright);
+  box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.16), 0 0 22px rgb(var(--accent-rgb) / 0.28);
+  z-index: 2;
+}
+
+.graph-node[data-primary='法'] {
+  border-color: rgb(var(--green-rgb) / 0.55);
+  color: var(--green-bright);
+}
+
+.graph-node[data-primary='术'] {
+  border-color: rgb(var(--secondary-rgb) / 0.55);
+  color: var(--secondary-bright);
+}
+
+.graph-node[data-primary='器'] {
+  border-color: rgb(var(--amber-rgb) / 0.55);
+  color: var(--amber-bright);
+}
+
+.graph-node[data-primary='专'] {
+  border-color: rgb(var(--slate-rgb) / 0.55);
+  color: var(--text-soft);
+}
+
+.graph-node-char {
+  font-family: "KaiTi", "STKaiti", "Microsoft YaHei UI", serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.graph-node-label {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.graph-relations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.graph-relation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.graph-relation-row:hover {
+  background: rgb(var(--accent-rgb) / 0.07);
+  border-color: rgb(var(--accent-rgb) / 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pavilion-card,
+  .pavilion-tab,
+  .skill-tier-seal,
+  .radius-ruler-char,
+  .graph-node {
+    transition: none;
+  }
+}

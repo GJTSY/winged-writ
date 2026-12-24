@@ -28,6 +28,7 @@ import {
 import { closeAppDb } from '../core/db.js'
 import { ensureLegacyDataMigrated } from '../core/legacy-migration.js'
 import { getOpencodeStatus } from '../core/opencode.js'
+import { cleanupOldEvaluationSnapshots } from '../core/skill-review.js'
 import { ensureInjectionSetup } from '../core/injection-migration.js'
 import {
   getLastInjectionPluginWriteAt,
@@ -162,6 +163,7 @@ if (!gotLock) {
 
     registerIpc()
     initResourceService()
+    void cleanupOldEvaluationSnapshots().catch(() => undefined)
     let appearanceLoaded = false
     try {
       const config = await loadAppConfig()
@@ -263,6 +265,21 @@ if (!gotLock) {
     })
 
     scheduleStartupUsageScan()
+
+    // 启动后按当前分类/使用情况重算自动规则；不阻塞首屏，不自动重启 OpenCode。
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const { reconcileAutoInjectionRules } = await import('../core/auto-injection.js')
+          const results = await reconcileAutoInjectionRules('startup')
+          if (results.some((item) => item.added.length || item.removed.length)) {
+            handleProjectFilesChange()
+          }
+        } catch (error) {
+          logError('自动注入规则启动重算失败', error)
+        }
+      })()
+    }, 1200)
 
     setTimeout(() => {
       void (async () => {
